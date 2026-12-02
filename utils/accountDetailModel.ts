@@ -17,12 +17,8 @@ import {
   calculateStatementPeriods,
   calculateTrendLine,
   convertCurrency,
-  expandRecurringOccurrences,
   flattenCategories,
   generateAmortizationSchedule,
-  generateSyntheticCreditCardPayments,
-  generateSyntheticLoanPayments,
-  generateSyntheticPropertyTransactions,
   parseLocalDate,
   safeAdd,
   safeDivide,
@@ -31,7 +27,8 @@ import {
   toLocalISOString,
   toLocalISOYearMonth,
 } from '../utils';
-import { accountForecast } from './forecastModel';
+import { addDays, makeConverter } from './scheduleModel';
+import { forecastFromData } from './forecastModel';
 
 export interface TxWithMeta {
   tx: Transaction;
@@ -1330,103 +1327,28 @@ export function computeOperatingAccountMetrics(
     }, 0);
   const avgMonthlySpend = safeRound(totalSpend3Months / 3, 2);
 
-  // Full-context synthetic recurring items (BUG-06 fix)
   const contextAccounts = allAccounts.length > 0 ? allAccounts : [account];
-  const syntheticLoans = generateSyntheticLoanPayments(
-    contextAccounts,
-    allTransactions,
-    options.loanPaymentOverrides || {}
-  );
-  const syntheticCC = generateSyntheticCreditCardPayments(contextAccounts, allTransactions);
-  const syntheticProperty = generateSyntheticPropertyTransactions(contextAccounts);
-  const allRecurringItems = [
-    ...(options.recurringTransactions || []),
-    ...syntheticLoans,
-    ...syntheticCC,
-    ...syntheticProperty,
-  ];
+  const goals = options.financialGoals ?? [];
+  const forecast = forecastFromData({
+    recurring: options.recurringTransactions ?? [],
+    overrides: options.recurringTransactionOverrides ?? [],
+    bills: options.billsAndPayments ?? [],
+    accounts: contextAccounts,
+    transactions: allTransactions,
+    loanPaymentOverrides: options.loanPaymentOverrides,
+  }, [account], goals, options.activeGoalIds ?? goals.map(g => g.id), todayStart,
+    addDays(todayStart, 30), makeConverter(account.currency, effectiveRates));
 
-  // Upcoming 14-day obligations & Safe-to-Spend buffer
-  const horizon14d = new Date(todayStart);
-  horizon14d.setDate(horizon14d.getDate() + 14);
-  let upcomingOutflows14d = 0;
-  const upcomingPayments: Array<{
-    date: string;
-    description: string;
-    amount: number;
-    isRecurring: boolean;
-  }> = [];
-
-  const relevantRecurring = allRecurringItems.filter(
-    (rt) => rt.accountId === account.id && (rt.type === 'expense' || rt.type === 'transfer')
-  );
-  // Shared expander: every frequency (biweekly included), weekend rules, end dates, overrides.
-  relevantRecurring.forEach((rt) => {
-    const occurrences = expandRecurringOccurrences(
-      rt,
-      todayStart,
-      horizon14d,
-      options.recurringTransactionOverrides || []
-    );
-    for (const occ of occurrences) {
-      const amtNative = safeRound(
-        convertCurrency(occ.amount, rt.currency, account.currency, effectiveRates),
-        2
-      );
-      upcomingOutflows14d = safeAdd(upcomingOutflows14d, amtNative);
-      upcomingPayments.push({
-        date: occ.date,
-        description: occ.description,
-        amount: amtNative,
-        isRecurring: true,
-      });
-    }
+  const cutoff = toLocalISOString(addDays(todayStart, 14));
+  const upcomingPayments = forecast.events.flatMap(event => {
+    const leg = event.legs.find(l => l.accountId === account.id && l.amount < 0);
+    if (!leg || event.date > cutoff || event.kind === 'goal') return [];
+    return [{ date: event.date, description: event.description, amount: -leg.amount,
+      isRecurring: event.kind !== 'bill' && event.kind !== 'ledger' }];
   });
-
-  (options.billsAndPayments || []).forEach((bill) => {
-    if (bill.accountId === account.id && bill.status === 'unpaid' && bill.type === 'payment') {
-      const due = parseLocalDate(bill.dueDate);
-      if (due >= todayStart && due <= horizon14d) {
-        const amtNative = safeRound(
-          convertCurrency(Math.abs(bill.amount), bill.currency || account.currency, account.currency, effectiveRates),
-          2
-        );
-        upcomingOutflows14d = safeAdd(upcomingOutflows14d, amtNative);
-        upcomingPayments.push({
-          date: bill.dueDate,
-          description: bill.description,
-          amount: amtNative,
-          isRecurring: false,
-        });
-      }
-    }
-  });
-
-  upcomingPayments.sort((a, b) => a.date.localeCompare(b.date));
+  const upcomingOutflows14d = upcomingPayments.reduce((sum, p) => safeAdd(sum, p.amount), 0);
   const safeToSpend = safeRound(safeSubtract(realTodayBalance, upcomingOutflows14d), 2);
-
-  // 30-day lowest balance in account.currency, from the same forecast as Overview and Forecast (D-111)
-  const forecastEndDate = new Date(todayStart);
-  forecastEndDate.setDate(forecastEndDate.getDate() + 30);
-  const goals = options.financialGoals || [];
-  const forecast = accountForecast(
-    {
-      recurring: options.recurringTransactions || [],
-      overrides: options.recurringTransactionOverrides || [],
-      bills: options.billsAndPayments || [],
-      accounts: contextAccounts,
-      transactions: allTransactions,
-      loanPaymentOverrides: options.loanPaymentOverrides,
-    },
-    account,
-    realTodayBalance,
-    goals,
-    options.activeGoalIds ?? goals.map((goal) => goal.id),
-    todayStart,
-    forecastEndDate,
-    effectiveRates
-  );
-  const lowestBalanceForecast = safeRound(Math.min(realTodayBalance, ...forecast.map((day) => day.value)), 2);
+  const lowestBalanceForecast = safeRound(Math.min(realTodayBalance, ...forecast.days.map(day => day.byAccount[account.id])), 2);
 
   // 6-month inflow vs outflow bar chart
   const inflowOutflow6m: Array<{ name: string; income: number; expense: number; net: number }> = [];

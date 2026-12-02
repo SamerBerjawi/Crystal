@@ -999,6 +999,7 @@ const App: React.FC = () => {
     recurringTransactions,
     setRecurringTransactions,
     setRecurringTransactionOverrides,
+    loanPaymentOverrides,
     setLoanPaymentOverrides,
     setFinancialGoals,
     setGoalOrderState,

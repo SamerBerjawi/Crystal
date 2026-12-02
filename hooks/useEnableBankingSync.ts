@@ -336,7 +336,7 @@ export function useEnableBankingSync({
           lastSyncedAt: existingLinkedAccount?.lastSyncedAt,
         });
 
-        if (shouldUpdateLinkedAccountBalances && linkedAccountId && Number.isFinite(resolvedBalance.amount)) {
+        if (shouldUpdateLinkedAccountBalances && linkedAccountId && ['CLBD', 'closingBooked', 'ITBD', 'interimBooked'].includes(resolvedBalance.balanceType ?? '')) {
           linkedAccountBalanceUpdates.set(linkedAccountId, {
             balance: resolvedBalance.amount,
             currency,
@@ -374,7 +374,7 @@ export function useEnableBankingSync({
             }),
           }).then(res => res.json());
 
-          const bookedTransactions = txResponse?.transactions?.booked || txResponse?.booked || txResponse?.transactions || [];
+          const bookedTransactions = txResponse?.transactions?.booked ?? txResponse?.booked ?? (Array.isArray(txResponse?.transactions) ? txResponse.transactions : []);
           bookedTransactions.forEach((providerTx: any) => {
             const mappedTx = mapEnableBankingTransaction(providerTx, {
               linkedAccountId,
@@ -423,9 +423,6 @@ export function useEnableBankingSync({
         for (const tx of latestTransactions) {
           if (tx.sureId) {
             existingTxMapSureId.set(accountSureKey(tx.accountId, tx.sureId), tx);
-            if (!existingTxMapSureId.has(tx.sureId)) {
-              existingTxMapSureId.set(tx.sureId, tx);
-            }
           }
         }
         const fingerprintOf = (tx: Transaction) => `${tx.accountId}|${tx.date}|${tx.amount}|${(tx.description || '').trim().toLowerCase()}|${(tx.merchant || '').trim().toLowerCase()}`;
@@ -438,7 +435,7 @@ export function useEnableBankingSync({
 
         const deletedByAccount = deletedIdsByAccount(connection);
         const deduped: Transaction[] = [];
-        const toUpdate: Transaction[] = [];
+        const updatesById = new Map<string, Transaction>();
         const occurrencesOfFallbackId = new Map<string, number>();
 
         for (let candidate of importedTransactions) {
@@ -450,15 +447,15 @@ export function useEnableBankingSync({
           }
           const tx = candidate;
 
-          let existing = existingTxMapCountId.get(tx.id) || (tx.sureId ? (existingTxMapSureId.get(accountSureKey(tx.accountId, tx.sureId)) || existingTxMapSureId.get(tx.sureId)) : undefined);
+          let existing = existingTxMapCountId.get(tx.id) || (tx.sureId ? existingTxMapSureId.get(accountSureKey(tx.accountId, tx.sureId)) : undefined);
           if (!existing && !hasBankIdentifier) {
             const matches = existingByFingerprint.get(fingerprintOf(tx));
             existing = matches?.shift();
           }
 
           if (existing) {
-            const filled = syncFill(existing, tx);
-            if (filled) toUpdate.push(filled);
+            const filled = syncFill(updatesById.get(existing.id) ?? existing, tx);
+            if (filled) updatesById.set(existing.id, filled);
           } else if (tx.sureId && deletedByAccount.get(tx.accountId)?.has(tx.sureId)) {
             continue;
           } else {
@@ -467,9 +464,6 @@ export function useEnableBankingSync({
             existingTxMapCountId.set(stampedTx.id, stampedTx);
             if (stampedTx.sureId) {
               existingTxMapSureId.set(accountSureKey(stampedTx.accountId, stampedTx.sureId), stampedTx);
-              if (!existingTxMapSureId.has(stampedTx.sureId)) {
-                existingTxMapSureId.set(stampedTx.sureId, stampedTx);
-              }
             }
             if (!hasBankIdentifier) {
               const key = fingerprintOf(stampedTx);
@@ -478,6 +472,7 @@ export function useEnableBankingSync({
             }
           }
         }
+        const toUpdate = [...updatesById.values()];
         newTransactionCount = deduped.length;
         updatedTransactionCount = toUpdate.length;
 

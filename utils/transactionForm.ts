@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { Account, LoanPaymentOverrides, MerchantLocation, MerchantRule, Transaction, TransactionRule } from '../types';
-import { convertCurrency, fuzzySearch, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
+import { convertCurrency, fuzzySearch, safeAdd, safeDivide, safeMultiply, safeRound, safeSubtract, toLocalISOString } from '../utils';
 import { normalizeMerchantKey } from './brandfetch';
 import { currencyDigits } from './currencies';
 import { resolveLoanPaymentBreakdown } from './loanMath';
@@ -161,7 +161,7 @@ export const initialTxForm = (
 
   const base = { ...form, ...location, date: edit.date, notes: edit.notes || '', tagIds: edit.tagIds || [], assetId: edit.assetId || '', excludeFromBudget: !!edit.excludeFromBudget, categoryEdited: !!edit.category, descriptionEdited: !!edit.description, locationEdited: !!edit.address };
   const extras = { existingRoundUpId: findRoundUp(edit, ctx.transactions)?.id };
-  const split = (tx: Transaction, targetCurrency: string = tx.currency || 'EUR') => {
+  const split = (tx: Transaction, targetCurrency: string = tx.currency || 'EUR', outgoingAmount?: number) => {
     const hasSplit = tx.principalAmount !== undefined || tx.interestAmount !== undefined;
     if (!hasSplit) {
       return { principal: '', interest: '', autoLoanSplit: true, loanInstallmentNumber: tx.loanInstallmentNumber };
@@ -169,8 +169,16 @@ export const initialTxForm = (
     const txCurrency = tx.currency || targetCurrency;
     const rawPrincipal = tx.principalAmount ?? 0;
     const rawInterest = tx.interestAmount ?? 0;
-    const principal = txCurrency !== targetCurrency ? convertCurrency(rawPrincipal, txCurrency, targetCurrency) : rawPrincipal;
-    const interest = txCurrency !== targetCurrency ? convertCurrency(rawInterest, txCurrency, targetCurrency) : rawInterest;
+    const crossCurrency = txCurrency !== targetCurrency;
+    const recordedTotal = Math.abs(tx.amount);
+    const cashTotal = Math.abs(outgoingAmount ?? 0);
+    // On edits the two ledger legs are the recorded FX quote.
+    const interest = crossCurrency && recordedTotal && cashTotal
+      ? safeRound(safeDivide(safeMultiply(rawInterest, cashTotal), recordedTotal), currencyDigits(targetCurrency))
+      : rawInterest;
+    const principal = crossCurrency && recordedTotal && cashTotal
+      ? safeSubtract(cashTotal, interest)
+      : rawPrincipal;
     return {
       principal: money(principal, targetCurrency),
       interest: money(interest, targetCurrency),
@@ -188,7 +196,7 @@ export const initialTxForm = (
     return {
       ...base,
       ...extras,
-      ...(loanLeg ? split(loanLeg, fromCurrency) : {}),
+      ...(loanLeg ? split(loanLeg, fromCurrency, expense?.amount) : {}),
       type: 'transfer',
       amount: money(expense?.amount ?? income?.amount ?? edit.amount, fromCurrency),
       fromAccountId: expense?.accountId || form.fromAccountId,
@@ -570,7 +578,12 @@ export const planTransactionSave = (form: TxForm, edit: Transaction | null | und
     if (!from || !to) return { ok: false, error: 'Pick two different accounts' };
     const transferId = edit && wasTransfer ? edit.transferId! : `xfer-${uuidv4()}`;
     const amount = safeRound(Math.abs(total), currencyDigits(from.currency));
-    const incomeAmount = from.currency !== to.currency ? safeRound(convertCurrency(amount, from.currency, to.currency), currencyDigits(to.currency)) : amount;
+    const oldFrom = edit && wasTransfer ? transactions.find(t => t.transferId === transferId && t.type === 'expense') : undefined;
+    const oldTo = edit && wasTransfer ? transactions.find(t => t.transferId === transferId && t.type === 'income') : undefined;
+    const samePayment = oldFrom?.accountId === from.id && oldTo?.accountId === to.id &&
+      oldFrom.currency === from.currency && oldTo.currency === to.currency && amount === Math.abs(oldFrom.amount);
+    const incomeAmount = samePayment ? Math.abs(oldTo.amount)
+      : from.currency !== to.currency ? safeRound(convertCurrency(amount, from.currency, to.currency), currencyDigits(to.currency)) : amount;
     const shared = { date, merchant: merchant || 'Internal Transfer', category: category || 'Transfer', transferId, tagIds, notes, assetId, ...location };
     const expense: TxDraftSave = { ...shared, accountId: fromAccountId, description: description || `Transfer to ${to.name}`, amount: -amount, type: 'expense', currency: from.currency };
     const income: TxDraftSave = { ...shared, accountId: toAccountId, description: description || `Transfer from ${from.name}`, amount: incomeAmount, type: 'income', currency: to.currency };
@@ -579,8 +592,25 @@ export const planTransactionSave = (form: TxForm, edit: Transaction | null | und
       Object.assign(loanLeg, buildLoanFields(loanLeg.currency, Math.abs(loanLeg.amount)));
     }
     if (edit && wasTransfer) {
-      expense.id = transactions.find(t => t.transferId === transferId && t.type === 'expense')?.id;
-      income.id = transactions.find(t => t.transferId === transferId && t.type === 'income')?.id;
+      expense.id = oldFrom?.id;
+      income.id = oldTo?.id;
+      if (edit.date === date) {
+        expense.date = oldFrom?.date ?? date;
+        income.date = oldTo?.date ?? date;
+      }
+      if (samePayment && loan && oldTo.accountId === loan.id && from.currency !== to.currency) {
+        // Several native amounts can round to the same cash-cent display value.
+        // Preserve the exact recorded components until the user actually edits the split.
+        const oldInterest = oldTo.interestAmount ?? 0;
+        const cashInterest = safeRound(safeDivide(safeMultiply(oldInterest, amount), incomeAmount), paymentDigits);
+        if (oldTo.principalAmount !== undefined && validatedInterest === cashInterest) {
+          income.principalAmount = oldTo.principalAmount;
+          income.interestAmount = oldTo.interestAmount;
+        } else {
+          income.interestAmount = safeRound(safeDivide(safeMultiply(validatedInterest, incomeAmount), amount), currencyDigits(to.currency));
+          income.principalAmount = safeSubtract(incomeAmount, income.interestAmount);
+        }
+      }
     } else {
       expense.id = uuidv4();
       income.id = uuidv4();

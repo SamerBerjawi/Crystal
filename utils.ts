@@ -1,3 +1,4 @@
+import { collectReversedTransactionIds } from './utils/balanceEngine';
 
 
 import { currencyDigits, currencySymbol } from './utils/currencies';
@@ -733,7 +734,8 @@ export function generateSyntheticLoanPayments(
     accounts: Account[],
     transactions: Transaction[],
     loanPaymentOverrides: LoanPaymentOverrides = {},
-    referenceDate: Date = new Date()
+    referenceDate: Date = new Date(),
+    settlementThrough = toLocalISOString(referenceDate)
 ): RecurringTransaction[] {
     const syntheticPayments: RecurringTransaction[] = [];
 
@@ -746,7 +748,7 @@ export function generateSyntheticLoanPayments(
     );
 
     for (const account of loanAccounts) {
-        const schedule = generateAmortizationSchedule(account, transactions, loanPaymentOverrides[account.id] || {}, referenceDate);
+        const schedule = generateAmortizationSchedule(account, transactions, loanPaymentOverrides[account.id] || {}, referenceDate, settlementThrough);
         const isLending = account.type === 'Lending';
 
         schedule.forEach(payment => {
@@ -796,7 +798,8 @@ export function collectAllocatedLoanTransactions(
     accounts: Account[],
     transactions: Transaction[],
     loanPaymentOverrides: LoanPaymentOverrides = {},
-    referenceDate: Date = new Date()
+    referenceDate: Date = new Date(),
+    settlementThrough = toLocalISOString(referenceDate)
 ): { allocatedTxIds: Set<string>; allocatedTransferIds: Set<string> } {
     const allocatedTxIds = new Set<string>();
     const allocatedTransferIds = new Set<string>();
@@ -813,7 +816,7 @@ export function collectAllocatedLoanTransactions(
         if ((account.type !== 'Loan' && account.type !== 'Lending') || !account.principalAmount || !account.duration || !account.loanStartDate || account.interestRate === undefined) {
             continue;
         }
-        const schedule = generateAmortizationSchedule(account, transactions, loanPaymentOverrides[account.id] || {}, referenceDate);
+        const schedule = generateAmortizationSchedule(account, transactions, loanPaymentOverrides[account.id] || {}, referenceDate, settlementThrough);
         for (const row of schedule) {
             const ids = row.transactionIds ?? (row.transactionId ? [row.transactionId] : []);
             for (const id of ids) {
@@ -833,7 +836,8 @@ export function collectAllocatedLoanTransactions(
 export function generateSyntheticCreditCardPayments(
     accounts: Account[],
     allTransactions: Transaction[],
-    referenceDate: Date = new Date()
+    referenceDate: Date = new Date(),
+    settlementThrough = toLocalISOString(referenceDate)
 ): RecurringTransaction[] {
     const syntheticPayments: RecurringTransaction[] = [];
     const configuredCreditCards = accounts.filter(
@@ -847,7 +851,7 @@ export function generateSyntheticCreditCardPayments(
     const todayLocal = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
 
     for (const account of configuredCreditCards) {
-        const reconciled = reconcileCreditCardStatements(account, allTransactions, todayLocal, convertCurrency, accounts);
+        const reconciled = reconcileCreditCardStatements(account, allTransactions, todayLocal, convertCurrency, accounts, settlementThrough);
         if (!reconciled) continue;
 
         const seenIds = new Set<string>();
@@ -1143,7 +1147,8 @@ export function generateAmortizationSchedule(
     account: Account,
     transactions: Transaction[],
     overrides: Record<number, Partial<ScheduledPayment>> = {},
-    referenceDate: Date = new Date()
+    referenceDate: Date = new Date(),
+    settlementThrough = toLocalISOString(referenceDate)
 ): ScheduledPayment[] {
     const { principalAmount, interestRate, duration, loanStartDate, monthlyPayment, paymentDayOfMonth, interestAmount } = account;
 
@@ -1188,18 +1193,14 @@ export function generateAmortizationSchedule(
         : (interestRate || 0) / 100 / 12;
 
     const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
-    const todayIso = toLocalISOString(today);
 
     // Only booked, non-pending, non-reversed transactions on or before referenceDate settle actual installments.
     // Future-dated transactions must NOT settle current actual obligations prematurely (Section 2).
-    const paymentTransactions = transactions.filter(tx =>
-        tx.accountId === account.id &&
-        !tx.isBalanceAdjustment &&
-        !tx.isSplitParent &&
-        !tx.isCombinedParent &&
-        !tx.isPending &&
-        !tx.isReversed &&
-        tx.date.slice(0, 10) <= todayIso &&
+    const accountHistory = transactions.filter(tx => tx.accountId === account.id && tx.date.slice(0, 10) <= settlementThrough);
+    const reversed = collectReversedTransactionIds(accountHistory);
+    const paymentTransactions = accountHistory.filter(tx =>
+        !tx.isBalanceAdjustment && !tx.isMarketAdjustment && !tx.isSplitParent && !tx.isCombinedParent &&
+        !tx.isPending && !reversed.has(tx.id) &&
         ((account.type === 'Loan' && tx.type === 'income') || (account.type === 'Lending' && tx.type === 'expense'))
     ).sort((a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime() || a.id.localeCompare(b.id));
 

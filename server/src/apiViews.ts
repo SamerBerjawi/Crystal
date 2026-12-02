@@ -1,3 +1,4 @@
+import { warrantBillMatches } from './warrantBillMatches';
 /*
  * What the read-only API returns. Pure functions over a user's data blob, like alertRules.ts: defensive reads,
  * nothing is thrown for a malformed item, and nothing here can write. Amounts are converted to the main currency
@@ -40,7 +41,7 @@ export const summaryView = (data: Json, now = new Date()) => {
     const todayIso = isoOf(now);
     const allTxs = list(data.transactions);
     const splitParents = new Set(allTxs.filter(t => t.isSplitParent && t.id).map(t => String(t.id)));
-    const isRestatedForBalance = (tx: Json) => Boolean(tx.isCombinedParent) || (Boolean(tx.parentTransactionId) && splitParents.has(String(tx.parentTransactionId)));
+    const isRestatedForBalance = (tx: Json) => Boolean(tx.isPending) || Boolean(tx.isCombinedParent) || (Boolean(tx.parentTransactionId) && splitParents.has(String(tx.parentTransactionId)));
 
     const accounts = list(data.accounts).filter(a => a.status !== 'closed' && a.includeInAnalytics !== false);
     let assets = 0, debts = 0;
@@ -158,15 +159,12 @@ export const investmentsView = (data: Json) => {
 export const planningView = (data: Json) => {
     const { main, toMain, unconverted } = converter(data);
     const warrants = list(data.warrants);
-    const warrantIds = new Set(warrants.map(w => String(w.id || '')).filter(Boolean));
-    const savedBills = list(data.billsAndPayments).filter(b => {
-        const bid = String(b.id || '');
-        if (b.warrantId && warrantIds.has(String(b.warrantId))) return false;
-        for (const wid of warrantIds) {
-            if (bid.startsWith(`bill-tax-${wid}-`) || bid.startsWith(`warrant-tax-${wid}-`)) return false;
-        }
-        return true;
-    }).map(b => {
+    const bills = list(data.billsAndPayments);
+    const accounts = list(data.accounts);
+    const open = accounts.filter(a => a.status !== 'closed');
+    const fallback = open.find(a => a.isPrimary) ?? open.find(a => a.type === 'Checking') ?? open[0] ?? accounts[0];
+    const matches = warrantBillMatches(bills, warrants, main, fallback?.id ?? '');
+    const savedBills = bills.filter(b => !matches.get(b)?.term).map(b => {
         const rawAmt = num(b.amount) ?? 0;
         const paidAmt = b.status === 'partial' && num(b.paidAmount) ? Math.abs(num(b.paidAmount)!) : 0;
         const remaining = b.status === 'partial' ? Math.max(0, Math.abs(rawAmt) - paidAmt) : Math.abs(rawAmt);
