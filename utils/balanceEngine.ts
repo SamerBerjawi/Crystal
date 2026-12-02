@@ -1,0 +1,155 @@
+import type { Account, Transaction } from '../types';
+import { convertCurrency, safeAdd, safeRound, safeSubtract } from '../utils';
+import { currencyDigits } from './currencies';
+
+/**
+ * Canonical Balance Engine (FIX-006, FIX-007).
+ *
+ * Establishes one authoritative definition of how Ledger transactions affect account balances:
+ * - Split children whose parent is a split parent (`isSplitParent`) restate the parent's movement
+ *   for balance accounting (while spending/category analytics use the split children).
+ * - Combined parents (`isCombinedParent`) restate their constituent bank transactions.
+ * - Loan repayments (`Loan` + `income` + `principalAmount`) reduce liability ONLY by principal.
+ * - Lending repayments (`Lending` + `expense` + `principalAmount`) reduce asset ONLY by principal.
+ * - As-of-date balances (`asOfBalance`) exclude strictly future-dated balance-effective movements
+ *   using the exact same rules as Ledger mutations (`planTransactionChanges`).
+ */
+
+/** Collects IDs of split parents so split children are recognized as balance restatements. */
+export function collectSplitParentIds(transactions: readonly Pick<Transaction, 'id' | 'isSplitParent'>[]): Set<string> {
+  const ids = new Set<string>();
+  for (const tx of transactions) {
+    if (tx.isSplitParent && tx.id) ids.add(tx.id);
+  }
+  return ids;
+}
+
+/**
+ * True when a transaction restates money already accounted for on the account balance:
+ * - A combined parent restates its underlying transactions.
+ * - A split child whose parent exists as a split parent restates the parent's balance effect.
+ */
+export function isRestatedForBalance(
+  tx: Pick<Transaction, 'isCombinedParent' | 'parentTransactionId'>,
+  splitParentIds: ReadonlySet<string>,
+): boolean {
+  return !!tx.isCombinedParent || (!!tx.parentTransactionId && splitParentIds.has(tx.parentTransactionId));
+}
+
+/**
+ * True when a transaction restates spending/income for category-level analytics:
+ * - Split parents are excluded so their categorized children are counted once.
+ * - Combined parents are excluded so their underlying transactions are counted once.
+ */
+export function isRestatedForAnalytics(
+  tx: Pick<Transaction, 'isSplitParent' | 'isCombinedParent'>,
+): boolean {
+  return !!tx.isSplitParent || !!tx.isCombinedParent;
+}
+
+/**
+ * Signed balance change in `account.currency` caused by `tx`.
+ * - Loan incoming payment with `principalAmount`: `+abs(principalAmount)` (interest is expense, not principal reduction).
+ * - Lending outgoing repayment with `principalAmount`: `-abs(principalAmount)` (interest is income, not principal reduction).
+ * - All other transactions: `tx.amount` converted to `account.currency`.
+ */
+export function effectiveBalanceEffect(
+  tx: Pick<Transaction, 'amount' | 'type' | 'currency' | 'principalAmount'>,
+  account?: Pick<Account, 'type' | 'currency'>,
+  conversionRates?: Record<string, number>,
+): number {
+  if (!account) return 0;
+  let rawAmount = tx.amount;
+  if (account.type === 'Loan' && tx.type === 'income' && tx.principalAmount != null) {
+    rawAmount = Math.abs(tx.principalAmount);
+  } else if (account.type === 'Lending' && tx.type === 'expense' && tx.principalAmount != null) {
+    rawAmount = -Math.abs(tx.principalAmount);
+  }
+  const sourceCurrency = tx.currency || account.currency;
+  return sourceCurrency === account.currency
+    ? rawAmount
+    : convertCurrency(rawAmount, sourceCurrency, account.currency, conversionRates);
+}
+
+/** Rounds a balance using currency-specific decimal precision (e.g. 8 for BTC, 0 for JPY, 2 for EUR/USD). */
+export function roundForCurrency(value: number, currency: string): number {
+  return safeRound(value, currencyDigits(currency));
+}
+
+/**
+ * Computes an account's authoritative actual balance as of `asOfDateIso` (`YYYY-MM-DD`),
+ * in the account's own currency, by removing balance-effective movements dated strictly after `asOfDateIso`.
+ */
+export function asOfAccountBalance(
+  account: Account,
+  allTransactions: readonly Transaction[],
+  asOfDateIso: string,
+  conversionRates?: Record<string, number>,
+  splitParentIds?: ReadonlySet<string>,
+): number {
+  const parents = splitParentIds ?? collectSplitParentIds(allTransactions);
+  let balance = account.balance;
+  for (const tx of allTransactions) {
+    if (tx.accountId !== account.id) continue;
+    if (isRestatedForBalance(tx, parents)) continue;
+    if (tx.date.slice(0, 10) > asOfDateIso) {
+      balance = safeSubtract(balance, effectiveBalanceEffect(tx, account, conversionRates));
+    }
+  }
+  return roundForCurrency(balance, account.currency);
+}
+
+/**
+ * Returns balance-effective Ledger transactions dated strictly after `asOfDateIso` (and optionally `<= maxDateIso`),
+ * ready for projection in the Forecast engine (FIX-005).
+ */
+export function confirmedFutureTransactions(
+  allTransactions: readonly Transaction[],
+  asOfDateIso: string,
+  maxDateIso?: string,
+  splitParentIds?: ReadonlySet<string>,
+): Transaction[] {
+  const parents = splitParentIds ?? collectSplitParentIds(allTransactions);
+  const out: Transaction[] = [];
+  for (const tx of allTransactions) {
+    if (isRestatedForBalance(tx, parents)) continue;
+    const d = tx.date.slice(0, 10);
+    if (d <= asOfDateIso) continue;
+    if (maxDateIso && d > maxDateIso) continue;
+    out.push(tx);
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+}
+
+/**
+ * Accumulates daily balance deltas (in display currency via `convert`) for a set of accounts
+ * up to `asOfDateIso`, using canonical balance-effect rules. Used by historical balance walks.
+ */
+export function buildDailyBalanceDeltas(
+  selectedAccounts: readonly Account[],
+  allTransactions: readonly Transaction[],
+  asOfDateIso: string,
+  convert: (amount: number, currency: string) => number,
+  conversionRates?: Record<string, number>,
+): Map<string, Map<string, number>> {
+  const accountsById = new Map(selectedAccounts.map(a => [a.id, a]));
+  const splitParentIds = collectSplitParentIds(allTransactions);
+  const byDate = new Map<string, Map<string, number>>();
+
+  for (const tx of allTransactions) {
+    const account = accountsById.get(tx.accountId);
+    if (!account) continue;
+    if (isRestatedForBalance(tx, splitParentIds)) continue;
+    const d = tx.date.slice(0, 10);
+    if (d > asOfDateIso) continue;
+    const nativeEffect = effectiveBalanceEffect(tx, account, conversionRates);
+    const displayEffect = convert(nativeEffect, account.currency);
+    let acctMap = byDate.get(d);
+    if (!acctMap) {
+      acctMap = new Map<string, number>();
+      byDate.set(d, acctMap);
+    }
+    acctMap.set(account.id, safeAdd(acctMap.get(account.id) ?? 0, displayEffect));
+  }
+  return byDate;
+}

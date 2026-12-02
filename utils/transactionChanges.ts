@@ -1,7 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Account, Transaction } from '../types';
-import { convertCurrency } from '../utils';
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from './balanceEngine';
 import { defaultCategory } from './overviewSummary';
+import { safeAdd } from '../utils';
 
 export type TransactionInput = Omit<Transaction, 'id'> & { id?: string };
 
@@ -13,12 +14,6 @@ export interface TransactionChanges {
   balanceChanges: Record<string, number>;
 }
 
-/** A loan payment that's split only moves the balance by its principal. */
-const balanceEffect = (tx: Transaction, account?: Account) => {
-  const amount = account?.type === 'Loan' && tx.type === 'income' && tx.principalAmount != null ? tx.principalAmount : tx.amount;
-  return account ? convertCurrency(amount, tx.currency, account.currency) : 0;
-};
-
 /**
  * Works out a save once, with its ids and balance changes settled. React may run a state updater twice, so the updaters
  * that apply this must do nothing but apply it.
@@ -26,12 +21,11 @@ const balanceEffect = (tx: Transaction, account?: Account) => {
 export const planTransactionChanges = (current: Transaction[], saved: TransactionInput[], idsToDelete: string[], accounts: Account[]): TransactionChanges => {
   const balanceChanges: Record<string, number> = {};
   const accountOf = (id: string) => accounts.find(account => account.id === id);
-  const splitParents = new Set([...current, ...saved].filter(tx => tx.isSplitParent).map(tx => tx.id));
-  // A split's parts and a combined total restate money the account already holds.
-  const isRestated = (tx: Transaction) => tx.isCombinedParent || (!!tx.parentTransactionId && splitParents.has(tx.parentTransactionId));
+  const splitParents = collectSplitParentIds([...current, ...saved] as Pick<Transaction, 'id' | 'isSplitParent'>[]);
   const move = (tx: Transaction, sign: 1 | -1) => {
-    if (isRestated(tx)) return;
-    balanceChanges[tx.accountId] = (balanceChanges[tx.accountId] || 0) + sign * balanceEffect(tx, accountOf(tx.accountId));
+    if (isRestatedForBalance(tx, splitParents)) return;
+    const effect = sign * effectiveBalanceEffect(tx, accountOf(tx.accountId));
+    balanceChanges[tx.accountId] = safeAdd(balanceChanges[tx.accountId] || 0, effect);
   };
 
   current.filter(tx => idsToDelete.includes(tx.id)).forEach(tx => move(tx, -1));
@@ -64,5 +58,5 @@ export const applyTransactionChanges = (transactions: Transaction[], { deletedId
 export const applyBalanceChanges = (accounts: Account[], balanceChanges: Record<string, number>): Account[] => accounts.map(account => {
   const change = balanceChanges[account.id];
   if (!change) return account;
-  return { ...account, balance: parseFloat((account.balance + change).toFixed(account.currency === 'BTC' ? 8 : 2)) };
+  return { ...account, balance: roundForCurrency(safeAdd(account.balance, change), account.currency) };
 });

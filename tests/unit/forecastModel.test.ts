@@ -335,7 +335,7 @@ test('an account forecast starts from the shown balance and ignores bills with n
   assert.equal(days.at(-1)?.value, 300);
 });
 
-test('pending warrant taxes join the forecast as bills from the first selected account', () => {
+test('pending warrant taxes keep stable account ownership regardless of selected forecast accounts', () => {
   const warrant: Warrant = {
     id: 'w', isin: 'BE0001', name: 'Grant', grantDate: '2026-01-01', quantity: 10, grantPrice: 1,
     taxPayments: [
@@ -343,12 +343,16 @@ test('pending warrant taxes join the forecast as bills from the first selected a
       { id: 't2', label: 'Second', percentage: 50, amount: 400, dueDate: '2026-12-10', status: 'paid' },
     ],
   };
+  // Even when only Savings is selected, fallback ownership stays on Checking (not shifting to selected[0]).
   const bills = warrantTaxBills([warrant], [accounts[1]], accounts);
   assert.equal(bills.length, 1);
-  assert.equal(bills[0].accountId, 'sav');
+  assert.equal(bills[0].accountId, 'chk');
   assert.equal(bills[0].amount, -400);
-  const days = forecastFromData({ recurring: [], overrides: [], bills, accounts, transactions: [] }, [accounts[1]], [], [], TODAY, d('2026-11-30'), eur).days;
-  assert.equal(days.at(-1)?.total, 4600);
+  // Forecast for Savings alone does not deduct Checking's warrant tax; Forecast for Checking does.
+  const savDays = forecastFromData({ recurring: [], overrides: [], bills, accounts, transactions: [] }, [accounts[1]], [], [], TODAY, d('2026-11-30'), eur).days;
+  assert.equal(savDays.at(-1)?.total, 5000);
+  const chkDays = forecastFromData({ recurring: [], overrides: [], bills, accounts, transactions: [] }, [accounts[0]], [], [], TODAY, d('2026-11-30'), eur).days;
+  assert.equal(chkDays.at(-1)?.total, 600);
   assert.equal(warrantTaxBills([warrant], [], accounts)[0].accountId, 'chk');
 });
 

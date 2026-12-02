@@ -28,6 +28,16 @@ export interface TaxSale { date: string; symbol: string; name: string; quantity:
 
 export type CostBasisMethod = 'average' | 'fifo';
 
+export interface WarrantTaxRecord {
+  warrantId: string;
+  warrantName: string;
+  termId: string;
+  label: string;
+  date: string;
+  amount: number;
+  status: 'paid' | 'withheld' | 'partial';
+}
+
 export interface TaxSummary {
   year: number;
   label: string;
@@ -43,6 +53,9 @@ export interface TaxSummary {
   sales: TaxSale[];
   salesProceeds: number;
   salesGain: number;
+  warrantTaxes: WarrantTaxRecord[];
+  warrantTaxPaidTotal: number;
+  warrantTaxWithheldTotal: number;
   transactionCount: number;
 }
 
@@ -112,15 +125,17 @@ export const salesInRange = (
   ];
 
   const ordered = [...events]
-    .filter(t => t.date <= end)
-    .sort((a, b) => a.date.localeCompare(b.date) || (a.type === 'buy' ? -1 : 1));
+    .filter(t => t.date.slice(0, 10) <= end)
+    .sort((a, b) => a.date.slice(0, 10).localeCompare(b.date.slice(0, 10)) || (a.type === 'buy' ? -1 : 1));
 
   if (method === 'fifo') {
     const lotsBySymbol = new Map<string, { quantity: number; unitCost: number }[]>();
     const sales: TaxSale[] = [];
     for (const trade of ordered) {
+      const sym = trade.symbol.toUpperCase();
+      const day = trade.date.slice(0, 10);
       const value = toMain(safeMultiply(trade.quantity, trade.price), trade.currency ?? 'EUR');
-      const lots = lotsBySymbol.get(trade.symbol) ?? [];
+      const lots = lotsBySymbol.get(sym) ?? [];
       if (trade.type === 'buy') {
         const unitCost = trade.quantity > 0 ? value / trade.quantity : 0;
         lots.push({ quantity: trade.quantity, unitCost });
@@ -136,9 +151,9 @@ export const salesInRange = (
           if (head.quantity <= 1e-9) lots.shift();
         }
         const roundedCost = round2(costBasis);
-        if (trade.date >= start) {
+        if (day >= start) {
           sales.push({
-            date: trade.date,
+            date: day,
             symbol: trade.symbol,
             name: trade.name,
             quantity: trade.quantity,
@@ -148,7 +163,7 @@ export const salesInRange = (
           });
         }
       }
-      lotsBySymbol.set(trade.symbol, lots);
+      lotsBySymbol.set(sym, lots);
     }
     return sales;
   }
@@ -156,8 +171,10 @@ export const salesInRange = (
   const book = new Map<string, { quantity: number; cost: number }>();
   const sales: TaxSale[] = [];
   for (const trade of ordered) {
+    const sym = trade.symbol.toUpperCase();
+    const day = trade.date.slice(0, 10);
     const value = toMain(safeMultiply(trade.quantity, trade.price), trade.currency ?? 'EUR');
-    const held = book.get(trade.symbol) ?? { quantity: 0, cost: 0 };
+    const held = book.get(sym) ?? { quantity: 0, cost: 0 };
     if (trade.type === 'buy') {
       held.quantity = safeAdd(held.quantity, trade.quantity);
       held.cost = safeAdd(held.cost, value);
@@ -166,9 +183,9 @@ export const salesInRange = (
       const costBasis = round2(Math.min(trade.quantity, held.quantity) * average);
       held.quantity = Math.max(0, held.quantity - trade.quantity);
       held.cost = Math.max(0, held.cost - costBasis);
-      if (trade.date >= start) sales.push({ date: trade.date, symbol: trade.symbol, name: trade.name, quantity: trade.quantity, proceeds: round2(value), costBasis, gain: round2(value - costBasis) });
+      if (day >= start) sales.push({ date: day, symbol: trade.symbol, name: trade.name, quantity: trade.quantity, proceeds: round2(value), costBasis, gain: round2(value - costBasis) });
     }
-    book.set(trade.symbol, held);
+    book.set(sym, held);
   }
   return sales;
 };
@@ -215,6 +232,31 @@ export const buildTaxSummary = ({
     }
   }
 
+  // Preserve historical warrant tax records (paid vs withheld from income, excluding expired/cancelled)
+  // without creating duplicate cash expenses.
+  const warrantTaxes: WarrantTaxRecord[] = [];
+  for (const w of warrants) {
+    for (const tp of w.taxPayments ?? []) {
+      if (tp.status !== 'paid' && tp.status !== 'withheld' && tp.status !== 'partial') continue;
+      const effectiveDate = (tp.resolvedDate || tp.dueDate || w.grantDate || '').slice(0, 10);
+      if (!effectiveDate || effectiveDate < start || effectiveDate > end) continue;
+      const settledAmount = tp.status === 'partial' ? (tp.paidAmount ?? 0) : tp.amount;
+      if (settledAmount <= 0.005) continue;
+      warrantTaxes.push({
+        warrantId: w.id,
+        warrantName: w.name || w.isin,
+        termId: tp.id,
+        label: tp.label,
+        date: effectiveDate,
+        amount: round2(settledAmount),
+        status: tp.status,
+      });
+    }
+  }
+  warrantTaxes.sort((a, b) => a.date.localeCompare(b.date));
+  const warrantTaxPaidTotal = round2(warrantTaxes.filter(t => t.status === 'paid' || t.status === 'partial').reduce((acc, t) => safeAdd(acc, t.amount), 0));
+  const warrantTaxWithheldTotal = round2(warrantTaxes.filter(t => t.status === 'withheld').reduce((acc, t) => safeAdd(acc, t.amount), 0));
+
   const sales = salesInRange(investmentTransactions, start, end, toMain, costBasisMethod, warrants);
   const incomeLines = sorted(income);
   const investmentLines = sorted(investment);
@@ -225,6 +267,7 @@ export const buildTaxSummary = ({
     investmentIncome: investmentLines, investmentIncomeTotal: sum(investmentLines),
     deductible: deductibleLines, deductibleTotal: sum(deductibleLines),
     sales, salesProceeds: round2(sales.reduce((total, s) => safeAdd(total, s.proceeds), 0)), salesGain: round2(sales.reduce((total, s) => safeAdd(total, s.gain), 0)),
+    warrantTaxes, warrantTaxPaidTotal, warrantTaxWithheldTotal,
     transactionCount,
   };
 };

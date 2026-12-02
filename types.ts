@@ -299,6 +299,10 @@ export interface RecurringTransaction {
   overdueGraceDays?: number;
   /** When a free trial ends and the first charge lands; you get a reminder. */
   trialEndsOn?: string;
+  /** For synthetic loan/lending installments: principal and interest breakdown in `currency`. */
+  principalAmount?: number;
+  interestAmount?: number;
+  loanInstallmentNumber?: number;
 }
 
 export interface RecurringTransactionOverride {
@@ -330,6 +334,8 @@ export interface Transaction {
   sureId?: string;
   principalAmount?: number;
   interestAmount?: number;
+  /** Optional explicit installment number on the loan's amortization schedule (1-based). */
+  loanInstallmentNumber?: number;
   tagIds?: string[];
   notes?: string;
   /** A property or vehicle this money was for: rent received, repairs, fuel, insurance. Feeds the asset's page. */
@@ -799,16 +805,19 @@ export interface AppPreferences {
 }
 
 // New types for Bills & Payments
-export type BillPaymentStatus = 'unpaid' | 'paid' | 'expired';
+export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
 
 export interface BillPayment {
   id: string;
   description: string;
   amount: number; // positive for deposit, negative for payment
+  paidAmount?: number; // settled portion when status === 'partial'
   type: 'deposit' | 'payment' | 'transfer';
   currency: Currency;
   dueDate: string;
   status: BillPaymentStatus;
+  resolvedDate?: string;
+  linkedTransactionId?: string;
   accountId?: string; // The account it was paid from/to
   toAccountId?: string; // Destination account when type === 'transfer'
   warrantId?: string;
@@ -854,14 +863,19 @@ export interface InvoiceItem {
   total: number;
 }
 
+export type PaymentTermStatus = 'pending' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
+
 export interface PaymentTerm {
   id: string;
   label: string; // e.g. "Deposit", "Completion"
   percentage: number; // % of total
   amount: number;
+  paidAmount?: number; // Settled amount when status === 'partial'
   dueDate: string;
-  status: 'pending' | 'paid';
+  status: PaymentTermStatus;
   accountId?: string;
+  resolvedDate?: string;
+  linkedTransactionId?: string;
 }
 
 export interface Invoice {

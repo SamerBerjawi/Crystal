@@ -79,7 +79,10 @@ export const buildHoldingsOverview = (
             currency: tx.currency ?? currencyOf(tx.symbol),
             isGrant: false,
         })),
-    ].sort((a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime());
+    ].sort((a, b) =>
+        parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime() ||
+        (a.type?.toLowerCase() === 'buy' ? -1 : 1) - (b.type?.toLowerCase() === 'buy' ? -1 : 1)
+    );
 
     chronologicalEvents.forEach(tx => {
             if (!holdingsMap[tx.symbol]) {
@@ -260,7 +263,10 @@ export const realizedGains = (
     const events = [
         ...warrants.map(w => ({ id: w.id, symbol: w.isin, date: w.grantDate, quantity: Number(w.quantity) || 0, price: Number(w.grantPrice) || 0, type: 'buy', currency: currencyOf(w.isin) })),
         ...transactions.map(tx => ({ ...tx, quantity: Number(tx.quantity) || 0, price: Number(tx.price) || 0, currency: tx.currency ?? currencyOf(tx.symbol) })),
-    ].filter(event => event.symbol).sort((a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime());
+    ].filter(event => event.symbol).sort((a, b) =>
+        parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime() ||
+        (a.type?.toLowerCase() === 'buy' ? -1 : 1) - (b.type?.toLowerCase() === 'buy' ? -1 : 1)
+    );
 
     const positions: Record<string, { quantity: number; average: number }> = {};
     const sales: RealizedSale[] = [];
@@ -279,6 +285,7 @@ export const realizedGains = (
                 gainPercent: position.average > 0 ? ((priceEur - position.average) / position.average) * 100 : 0,
             });
             position.quantity = Math.max(0, position.quantity - event.quantity);
+            if (position.quantity <= 0) position.average = 0;
         }
     });
 

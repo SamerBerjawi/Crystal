@@ -73,6 +73,7 @@ const AccountDetail: React.FC<{
             amount?: string;
             principal?: string;
             interest?: string;
+            loanInstallmentNumber?: number;
             description?: string;
             assetId?: string;
         }
@@ -239,6 +240,7 @@ const AccountDetail: React.FC<{
                 amount: String(payment.totalPayment.toFixed(2)),
                 principal: String(payment.principal.toFixed(2)),
                 interest: String(payment.interest.toFixed(2)),
+                loanInstallmentNumber: payment.paymentNumber,
                 description: description
             }
         });

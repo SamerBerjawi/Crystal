@@ -162,14 +162,16 @@ const duplicateAlerts = (data: Json, now: Date): AlertCandidate[] => {
 };
 
 /** Recurring payments whose last real charge is higher than the amount the series expects. */
-const priceHikeAlerts = (data: Json): AlertCandidate[] => {
+const priceHikeAlerts = (data: Json, now: Date): AlertCandidate[] => {
+    const todayIso = isoOf(now);
     const latest = new Map<string, Json>();
     list(data.transactions).filter(tx => tx.recurringSourceId && isSpend(tx)).forEach(tx => {
         const current = latest.get(String(tx.recurringSourceId));
         if (!current || String(tx.date) > String(current.date)) latest.set(String(tx.recurringSourceId), tx);
     });
     return list(data.recurringTransactions).flatMap(series => {
-        if (series.type !== 'expense' || series.pausedAt || series.isSynthetic) return [];
+        if (series.type !== 'expense' || series.pausedAt || series.isSkipped || series.isSynthetic) return [];
+        if (typeof series.endDate === 'string' && series.endDate.slice(0, 10) < todayIso) return [];
         const charge = latest.get(String(series.id));
         const expected = num(series.amount), charged = charge ? Math.abs(num(charge.amount) ?? 0) : 0;
         if (!charge || !expected || charged - expected < 0.5 || charged < expected * 1.02) return [];
@@ -210,8 +212,11 @@ export const occurrencesBetween = (series: Json, from: Date, to: Date): Date[] =
 /** Checking accounts that the next few days of scheduled payments would take below the floor. */
 const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandidate[] => {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayIso = isoOf(today);
     const horizon = new Date(today.getFullYear(), today.getMonth(), today.getDate() + rules.lowBalanceDays);
+    const horizonIso = isoOf(horizon);
     const searchFrom = new Date(today.getTime() - 60 * DAY_MS);
+    const accounts = list(data.accounts);
     const series = list(data.recurringTransactions).filter(s => !s.pausedAt && !s.isSkipped && !s.isSynthetic);
     const overrideMap = new Map<string, Json>();
     list(data.recurringTransactionOverrides).forEach(ov => {
@@ -219,12 +224,74 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             overrideMap.set(`${String(ov.recurringTransactionId)}:${ov.originalDate.slice(0, 10)}`, ov);
         }
     });
-    const bills = list(data.billsAndPayments).filter(b => b.status === 'unpaid');
-    return list(data.accounts).flatMap(account => {
-        const balance = num(account.balance);
-        if (account.type !== 'Checking' || account.status === 'closed' || balance === null) return [];
+
+    // Merge saved open bills with derived open warrant tax instalments, stripping stale warrant-linked rows.
+    const warrants = list(data.warrants);
+    const warrantIds = new Set(warrants.map(w => String(w.id || '')).filter(Boolean));
+    const fallbackTaxAccountId = String(
+        accounts.find(a => a.isPrimary && a.status !== 'closed')?.id
+        || accounts.find(a => a.type === 'Checking' && a.status !== 'closed')?.id
+        || accounts.find(a => a.status !== 'closed')?.id
+        || accounts[0]?.id
+        || ''
+    );
+    const savedBills = list(data.billsAndPayments).filter(b => {
+        if (b.status !== 'unpaid' && b.status !== 'partial') return false;
+        const bid = String(b.id || '');
+        if (b.warrantId && warrantIds.has(String(b.warrantId))) return false;
+        for (const wid of warrantIds) {
+            if (bid.startsWith(`bill-tax-${wid}-`) || bid.startsWith(`warrant-tax-${wid}-`)) return false;
+        }
+        return true;
+    });
+    const mainCurrency = String(data.preferences?.currency || 'EUR').trim().split(/[\s(]/)[0] || 'EUR';
+    const derivedWarrantBills: Json[] = warrants.flatMap(w =>
+        list(w.taxPayments)
+            .filter(tp => (tp.status === 'pending' || tp.status === 'partial' || tp.status === undefined) && (num(tp.amount) ?? 0) > 0 && typeof tp.dueDate === 'string')
+            .flatMap(tp => {
+                const full = Math.abs(num(tp.amount) ?? 0);
+                const paid = tp.status === 'partial' ? Math.abs(num(tp.paidAmount) ?? 0) : 0;
+                const remaining = Math.max(0, full - paid);
+                if (remaining <= 0.005) return [];
+                return [{
+                    id: `warrant-tax-${String(w.id)}-${String(tp.id)}`,
+                    accountId: String(tp.accountId || w.taxAccountId || fallbackTaxAccountId),
+                    type: 'payment',
+                    dueDate: tp.dueDate,
+                    amount: -remaining,
+                    currency: mainCurrency,
+                    status: tp.status === 'partial' ? 'partial' : 'unpaid',
+                }];
+            })
+    );
+    const bills = [...savedBills, ...derivedWarrantBills];
+
+    // Identify split parents for canonical as-of-date balance adjustment and future ledger projection.
+    const allTxs = list(data.transactions);
+    const splitParents = new Set(allTxs.filter(t => t.isSplitParent && t.id).map(t => String(t.id)));
+    const isRestated = (tx: Json) => Boolean(tx.isCombinedParent) || (Boolean(tx.parentTransactionId) && splitParents.has(String(tx.parentTransactionId)));
+
+    return accounts.flatMap(account => {
+        const storedBalance = num(account.balance);
+        if (account.type !== 'Checking' || account.status === 'closed' || storedBalance === null) return [];
         const currency = String(account.currency || 'EUR');
         const moves: { day: Date; delta: number }[] = [];
+
+        // Back out future-dated ledger entries from stored balance, and project those inside (today, horizon].
+        let balance = storedBalance;
+        allTxs.forEach(tx => {
+            if (tx.accountId !== account.id || isRestated(tx) || typeof tx.date !== 'string') return;
+            const dIso = tx.date.slice(0, 10);
+            if (dIso <= todayIso) return;
+            const amt = num(tx.amount);
+            if (amt === null) return;
+            balance -= amt;
+            if (dIso <= horizonIso) {
+                const d = dateOf(dIso);
+                if (d) moves.push({ day: d, delta: amt });
+            }
+        });
+
         series.forEach(s => {
             const amount = num(s.amount);
             if (amount === null || String(s.currency || currency) !== currency) return;
@@ -247,8 +314,11 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             if (String(b.currency || currency) !== currency) return;
             if (b.accountId !== account.id && !(b.type === 'transfer' && b.toAccountId === account.id)) return;
             const due = dateOf(b.dueDate);
-            const mag = Math.abs(num(b.amount) ?? 0);
-            if (!due || due <= today || due > horizon || mag === 0) return;
+            const rawMag = Math.abs(num(b.amount) ?? 0);
+            const mag = b.status === 'partial' && !String(b.id || '').startsWith('warrant-tax-') && num(b.paidAmount)
+                ? Math.max(0, rawMag - Math.abs(num(b.paidAmount) ?? 0))
+                : rawMag;
+            if (!due || due <= today || due > horizon || mag <= 0.005) return;
             const delta = b.type === 'deposit' || (b.type === 'transfer' && b.toAccountId === account.id) ? mag : -mag;
             moves.push({ day: due, delta });
         });
@@ -327,6 +397,6 @@ export const evaluateAlerts = (data: Json, rules: AlertRules, now: Date): AlertC
     ...(rules.budget ? budgetAlerts(data, now, rules) : []),
     ...(rules.duplicate ? duplicateAlerts(data, now) : []),
     ...(rules.lowBalance ? lowBalanceAlerts(data, now, rules) : []),
-    ...(rules.priceHike ? priceHikeAlerts(data) : []),
+    ...(rules.priceHike ? priceHikeAlerts(data, now) : []),
     ...(rules.weekly ? weeklyRecapAlerts(data, rules, now) : []),
 ];

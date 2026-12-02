@@ -1,4 +1,5 @@
 import { assetForLoan, loansForAsset } from './accountLinks';
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from './balanceEngine';
 import {
   Account,
   BillPayment,
@@ -114,16 +115,24 @@ export function resolveRealTodayBalance(
 
   const ref = options?.referenceDate ?? new Date();
   const todayStr = toLocalISOString(new Date(ref.getFullYear(), ref.getMonth(), ref.getDate()));
+  const rawTxs = (transactions || []).filter((item): item is Transaction | TxWithMeta => !!item && typeof item === 'object').map(item => ('tx' in item ? item.tx : item));
+  const splitParentIds = collectSplitParentIds(rawTxs);
+  const effectiveRates = options?.rates ?? options?.conversionRates;
+  const accountForEffect = isAccountObj ? (accountOrBalance as Account) : undefined;
   const normalized = normalizeAccountTransactions(transactions || [], targetCurrency, options);
 
   let realBalance: number = startingBalance;
   for (const { tx, dateStr, amountInAccountCurrency } of normalized) {
     if (filterId && tx.accountId !== filterId) continue;
+    if (isRestatedForBalance(tx, splitParentIds)) continue;
     if (dateStr > todayStr) {
-      realBalance = safeSubtract(realBalance, amountInAccountCurrency);
+      const effect = accountForEffect
+        ? effectiveBalanceEffect(tx, accountForEffect, effectiveRates)
+        : amountInAccountCurrency;
+      realBalance = safeSubtract(realBalance, effect);
     }
   }
-  return safeRound(realBalance, 2);
+  return roundForCurrency(realBalance, targetCurrency);
 }
 
 /**

@@ -409,7 +409,24 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
                         onChange={accountId => updatePayment(payment.id, { accountId })}
                       />
                     )}
-                    <Switch isSelected={payment.status === 'paid'} onChange={isPaid => updatePayment(payment.id, { status: isPaid ? 'paid' : 'pending' })}>Paid</Switch>
+                    <Select
+                      label="Status"
+                      options={[
+                        { id: 'pending', label: 'Pending' },
+                        { id: 'partial', label: 'Partially settled' },
+                        { id: 'paid', label: 'Paid' },
+                        { id: 'withheld', label: 'Withheld from income' },
+                        { id: 'expired', label: 'Expired' },
+                        { id: 'cancelled', label: 'Cancelled' },
+                      ]}
+                      value={payment.status}
+                      onChange={status => updatePayment(payment.id, {
+                        status: status as PaymentTerm['status'],
+                        resolvedDate: (status === 'paid' || status === 'withheld' || status === 'expired' || status === 'cancelled')
+                          ? (payment.resolvedDate || today)
+                          : undefined,
+                      })}
+                    />
                   </div>
                 ))}
                 {taxPayments.length > 0 && <p className="type-caption text-muted">{Math.abs(taxLeft) < 0.01 ? 'Instalments match the tax.' : `${formatCurrency(Math.abs(taxLeft), getMainCurrency())} ${taxLeft > 0 ? 'still to schedule' : 'too much scheduled'}.`}</p>}

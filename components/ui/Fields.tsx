@@ -35,6 +35,7 @@ import { popoverStyles } from './Overlays';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { cn } from '../../lib/utils';
 import { currencySign } from '../../utils';
+import { sanitizeInteractiveInput } from '../../utils/monetaryInput';
 import { getLocaleForDateFormat } from '../../contexts/DomainProviders';
 
 export const controlStyles =
@@ -93,9 +94,9 @@ type AmountProps = Omit<TextProps, 'type' | 'inputMode'> & { currency?: string }
 export const AmountInput: React.FC<AmountProps> = ({ label, help, error, autofill, className, placeholder = '0.00', currency, onChange, ...props }) => {
   const symbol = currency ? currencySign(currency) : null;
   const handleChange = (val: string) => {
-    const cleaned = val.replace(',', '.');
-    if (cleaned === '' || cleaned === '-' || /^-?\d*\.?\d*$/.test(cleaned)) {
-      onChange?.(val);
+    const next = sanitizeInteractiveInput(val);
+    if (next !== null) {
+      onChange?.(next);
     }
   };
   return (

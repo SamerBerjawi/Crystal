@@ -139,17 +139,17 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
   const { accounts, transactions, today } = data;
   const currency = getMainCurrency();
   const showAdjustments = data.preferences.showBalanceAdjustments ?? true;
-  const analyticsAccounts = accounts.filter(account => account.includeInAnalytics ?? true);
+  const analyticsAccounts = accounts.filter(account => account.status !== 'closed' && (account.includeInAnalytics ?? true));
   const analyticsIds = new Set(analyticsAccounts.map(account => account.id));
-  const scoped = analyticsIds.size === 0 ? transactions : transactions.filter(tx => analyticsIds.has(tx.accountId));
+  const scoped = analyticsIds.size === 0 ? [] : transactions.filter(tx => analyticsIds.has(tx.accountId));
   const earliest = transactions.reduce<string | undefined>((min, tx) => (!min || tx.date < min ? tx.date : min), undefined);
   const cushion = data.preferences.safeToSpendCushion ?? 0;
 
   const recurringItems = () => [
     ...data.recurringTransactions,
-    ...generateSyntheticLoanPayments(analyticsAccounts, scoped, data.loanPaymentOverrides),
-    ...generateSyntheticCreditCardPayments(analyticsAccounts, scoped),
-    ...generateSyntheticPropertyTransactions(analyticsAccounts),
+    ...generateSyntheticLoanPayments(accounts, transactions, data.loanPaymentOverrides, today),
+    ...generateSyntheticCreditCardPayments(accounts, transactions, today),
+    ...generateSyntheticPropertyTransactions(accounts, today),
   ];
 
   /** The accounts the Forecast page starts with: the primary account, or every liquid one. */
@@ -222,13 +222,14 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
       description: `A snapshot: net worth, assets, debts, this month's income and spending, and how much is safe to spend. Amounts are in ${currency}. Start here for broad questions.`,
       parameters: { type: 'object', properties: {} },
       run: () => {
-        const totals = calculateAccountTotals(analyticsAccounts, scoped, data.loanPaymentOverrides);
+        const totals = calculateAccountTotals(analyticsAccounts, scoped, data.loanPaymentOverrides, { referenceDate: today });
         const month = resolvePeriod({ period: 'this_month' }, today) as Period;
         const spent = expensesIn(scoped, { startDate: month.start, endDate: month.end, merchant: '', category: 'all', accountId: 'all' }, showAdjustments, month.start, month.end, data.expenseCategories);
         const earned = scoped.filter(tx => tx.type === 'income' && isCounted(tx, showAdjustments) && tx.date >= month.start && tx.date <= month.end);
         const spentTotal = sum(spent.map(amountOf));
         const earnedTotal = sum(earned.map(amountOf));
-        const safe = computeSafeToSpend({ accounts, transactions, recurringItems: recurringItems(), bills: data.bills, overrides: data.recurringOverrides, cushion, referenceDate: today });
+        const mergedBills = mergeWarrantTaxBills(data.bills, data.warrants, accounts, accounts);
+        const safe = computeSafeToSpend({ accounts, transactions, recurringItems: recurringItems(), bills: mergedBills, overrides: data.recurringOverrides, cushion, referenceDate: today });
         return {
           currency,
           net_worth: round2(totals.netWorth), net_worth_display: money(totals.netWorth),
@@ -402,7 +403,8 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
       description: `How much can be spent now without going short before the next income, after upcoming bills and the cushion. In ${currency}.`,
       parameters: { type: 'object', properties: {} },
       run: () => {
-        const safe = computeSafeToSpend({ accounts, transactions, recurringItems: recurringItems(), bills: data.bills, overrides: data.recurringOverrides, cushion, referenceDate: today });
+        const mergedBills = mergeWarrantTaxBills(data.bills, data.warrants, accounts, accounts);
+        const safe = computeSafeToSpend({ accounts, transactions, recurringItems: recurringItems(), bills: mergedBills, overrides: data.recurringOverrides, cushion, referenceDate: today });
         return {
           currency, safe_to_spend: round2(safe.amount), safe_to_spend_display: money(safe.amount), per_day: round2(safe.perDay), per_day_display: money(safe.perDay),
           cash: round2(safe.cash), cash_display: money(safe.cash), upcoming_payments: round2(safe.upcoming), upcoming_payments_display: money(safe.upcoming),
@@ -496,7 +498,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
       run: () => {
         // Services only, as on the Subscriptions page: rent, loans and tax are not subscriptions.
         const active = services(data.recurringTransactions).filter(rt => serviceStatus(rt, today) === 'active' && isDigitalOrService(rt));
-        const totals = serviceTotals(active, today, convertToMain);
+        const totals = serviceTotals(active, today, convertToMain, { transactions, overrides: data.recurringOverrides, accounts });
         const audit = subscriptionAudit(active, transactions, today, convertToMain, data.preferences.ignoredSubscriptions ?? []);
         return {
           currency, count: active.length, monthly: round2(totals.monthly), monthly_display: money(totals.monthly), yearly: round2(totals.yearly), yearly_display: money(totals.yearly),
@@ -531,11 +533,12 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
       run: args => {
         const period = resolvePeriod(args, today, earliest);
         if ('error' in period) return { error: period.error };
-        const totals = calculateAccountTotals(analyticsAccounts, scoped, data.loanPaymentOverrides);
+        const totals = calculateAccountTotals(analyticsAccounts, scoped, data.loanPaymentOverrides, { referenceDate: today });
         const bridge = buildNetWorthBridge({
-          transactions: scoped,
+          transactions: transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent),
           selectedAccountIds: analyticsAccounts.map(a => a.id),
           netWorth: totals.netWorth,
+          netWorthIsAsOfToday: true,
           start: parseLocalDate(period.start),
           end: parseLocalDate(period.end),
           today,

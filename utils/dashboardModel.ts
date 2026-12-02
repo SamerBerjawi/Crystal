@@ -101,11 +101,13 @@ export const mapHistoricalDurationToForecast = (duration: Duration): ForecastDur
   }
 };
 
-export const computeMonthFlow = (analyticsTransactions: Transaction[]) => {
-  const monthPrefix = toLocalISOString(new Date()).slice(0, 7);
+export const computeMonthFlow = (analyticsTransactions: Transaction[], referenceDate: Date = new Date()) => {
+  const todayIso = toLocalISOString(referenceDate);
+  const monthPrefix = todayIso.slice(0, 7);
   return analyticsTransactions.reduce(
     (flow, tx) => {
-      if (tx.transferId || !tx.date.startsWith(monthPrefix)) return flow;
+      const day = tx.date.slice(0, 10);
+      if (tx.transferId || !day.startsWith(monthPrefix) || day > todayIso) return flow;
       const eur = convertToMain(tx.amount, tx.currency);
       if (tx.type === 'income') flow.income += eur;
       else flow.spending += Math.abs(eur);
@@ -1024,7 +1026,7 @@ export const computeCreditCardStatements = (
       accountId: account.id,
       accountName: account.name,
       currency: account.currency,
-      accountBalance: account.balance,
+      accountBalance: resolveAccountBalance(account, transactions),
       creditLimit: account.creditLimit,
       cardNetwork: account.cardNetwork,
       financialInstitution: account.financialInstitution,
@@ -1054,18 +1056,20 @@ export const computeCreditCardStatements = (
 export const computeLiquidityAndSavingsRate = (
   analyticsAccounts: Account[],
   analyticsTransactions: Transaction[],
-  duration: Duration
+  duration: Duration,
+  referenceDate: Date = new Date()
 ) => {
+  const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
   const openAccounts = analyticsAccounts.filter(acc => acc.status !== 'closed');
   const liquidCash = openAccounts
     .filter(acc => LIQUID_ACCOUNT_TYPES.includes(acc.type))
-    .reduce((sum, acc) => sum + convertToMain(acc.balance, acc.currency), 0);
+    .reduce((sum, acc) => sum + convertToMain(resolveAccountBalance(acc, analyticsTransactions, undefined, { referenceDate: today }), acc.currency), 0);
 
-  const threeMonthsAgo = new Date();
+  const threeMonthsAgo = new Date(today);
   threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
   const expenseTxs = analyticsTransactions.filter(t => {
     const d = parseLocalDate(t.date);
-    return d >= threeMonthsAgo && t.type === 'expense' && !t.transferId;
+    return d >= threeMonthsAgo && d <= today && t.type === 'expense' && !t.transferId;
   });
   const totalSpend = expenseTxs.reduce(
     (sum, tx) => sum + Math.abs(convertToMain(tx.amount, tx.currency)),

@@ -41,7 +41,7 @@ export const CardsSummary: React.FC<{ cards: Account[]; accounts: Account[]; tra
         const open = statementPeriodFor(today, card.statementStartDate, card.paymentDate);
         const period = closed.due >= new Date(today.getFullYear(), today.getMonth(), today.getDate()) ? closed : open;
         due = period.due;
-        const details = getCreditCardStatementDetails(card, period.start, period.end, transactions);
+        const details = getCreditCardStatementDetails(card, period.start, period.end, transactions, today);
         if (period === closed) amount = Math.max(0, -details.statementBalance - details.amountPaid);
       }
       return { card, balance, settlement, settlementBalance, due, amount };

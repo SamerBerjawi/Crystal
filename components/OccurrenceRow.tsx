@@ -21,6 +21,7 @@ export interface OccurrenceActions {
   onSkip: (o: Occurrence, skip: boolean) => void;
   onEndSeries: (o: Occurrence) => void;
   onExpire: (o: Occurrence) => void;
+  onWithhold?: (o: Occurrence) => void;
   onDelete: (o: Occurrence) => void;
 }
 
@@ -33,15 +34,19 @@ interface OccurrenceRowProps extends OccurrenceActions {
 }
 
 /** One payment or deposit: Post it, or open the menu for the rest (SCH-05, SCH-10 to SCH-13). */
-const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, onPost, onEdit, onSkip, onEndSeries, onExpire, onDelete }) => {
+const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, onPost, onEdit, onSkip, onEndSeries, onExpire, onWithhold, onDelete }) => {
   const isSkipped = o.status === 'skipped';
   const isOverdue = o.status === 'overdue';
+  const isWarrantTax = !!o.bill?.id?.startsWith('warrant-tax-');
   const signed = o.flow === 'in' ? o.amount : o.flow === 'out' ? -o.amount : o.amount;
   const account = o.flow === 'move' ? `${accountName(o.accountId) ?? 'External'} to ${accountName(o.toAccountId) ?? 'External'}` : accountName(o.accountId);
   const name = o.merchant || o.description;
 
   const actions: MenuAction[] = o.isReadOnly ? [] : [
     { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => onEdit(o) },
+    ...(isWarrantTax && onWithhold ? [
+      { id: 'withhold', label: 'Withheld from income', icon: 'checkmark-circle-02', onAction: () => onWithhold(o) },
+    ] : []),
     ...(isOverdue ? [
       { id: 'expire', label: 'Mark as expired', icon: 'calendar-03', onAction: () => onExpire(o) },
       ...(o.source === 'recurring' ? [

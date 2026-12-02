@@ -45,6 +45,10 @@ export interface Occurrence {
   /** Payments that come from an account (loan, card, property): changed on that account, not here. */
   isReadOnly: boolean;
   matchedTransactionId?: string;
+  /** For synthetic loan/lending installments: principal and interest breakdown in `currency`. */
+  principalAmount?: number;
+  interestAmount?: number;
+  loanInstallmentNumber?: number;
   series?: RecurringTransaction;
   bill?: BillPayment;
 }
@@ -172,74 +176,231 @@ const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, 
   return result;
 };
 
+export interface MatchableOccurrence {
+  key: string;
+  source?: OccurrenceSource;
+  sourceId: string;
+  originalDate: string;
+  date: string;
+  amount?: number;
+  currency?: Currency;
+  type?: Occurrence['type'];
+  accountId?: string;
+  toAccountId?: string;
+  merchant?: string;
+  description?: string;
+  status?: OccurrenceStatus;
+  bill?: BillPayment;
+}
+
 /**
- * Which occurrences are already paid (E-06). A transaction linked to the series (`recurringSourceId`) pays the
- * occurrence it names (`recurringOccurrenceDate`), else the nearest unpaid one within half a period (at most 4.5
- * days). One transaction pays one occurrence.
+ * Deterministic reconciliation engine (E-06, FIX-004, AUD-001, AUD-002):
+ * 1. Explicit links (`recurringSourceId` + `recurringOccurrenceDate`, or `bill.linkedTransactionId`).
+ * 2. Series-linked transactions by nearest date within half a period (max 4.5 days).
+ * 3. Domain-specific transfer matching for transfer occurrences (account pair, direction, currency, effective amount, window).
+ * 4. Unlinked non-transfer matching for recurring series AND one-time bills (account, currency, effective amount, label, window).
+ *
+ * Invariants: skipped/paid occurrences never consume transactions; one transaction matches at most one occurrence;
+ * ambiguous equal-score candidates are not silently auto-matched; output is independent of input array ordering.
  */
 export const matchPaid = (
-  occurrences: { key: string; sourceId: string; originalDate: string; date: string }[],
+  occurrences: MatchableOccurrence[],
   transactions: Transaction[],
   series: Map<string, RecurringTransaction>,
 ): Map<string, string> => {
   const paid = new Map<string, string>();
+  const usedTxIds = new Set<string>();
+  const usedTransferIds = new Set<string>();
+
+  const activeOccurrences = occurrences
+    .filter(o => o.status !== 'skipped' && o.status !== 'paid')
+    .sort((a, b) => a.originalDate.localeCompare(b.originalDate) || a.date.localeCompare(b.date) || a.key.localeCompare(b.key));
+  if (activeOccurrences.length === 0 || transactions.length === 0) return paid;
+
+  const sortedTxs = [...transactions].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const txById = new Map(sortedTxs.map(t => [t.id, t]));
+
+  const markUsed = (occKey: string, tx: Transaction) => {
+    paid.set(occKey, tx.id);
+    usedTxIds.add(tx.id);
+    if (tx.transferId) usedTransferIds.add(tx.transferId);
+  };
+
+  // Pass 0: Explicit bill -> transaction link (`bill.linkedTransactionId`).
+  for (const o of activeOccurrences) {
+    if (paid.has(o.key) || !o.bill?.linkedTransactionId) continue;
+    const linked = txById.get(o.bill.linkedTransactionId);
+    if (linked && !usedTxIds.has(linked.id)) {
+      markUsed(o.key, linked);
+    }
+  }
+
+  // Group recurring-linked transactions and occurrences by series.
   const bySeries = new Map<string, Transaction[]>();
-  for (const tx of transactions) {
-    if (!tx.recurringSourceId) continue;
+  for (const tx of sortedTxs) {
+    if (!tx.recurringSourceId || usedTxIds.has(tx.id)) continue;
     const list = bySeries.get(tx.recurringSourceId) ?? [];
     list.push(tx);
     bySeries.set(tx.recurringSourceId, list);
   }
-  const occBySeries = new Map<string, typeof occurrences>();
-  for (const o of occurrences) {
+  const occBySeries = new Map<string, MatchableOccurrence[]>();
+  for (const o of activeOccurrences) {
+    if (paid.has(o.key)) continue;
     const list = occBySeries.get(o.sourceId) ?? [];
     list.push(o);
     occBySeries.set(o.sourceId, list);
   }
+
+  // Pass 1 & 2: Explicit `recurringSourceId` links (named occurrence date first, then nearest date).
   for (const [seriesId, txs] of bySeries) {
     const occs = occBySeries.get(seriesId);
     if (!occs?.length) continue;
     const rt = series.get(seriesId);
     const windowDays = Math.min(4.5, (rt ? periodDays(rt.frequency, rt.frequencyInterval) : 30) / 2);
-    const used = new Set<string>();
-    // Explicit links first: posting from the Schedule page names the occurrence.
+
     for (const tx of txs) {
+      if (usedTxIds.has(tx.id)) continue;
       const named = tx.recurringOccurrenceDate;
       if (!named) continue;
       const occ = occs.find(o => o.originalDate === named && !paid.has(o.key));
-      if (occ) { paid.set(occ.key, tx.id); used.add(tx.id); }
+      if (occ) markUsed(occ.key, tx);
     }
-    // Then by date, nearest first, so one transaction never pays two occurrences.
-    const pairs: { key: string; txId: string; distance: number }[] = [];
+
+    const pairs: { key: string; tx: Transaction; distance: number }[] = [];
     for (const tx of txs) {
-      if (used.has(tx.id) || tx.recurringOccurrenceDate) continue;
+      if (usedTxIds.has(tx.id) || tx.recurringOccurrenceDate) continue;
       for (const o of occs) {
         if (paid.has(o.key)) continue;
         const distance = Math.min(Math.abs(daysBetween(o.date, tx.date)), Math.abs(daysBetween(o.originalDate, tx.date)));
-        if (distance <= windowDays) pairs.push({ key: o.key, txId: tx.id, distance });
+        if (distance <= windowDays) pairs.push({ key: o.key, tx, distance });
       }
     }
-    pairs.sort((a, b) => a.distance - b.distance);
+    pairs.sort((a, b) => a.distance - b.distance || a.key.localeCompare(b.key) || a.tx.id.localeCompare(b.tx.id));
     for (const p of pairs) {
-      if (paid.has(p.key) || used.has(p.txId)) continue;
-      paid.set(p.key, p.txId);
-      used.add(p.txId);
+      if (paid.has(p.key) || usedTxIds.has(p.tx.id)) continue;
+      markUsed(p.key, p.tx);
     }
   }
 
-  // Fallback for bank-synced / unlinked transactions: match by accountId, normalized merchant/description, date window, and amount.
-  if (occurrences.length === 0) return paid;
-  let minOccDate = occurrences[0].date < occurrences[0].originalDate ? occurrences[0].date : occurrences[0].originalDate;
-  let maxOccDate = occurrences[0].date > occurrences[0].originalDate ? occurrences[0].date : occurrences[0].originalDate;
-  for (const o of occurrences) {
+  // Compute tight date bounding box for unlinked matching.
+  const remaining = activeOccurrences.filter(o => !paid.has(o.key));
+  if (remaining.length === 0) return paid;
+
+  let minOccDate = remaining[0].date < remaining[0].originalDate ? remaining[0].date : remaining[0].originalDate;
+  let maxOccDate = remaining[0].date > remaining[0].originalDate ? remaining[0].date : remaining[0].originalDate;
+  for (const o of remaining) {
     if (o.date < minOccDate) minOccDate = o.date;
     if (o.originalDate < minOccDate) minOccDate = o.originalDate;
     if (o.date > maxOccDate) maxOccDate = o.date;
     if (o.originalDate > maxOccDate) maxOccDate = o.originalDate;
   }
-  const minBoundStr = iso(addDays(parseLocalDate(minOccDate), -5));
-  const maxBoundStr = iso(addDays(parseLocalDate(maxOccDate), 5));
+  const minBoundStr = iso(addDays(parseLocalDate(minOccDate), -6));
+  const maxBoundStr = iso(addDays(parseLocalDate(maxOccDate), 6));
 
+  // Pass 3: Domain-specific transfer matching for `type === 'transfer'` occurrences (FIX-004 Problem C).
+  interface TransferCandidate {
+    transferId: string;
+    primaryTx: Transaction;
+    fromAccountId: string;
+    toAccountId: string;
+    date: string;
+    fromAmount: number;
+    toAmount: number;
+    fromCurrency?: Currency;
+    toCurrency?: Currency;
+  }
+  const transferGroups = new Map<string, Transaction[]>();
+  for (const tx of sortedTxs) {
+    if (!tx.transferId || tx.isBalanceAdjustment || tx.isSplitParent || tx.isCombinedParent) continue;
+    if (tx.transferId.startsWith('spare-')) continue;
+    if (tx.date < minBoundStr || tx.date > maxBoundStr) continue;
+    const list = transferGroups.get(tx.transferId) ?? [];
+    list.push(tx);
+    transferGroups.set(tx.transferId, list);
+  }
+  const transferCandidates: TransferCandidate[] = [];
+  for (const [transferId, legs] of transferGroups) {
+    if (usedTransferIds.has(transferId)) continue;
+    const fromLeg = legs.find(l => l.type === 'expense');
+    const toLeg = legs.find(l => l.type === 'income');
+    if (!fromLeg || !toLeg) continue;
+    if (usedTxIds.has(fromLeg.id) || usedTxIds.has(toLeg.id)) continue;
+    transferCandidates.push({
+      transferId,
+      primaryTx: fromLeg,
+      fromAccountId: fromLeg.accountId,
+      toAccountId: toLeg.accountId,
+      date: fromLeg.date.slice(0, 10),
+      fromAmount: Math.abs(fromLeg.amount),
+      toAmount: Math.abs(toLeg.amount),
+      fromCurrency: fromLeg.currency,
+      toCurrency: toLeg.currency,
+    });
+  }
+
+  if (transferCandidates.length > 0) {
+    const transferOccs = remaining.filter(o => {
+      const rt = series.get(o.sourceId);
+      const effType = o.type ?? rt?.type;
+      return effType === 'transfer';
+    });
+
+    interface TransferEdge { key: string; cand: TransferCandidate; distance: number; amountDiff: number }
+    const edges: TransferEdge[] = [];
+    for (const o of transferOccs) {
+      const rt = series.get(o.sourceId);
+      const fromId = o.accountId ?? (rt?.accountId !== 'external' ? rt?.accountId : undefined);
+      const toId = o.toAccountId ?? rt?.toAccountId;
+      if (!fromId || !toId) continue;
+      const expectedAbs = o.amount !== undefined ? Math.abs(o.amount) : Math.abs(rt?.amount ?? 0);
+      const expectedCurrency = o.currency ?? rt?.currency;
+      const windowDays = rt ? Math.min(4.5, periodDays(rt.frequency, rt.frequencyInterval) / 2) : 4.5;
+      const isCardSettlement = o.source === 'card' || o.sourceId.startsWith('cc-pmt-');
+      const maxAmountDiff = isCardSettlement
+        ? Math.max(100, expectedAbs * 0.15)
+        : Math.max(2, expectedAbs * 0.1);
+
+      for (const cand of transferCandidates) {
+        if (cand.fromAccountId !== fromId || cand.toAccountId !== toId) continue;
+        // Pick matching currency leg amount if currencies match
+        let candAmt: number | null = null;
+        if (!expectedCurrency || cand.fromCurrency === expectedCurrency) candAmt = cand.fromAmount;
+        else if (cand.toCurrency === expectedCurrency) candAmt = cand.toAmount;
+        if (candAmt === null) continue;
+        const amountDiff = Math.abs(candAmt - expectedAbs);
+        if (amountDiff > maxAmountDiff) continue;
+        const distance = Math.min(Math.abs(daysBetween(o.date, cand.date)), Math.abs(daysBetween(o.originalDate, cand.date)));
+        if (distance <= windowDays) {
+          edges.push({ key: o.key, cand, distance, amountDiff });
+        }
+      }
+    }
+
+    // Group edges per occurrence to detect equal-score ambiguity.
+    const edgesByOcc = new Map<string, TransferEdge[]>();
+    for (const e of edges) {
+      const list = edgesByOcc.get(e.key) ?? [];
+      list.push(e);
+      edgesByOcc.set(e.key, list);
+    }
+    const ambiguousTransferOccs = new Set<string>();
+    for (const [occKey, list] of edgesByOcc) {
+      if (list.length < 2) continue;
+      list.sort((a, b) => a.distance - b.distance || a.amountDiff - b.amountDiff);
+      if (list[0].distance === list[1].distance && Math.abs(list[0].amountDiff - list[1].amountDiff) < 0.005) {
+        const competingOccs = transferOccs.filter(o => o.date === list[0].cand.date && o.accountId === list[0].cand.fromAccountId && o.toAccountId === list[0].cand.toAccountId);
+        if (competingOccs.length <= 1) ambiguousTransferOccs.add(occKey);
+      }
+    }
+
+    edges.sort((a, b) => a.distance - b.distance || a.amountDiff - b.amountDiff || a.key.localeCompare(b.key) || a.cand.transferId.localeCompare(b.cand.transferId));
+    for (const e of edges) {
+      if (ambiguousTransferOccs.has(e.key) || paid.has(e.key) || usedTransferIds.has(e.cand.transferId)) continue;
+      markUsed(e.key, e.cand.primaryTx);
+    }
+  }
+
+  // Pass 4: Fallback unlinked matching for non-transfer recurring series AND one-time bills (AUD-001, AUD-002).
   const norm = (s?: string) => (s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   interface PreparedUnlinkedTx {
     tx: Transaction;
@@ -249,9 +410,11 @@ export const matchPaid = (
   }
   const unlinkedByAccount = new Map<string, PreparedUnlinkedTx[]>();
   const allUnlinkedInWindow: PreparedUnlinkedTx[] = [];
-  for (const tx of transactions) {
+  for (const tx of sortedTxs) {
+    if (usedTxIds.has(tx.id)) continue;
     if (tx.recurringSourceId || tx.transferId || tx.isBalanceAdjustment || tx.isSplitParent || tx.isCombinedParent) continue;
-    if (tx.date < minBoundStr || tx.date > maxBoundStr) continue;
+    const txDate = tx.date.slice(0, 10);
+    if (txDate < minBoundStr || txDate > maxBoundStr) continue;
     const label = norm(tx.merchant || tx.description);
     if (!label) continue;
     const item: PreparedUnlinkedTx = {
@@ -267,39 +430,85 @@ export const matchPaid = (
   }
   if (allUnlinkedInWindow.length === 0) return paid;
 
-  const usedUnlinked = new Set<string>();
-  for (const [seriesId, occs] of occBySeries) {
-    const rt = series.get(seriesId);
-    if (!rt) continue;
-    const rtLabel = norm(rt.merchant || rt.description);
-    if (!rtLabel) continue;
-    const candidates = (rt.accountId && rt.accountId !== 'external')
-      ? (unlinkedByAccount.get(rt.accountId) ?? [])
-      : allUnlinkedInWindow;
+  interface UnlinkedEdge { key: string; tx: Transaction; distance: number; amountDiff: number; labelExact: boolean }
+  const unlinkedEdges: UnlinkedEdge[] = [];
+  const remainingNonTransfer = remaining.filter(o => {
+    if (paid.has(o.key)) return false;
+    const rt = series.get(o.sourceId);
+    const effType = o.type ?? rt?.type;
+    return effType !== 'transfer';
+  });
+
+  for (const o of remainingNonTransfer) {
+    const rt = series.get(o.sourceId);
+    const occLabel = norm(o.merchant || o.description || rt?.merchant || rt?.description);
+    if (!occLabel) continue;
+    const effAccountId = o.accountId ?? (rt?.accountId && rt.accountId !== 'external' ? rt.accountId : undefined);
+    const candidates = effAccountId ? (unlinkedByAccount.get(effAccountId) ?? []) : allUnlinkedInWindow;
     if (candidates.length === 0) continue;
-    const windowDays = Math.min(4.5, periodDays(rt.frequency, rt.frequencyInterval) / 2);
-    const expectedSign = rt.type === 'income' ? 1 : -1;
-    const expectedAbs = Math.abs(rt.amount);
+
+    const effType = o.type ?? rt?.type ?? 'expense';
+    const expectedSign: 1 | -1 = (effType === 'income' || effType === 'deposit') ? 1 : -1;
+    const expectedAbs = o.amount !== undefined ? Math.abs(o.amount) : Math.abs(rt?.amount ?? 0);
+    const expectedCurrency = o.currency ?? rt?.currency;
+    const windowDays = rt ? Math.min(4.5, periodDays(rt.frequency, rt.frequencyInterval) / 2) : 4.5;
     const maxAmountDiff = Math.max(2, expectedAbs * 0.1);
-    const fallbackPairs: { key: string; txId: string; distance: number }[] = [];
-    for (const o of occs) {
-      if (paid.has(o.key)) continue;
-      for (const { tx, label: txLabel, absAmount: txAbs, sign } of candidates) {
-        if (usedUnlinked.has(tx.id)) continue;
-        if (sign !== expectedSign) continue;
-        if (txLabel !== rtLabel && !txLabel.includes(rtLabel) && !rtLabel.includes(txLabel)) continue;
-        if (Math.abs(txAbs - expectedAbs) > maxAmountDiff) continue;
-        const distance = Math.min(Math.abs(daysBetween(o.date, tx.date)), Math.abs(daysBetween(o.originalDate, tx.date)));
-        if (distance <= windowDays) fallbackPairs.push({ key: o.key, txId: tx.id, distance });
+
+    for (const { tx, label: txLabel, absAmount: txAbs, sign } of candidates) {
+      if (sign !== expectedSign) continue;
+      if (expectedCurrency && tx.currency && tx.currency !== expectedCurrency) continue;
+      const labelExact = txLabel === occLabel;
+      if (!labelExact && !txLabel.includes(occLabel) && !occLabel.includes(txLabel)) continue;
+      const amountDiff = Math.abs(txAbs - expectedAbs);
+      if (amountDiff > maxAmountDiff) continue;
+      const distance = Math.min(Math.abs(daysBetween(o.date, tx.date)), Math.abs(daysBetween(o.originalDate, tx.date)));
+      if (distance <= windowDays) {
+        unlinkedEdges.push({ key: o.key, tx, distance, amountDiff, labelExact });
       }
     }
-    fallbackPairs.sort((a, b) => a.distance - b.distance);
-    for (const p of fallbackPairs) {
-      if (paid.has(p.key) || usedUnlinked.has(p.txId)) continue;
-      paid.set(p.key, p.txId);
-      usedUnlinked.add(p.txId);
+  }
+
+  // Detect ambiguous equal-score candidates for a single occurrence (R14).
+  const unlinkedByOcc = new Map<string, UnlinkedEdge[]>();
+  for (const e of unlinkedEdges) {
+    const list = unlinkedByOcc.get(e.key) ?? [];
+    list.push(e);
+    unlinkedByOcc.set(e.key, list);
+  }
+  const ambiguousOccs = new Set<string>();
+  const compareEdges = (a: UnlinkedEdge, b: UnlinkedEdge) =>
+    a.distance - b.distance ||
+    a.amountDiff - b.amountDiff ||
+    (a.labelExact === b.labelExact ? 0 : a.labelExact ? -1 : 1) ||
+    a.key.localeCompare(b.key) ||
+    a.tx.id.localeCompare(b.tx.id);
+
+  for (const [occKey, list] of unlinkedByOcc) {
+    if (list.length < 2) continue;
+    list.sort(compareEdges);
+    const [first, second] = list;
+    const tied =
+      first.distance === second.distance &&
+      Math.abs(first.amountDiff - second.amountDiff) < 0.005 &&
+      first.labelExact === second.labelExact;
+    if (tied) {
+      // Only mark ambiguous if both candidates aren't needed by 2+ separate occurrences in the same window.
+      const occ = remainingNonTransfer.find(o => o.key === occKey);
+      const sameAccountSameDateOccs = remainingNonTransfer.filter(o =>
+        o.accountId === occ?.accountId && Math.abs(daysBetween(o.date, occ?.date ?? o.date)) <= 4,
+      );
+      if (sameAccountSameDateOccs.length <= 1) {
+        ambiguousOccs.add(occKey);
+      }
     }
   }
+
+  unlinkedEdges.sort(compareEdges);
+  for (const e of unlinkedEdges) {
+    if (ambiguousOccs.has(e.key) || paid.has(e.key) || usedTxIds.has(e.tx.id)) continue;
+    markUsed(e.key, e.tx);
+  }
+
   return paid;
 };
 
@@ -307,12 +516,17 @@ export const matchPaid = (
 const statusFor = (date: string, todayStr: string, graceDays = 0): OccurrenceStatus =>
   (date < todayStr ? (graceDays > 0 && daysBetween(date, todayStr) <= graceDays ? 'today' : 'overdue') : date === todayStr ? 'today' : 'upcoming');
 
-/** The synthetic series (loan installments, card settlements, property costs), generated once. */
-export const syntheticSeries = (accounts: Account[], transactions: Transaction[], loanPaymentOverrides: LoanPaymentOverrides = {}): RecurringTransaction[] => [
-  ...generateSyntheticLoanPayments(accounts, transactions, loanPaymentOverrides),
-  ...generateSyntheticCreditCardPayments(accounts, transactions),
-  ...generateSyntheticCardFees(accounts, new Date()),
-  ...generateSyntheticPropertyTransactions(accounts),
+/** The synthetic series (loan installments, card settlements, property costs), generated once for a deterministic reference date. */
+export const syntheticSeries = (
+  accounts: Account[],
+  transactions: Transaction[],
+  loanPaymentOverrides: LoanPaymentOverrides = {},
+  referenceDate: Date = new Date(),
+): RecurringTransaction[] => [
+  ...generateSyntheticLoanPayments(accounts, transactions, loanPaymentOverrides, referenceDate),
+  ...generateSyntheticCreditCardPayments(accounts, transactions, referenceDate),
+  ...generateSyntheticCardFees(accounts, referenceDate),
+  ...generateSyntheticPropertyTransactions(accounts, referenceDate),
 ];
 
 export const OVERDUE_DAYS = 7;
@@ -323,7 +537,7 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   const todayStr = iso(today);
   const accountsById = new Map(accounts.map(a => [a.id, a]));
   const overrideMap = new Map(overrides.map(o => [`${o.recurringTransactionId}|${o.originalDate}`, o]));
-  const allSeries = [...liveSeries(recurring), ...(includeSynthetic ? syntheticSeries(accounts, transactions, input.loanPaymentOverrides) : [])];
+  const allSeries = [...liveSeries(recurring), ...(includeSynthetic ? syntheticSeries(accounts, transactions, input.loanPaymentOverrides, today) : [])];
   const seriesById = new Map(allSeries.map(rt => [rt.id, rt]));
   const lookBack = iso(addDays(today, -overdueDays));
   const fromStr = iso(from) < lookBack ? iso(from) : lookBack;
@@ -354,31 +568,29 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
         status: raw.isSkipped ? 'skipped' : statusFor(raw.date, todayStr, rt.overdueGraceDays),
         isOverride: raw.isOverride,
         isReadOnly: source !== 'recurring',
+        principalAmount: rt.principalAmount,
+        interestAmount: rt.interestAmount,
+        loanInstallmentNumber: rt.loanInstallmentNumber,
         series: rt,
       });
     }
   }
 
-  const paid = matchPaid(out, transactions, seriesById);
-  for (const o of out) {
-    const txId = paid.get(o.key);
-    if (txId) { o.matchedTransactionId = txId; if (o.status !== 'skipped') o.status = 'paid'; }
-  }
-  // Paid occurrences before the range are history, not schedule.
-  // A late payment still inside its grace period is `today`, not `overdue`, but it must stay listed.
-  const kept = out.filter(o => o.date >= rangeFrom || o.status === 'overdue' || (o.status === 'today' && o.date < todayStr));
-
   for (const bill of bills) {
-    if (bill.status === 'expired') continue;
-    if (bill.status === 'unpaid' && bill.dueDate > toStr) continue;
+    if (bill.status === 'expired' || bill.status === 'withheld' || bill.status === 'cancelled') continue;
+    if ((bill.status === 'unpaid' || bill.status === 'partial') && bill.dueDate > toStr) continue;
     if (bill.status === 'paid' && (bill.dueDate < rangeFrom || bill.dueDate > toStr)) continue;
-    kept.push({
+    const billAmount = bill.status === 'partial' && !bill.id.startsWith('warrant-tax-') && bill.paidAmount
+      ? round2(Math.max(0, Math.abs(bill.amount) - bill.paidAmount))
+      : Math.abs(bill.amount);
+    if (billAmount <= 0.005) continue;
+    out.push({
       key: `${bill.id}|${bill.dueDate}`,
       source: 'bill',
       sourceId: bill.id,
       originalDate: bill.dueDate,
       date: bill.dueDate,
-      amount: Math.abs(bill.amount),
+      amount: billAmount,
       currency: bill.currency,
       flow: classifyFlow(bill.type, bill.accountId, bill.toAccountId, accountsById),
       type: bill.type,
@@ -393,6 +605,28 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
       bill,
     });
   }
+
+  // Only posted transactions (`date <= todayStr`) mark occurrences as completed/paid (FIX-005).
+  // Confirmed future-dated Ledger transactions are reconciled separately inside `projectBalances()`.
+  const postedTransactions = transactions.filter(tx => tx.date.slice(0, 10) <= todayStr);
+  const paid = matchPaid(out, postedTransactions, seriesById);
+  for (const o of out) {
+    const txId = paid.get(o.key);
+    if (txId) {
+      o.matchedTransactionId = txId;
+      if (o.status !== 'skipped') o.status = 'paid';
+    }
+  }
+
+  // Paid occurrences before the range are history, not schedule.
+  // A late payment still inside its grace period is `today`, not `overdue`, but it must stay listed.
+  // Unpaid one-time bills are always listed (unless matched as paid before rangeFrom).
+  const kept = out.filter(o => {
+    if (o.source === 'bill') {
+      return o.status !== 'paid' || o.date >= rangeFrom;
+    }
+    return o.date >= rangeFrom || o.status === 'overdue' || (o.status === 'today' && o.date < todayStr);
+  });
 
   return kept.sort(compareOccurrences);
 };

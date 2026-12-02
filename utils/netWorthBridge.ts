@@ -58,6 +58,8 @@ export interface BridgeInput {
   today: Date;
   /** Names for the details of market gains, corrections and transfers. */
   accountNames?: Map<string, string>;
+  /** When true, `netWorth` is already as-of-today (e.g. from `calculateAccountTotals`) so future transactions are not subtracted a second time. */
+  netWorthIsAsOfToday?: boolean;
   convert?: (amount: number, currency: Transaction['currency']) => number;
 }
 
@@ -107,11 +109,14 @@ export const buildNetWorthBridge = (input: BridgeInput): NetWorthBridge => {
   };
   const relevant = transactions.filter(tx => selected.has(tx.accountId) && !(tx.transferId && internal.has(tx.transferId)));
 
-  const futureDelta = relevant.filter(tx => tx.date > todayKey).reduce((sum, tx) => safeAdd(sum, signed(tx)), 0);
-  const afterEnd = relevant.filter(tx => tx.date > endKey && tx.date <= todayKey).reduce((sum, tx) => safeAdd(sum, signed(tx)), 0);
+  const dayStr = (tx: Transaction) => tx.date.slice(0, 10);
+  const futureDelta = input.netWorthIsAsOfToday
+    ? 0
+    : relevant.filter(tx => dayStr(tx) > todayKey).reduce((sum, tx) => safeAdd(sum, signed(tx)), 0);
+  const afterEnd = relevant.filter(tx => dayStr(tx) > endKey && dayStr(tx) <= todayKey).reduce((sum, tx) => safeAdd(sum, signed(tx)), 0);
   const endValue = round2(safeSubtract(safeSubtract(netWorth, futureDelta), afterEnd));
 
-  const inPeriod = relevant.filter(tx => tx.date >= startKey && tx.date <= endKey);
+  const inPeriod = relevant.filter(tx => dayStr(tx) >= startKey && dayStr(tx) <= endKey);
   const kindOf = (tx: Transaction): BridgeKind =>
     tx.transferId ? 'transfers' : tx.isMarketAdjustment ? 'market' : tx.isBalanceAdjustment ? 'corrections' : tx.type === 'income' ? 'income' : 'spending';
 

@@ -1,0 +1,426 @@
+import Big from 'big.js';
+import type { Account, Transaction } from '../types';
+
+const safeAdd = (a: number, b: number): number => new Big(a).plus(new Big(b)).toNumber();
+const safeSubtract = (a: number, b: number): number => new Big(a).minus(new Big(b)).toNumber();
+const safeRound = (n: number, decimals: number = 2): number => new Big(n).round(decimals, Big.roundHalfUp).toNumber();
+const round2 = (n: number): number => safeRound(n, 2);
+
+const parseLocalDate = (dateString: string): Date => {
+  if (!dateString) return new Date(NaN);
+  const datePart = dateString.split('T')[0];
+  const parts = datePart.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return new Date(dateString);
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+};
+
+const toLocalISOString = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const addMonthsClamped = (base: Date, months: number, anchorDay?: number): Date => {
+  const targetDay = anchorDay ?? base.getDate();
+  const totalMonths = base.getFullYear() * 12 + base.getMonth() + months;
+  const year = Math.floor(totalMonths / 12);
+  const month = ((totalMonths % 12) + 12) % 12;
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  return new Date(year, month, Math.min(targetDay, lastDay));
+};
+
+/**
+ * Canonical Credit Card Statement & Settlement Allocation Engine (FIX-004).
+ *
+ * Replaces ad-hoc in-period payment scanning with deterministic, clamped statement
+ * periods and chronological FIFO settlement allocation that properly handles:
+ * - Settlements arriving after statement closing date (on or after due date)
+ * - Early settlements during an open statement
+ * - Partial settlements & multiple payments per statement
+ * - Overpayments & estimate differences (excess carried forward as credit)
+ * - Merchant refunds, statement credits, fees/interest, and settlement reversals
+ * - Changed settlement accounts & multiple independent credit cards
+ * - Short-month clamping (Feb 28/29, 30-day months) and deterministic reference dates
+ */
+
+export interface CreditCardStatementPeriod {
+  /** Stable period identity: `${cardId}:${startIso}:${endIso}` (or `${startIso}:${endIso}` without card). */
+  statementId: string;
+  start: Date;
+  end: Date;
+  paymentDue: Date;
+  startIso: string;
+  endIso: string;
+  paymentDueIso: string;
+}
+
+export interface StatementPaymentAllocation {
+  transactionId: string;
+  date: string;
+  amount: number;
+}
+
+export interface ReconciledCreditCardStatement extends CreditCardStatementPeriod {
+  accountId: string;
+  /** Net non-settlement activity in [start, end] (negative = net charges/debt, positive = net credit/refund). */
+  statementBalance: number;
+  /** Positive statement debt owed before settlements & carried credits. */
+  statementDebt: number;
+  /** Net positive credit carried into this statement from prior overpayment or net refund. */
+  creditApplied: number;
+  /** Total settlement amount allocated specifically to this statement. */
+  amountPaid: number;
+  /** Remaining unpaid balance due on this statement (>= 0). */
+  remainingDue: number;
+  /** Individual settlement allocations applied to this statement. */
+  allocations: StatementPaymentAllocation[];
+  status: 'paid' | 'partial' | 'unpaid' | 'credit';
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const clampMonthDay = (year: number, month: number, day: number): Date => {
+  const anchor = new Date(year, month, 1);
+  const y = anchor.getFullYear();
+  const m = anchor.getMonth();
+  const lastDay = new Date(y, m + 1, 0).getDate();
+  return new Date(y, m, Math.min(Math.max(1, day), lastDay));
+};
+
+const addLocalDays = (d: Date, days: number): Date =>
+  new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+
+const daysBetweenIso = (a: string, b: string): number =>
+  Math.round((parseLocalDate(b).getTime() - parseLocalDate(a).getTime()) / DAY_MS);
+
+/**
+ * Builds one clamped statement period for a given (year, month) start anchor.
+ * `end` is always the exact day before the next period's clamped `start`, ensuring
+ * consecutive statements have zero overlap and zero gap across short months and leap years.
+ */
+export function buildStatementPeriod(
+  year: number,
+  month: number,
+  statementStartDay: number,
+  paymentDueDay: number,
+  accountId?: string,
+): CreditCardStatementPeriod {
+  const start = clampMonthDay(year, month, statementStartDay);
+  const nextStart = clampMonthDay(year, month + 1, statementStartDay);
+  const end = addLocalDays(nextStart, -1);
+
+  let paymentDue = clampMonthDay(end.getFullYear(), end.getMonth(), paymentDueDay);
+  if (paymentDue <= end) {
+    paymentDue = clampMonthDay(end.getFullYear(), end.getMonth() + 1, paymentDueDay);
+  }
+
+  const startIso = toLocalISOString(start);
+  const endIso = toLocalISOString(end);
+  const paymentDueIso = toLocalISOString(paymentDue);
+  const statementId = accountId ? `${accountId}:${startIso}:${endIso}` : `${startIso}:${endIso}`;
+
+  return { statementId, start, end, paymentDue, startIso, endIso, paymentDueIso };
+}
+
+/**
+ * Computes `previous`, `current`, and `future` statement periods deterministically
+ * relative to `referenceDate` (defaults to today).
+ */
+export function calculateStatementPeriodsForDate(
+  statementStartDay: number,
+  paymentDueDay: number,
+  referenceDate: Date = new Date(),
+  accountId?: string,
+): {
+  previous: CreditCardStatementPeriod;
+  current: CreditCardStatementPeriod;
+  future: CreditCardStatementPeriod;
+} {
+  const todayStart = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
+  const todayYear = todayStart.getFullYear();
+  const todayMonth = todayStart.getMonth();
+
+  const allPeriods: CreditCardStatementPeriod[] = [];
+  for (let offset = -4; offset <= 4; offset++) {
+    allPeriods.push(buildStatementPeriod(todayYear, todayMonth + offset, statementStartDay, paymentDueDay, accountId));
+  }
+
+  // Earliest period whose payment due date is today or in the future.
+  let currentIndex = allPeriods.findIndex(p => p.paymentDue >= todayStart);
+  if (currentIndex === -1) currentIndex = 4;
+
+  const previous = currentIndex > 0
+    ? allPeriods[currentIndex - 1]
+    : buildStatementPeriod(todayYear, todayMonth - 5, statementStartDay, paymentDueDay, accountId);
+  const current = allPeriods[currentIndex];
+  const future = currentIndex < allPeriods.length - 1
+    ? allPeriods[currentIndex + 1]
+    : buildStatementPeriod(todayYear, todayMonth + 5, statementStartDay, paymentDueDay, accountId);
+
+  return { previous, current, future };
+}
+
+const isSettlementTransfer = (
+  tx: Transaction,
+  card: Account,
+  txByTransferId: Map<string, Transaction[]>,
+): boolean => {
+  if (tx.transferId) {
+    const group = txByTransferId.get(tx.transferId);
+    if (group && group.some(other => other.id !== tx.id && other.accountId !== card.id)) {
+      return true;
+    }
+    // Single-sided synced transfer targeting the settlement account or marked as settlement
+    if (card.settlementAccountId && tx.transferId.startsWith('xfer-')) return true;
+  }
+  const cat = (tx.category || '').toLowerCase();
+  if (cat.includes('credit card settlement') || cat.includes('credit card payment')) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Reconciles a credit card's consecutive statements against all card transactions and settlements.
+ * Every settlement transaction is allocated at most its actual amount (never double-counted),
+ * with closed statements settled chronologically (FIFO) before applying excess/early payments
+ * to the open statement.
+ */
+export function reconcileCreditCardStatements(
+  card: Account,
+  allTransactions: Transaction[],
+  referenceDate: Date = new Date(),
+  convert: (amount: number, from: string, to: string) => number = (amount) => amount,
+): {
+  statements: ReconciledCreditCardStatement[];
+  previous: ReconciledCreditCardStatement;
+  current: ReconciledCreditCardStatement;
+  future: ReconciledCreditCardStatement;
+  unallocatedCredit: number;
+} | null {
+  if (card.type !== 'Credit Card' || !card.statementStartDate || !card.paymentDate) {
+    return null;
+  }
+
+  const keyPeriods = calculateStatementPeriodsForDate(card.statementStartDate, card.paymentDate, referenceDate, card.id);
+
+  // Build transfer index once for O(1) counterpart lookup.
+  const txByTransferId = new Map<string, Transaction[]>();
+  const cardTxs: Transaction[] = [];
+  for (const tx of allTransactions) {
+    if (tx.isSplitParent || tx.isCombinedParent || tx.isBalanceAdjustment) continue;
+    if (tx.transferId) {
+      const list = txByTransferId.get(tx.transferId);
+      if (list) list.push(tx);
+      else txByTransferId.set(tx.transferId, [tx]);
+    }
+    if (tx.accountId === card.id) {
+      cardTxs.push(tx);
+    }
+  }
+
+  // Determine chronological range of statements to reconcile:
+  // Cover at least 6 months before `previous` and back to the earliest card transaction (capped at 60 months for performance).
+  const maxLookbackDate = addMonthsClamped(keyPeriods.previous.start, -60, card.statementStartDate);
+  const defaultLookbackDate = addMonthsClamped(keyPeriods.previous.start, -6, card.statementStartDate);
+  let earliestDate = defaultLookbackDate;
+  for (const tx of cardTxs) {
+    const d = parseLocalDate(tx.date);
+    if (d < earliestDate) earliestDate = d;
+  }
+  if (earliestDate < maxLookbackDate) earliestDate = maxLookbackDate;
+
+  // Build consecutive periods from 1 period before earliestDate through keyPeriods.future.
+  const periods: CreditCardStatementPeriod[] = [];
+  let y = earliestDate.getFullYear();
+  let m = earliestDate.getMonth() - 1;
+  let guard = 0;
+  while (guard++ < 120) {
+    const p = buildStatementPeriod(y, m, card.statementStartDate, card.paymentDate, card.id);
+    periods.push(p);
+    if (p.startIso >= keyPeriods.future.startIso) break;
+    m += 1;
+  }
+
+  // Separate non-settlement activity (assigned to the period containing tx.date) from settlements & settlement reversals.
+  const spendByPeriod = new Map<string, number>();
+  const hasActivityByPeriod = new Set<string>();
+  const settlements: { tx: Transaction; dateIso: string; amount: number }[] = [];
+  const reversals: { tx: Transaction; dateIso: string; amount: number }[] = [];
+
+  for (const tx of cardTxs) {
+    const dateIso = tx.date.slice(0, 10);
+    const amountInCardCurrency = tx.currency && tx.currency !== card.currency
+      ? convert(tx.amount, tx.currency, card.currency)
+      : tx.amount;
+
+    if (isSettlementTransfer(tx, card, txByTransferId)) {
+      if (tx.type === 'income' && amountInCardCurrency > 0) {
+        settlements.push({ tx, dateIso, amount: safeRound(amountInCardCurrency, 2) });
+      } else if (tx.type === 'expense' && amountInCardCurrency < 0) {
+        reversals.push({ tx, dateIso, amount: safeRound(Math.abs(amountInCardCurrency), 2) });
+      }
+      continue;
+    }
+
+    const period = periods.find(p => dateIso >= p.startIso && dateIso <= p.endIso);
+    if (period) {
+      spendByPeriod.set(period.statementId, safeAdd(spendByPeriod.get(period.statementId) ?? 0, amountInCardCurrency));
+      hasActivityByPeriod.add(period.statementId);
+    }
+  }
+
+  // Apply settlement reversals against matching prior settlements (most recent <= reversal date first).
+  settlements.sort((a, b) => a.dateIso.localeCompare(b.dateIso) || a.tx.id.localeCompare(b.tx.id));
+  reversals.sort((a, b) => a.dateIso.localeCompare(b.dateIso) || a.tx.id.localeCompare(b.tx.id));
+
+  const effectiveSettlements = settlements.map(s => ({ ...s, remaining: s.amount }));
+  for (const rev of reversals) {
+    let revRem = rev.amount;
+    for (let i = effectiveSettlements.length - 1; i >= 0 && revRem > 0.005; i--) {
+      if (effectiveSettlements[i].dateIso > rev.dateIso) continue;
+      const take = Math.min(revRem, effectiveSettlements[i].remaining);
+      if (take > 0) {
+        effectiveSettlements[i].remaining = safeRound(safeSubtract(effectiveSettlements[i].remaining, take), 2);
+        revRem = safeRound(safeSubtract(revRem, take), 2);
+      }
+    }
+  }
+
+  // Initialize statement records.
+  const statements: ReconciledCreditCardStatement[] = periods.map(p => {
+    const rawBalance = safeRound(spendByPeriod.get(p.statementId) ?? 0, 2);
+    const statementDebt = rawBalance < 0 ? safeRound(Math.abs(rawBalance), 2) : 0;
+    return {
+      ...p,
+      accountId: card.id,
+      statementBalance: rawBalance,
+      statementDebt,
+      creditApplied: 0,
+      amountPaid: 0,
+      remainingDue: statementDebt,
+      allocations: [],
+      status: rawBalance > 0.005 ? 'credit' : statementDebt > 0.005 ? 'unpaid' : 'paid',
+    };
+  });
+
+  // First pass: carry forward net statement credits (e.g., months where refunds exceed charges).
+  let carryCredit = 0;
+  for (const stmt of statements) {
+    if (stmt.statementBalance > 0.005) {
+      carryCredit = safeAdd(carryCredit, stmt.statementBalance);
+    } else if (stmt.remainingDue > 0.005 && carryCredit > 0.005) {
+      const applied = safeRound(Math.min(carryCredit, stmt.remainingDue), 2);
+      stmt.creditApplied = safeAdd(stmt.creditApplied, applied);
+      stmt.remainingDue = safeRound(safeSubtract(stmt.remainingDue, applied), 2);
+      carryCredit = safeRound(safeSubtract(carryCredit, applied), 2);
+    }
+  }
+
+  // Second pass: allocate each settlement chronologically (FIFO).
+  // 1) Settle any closed unpaid statement (`stmt.endIso < settlement.dateIso`) oldest first.
+  // 2) Any remaining portion settles an open statement (`stmt.startIso <= settlement.dateIso <= stmt.endIso`)
+  //    UNLESS it matches a pre-history due date with zero tracked activity before it.
+  // 3) Any overpayment beyond current statements carries forward to subsequent statements as credit.
+  let postAllocationCredit = carryCredit;
+  for (const payment of effectiveSettlements) {
+    let available = payment.remaining;
+    if (available <= 0.005) continue;
+
+    // 1. Closed statements before payment date (FIFO).
+    for (const stmt of statements) {
+      if (available <= 0.005) break;
+      if (stmt.endIso >= payment.dateIso) break;
+      if (stmt.remainingDue <= 0.005) continue;
+      const alloc = safeRound(Math.min(available, stmt.remainingDue), 2);
+      stmt.amountPaid = safeAdd(stmt.amountPaid, alloc);
+      stmt.remainingDue = safeRound(safeSubtract(stmt.remainingDue, alloc), 2);
+      stmt.allocations.push({ transactionId: payment.tx.id, date: payment.dateIso, amount: alloc });
+      available = safeRound(safeSubtract(available, alloc), 2);
+    }
+
+    if (available <= 0.005) continue;
+
+    // Check if this payment is settling a pre-history statement (no tracked spend in any prior closed period,
+    // and payment lands within ±5 days of a prior closed period's due date).
+    const firstTrackedIndex = statements.findIndex(s => hasActivityByPeriod.has(s.statementId));
+    const priorClosedDueMatch = statements.find((s, idx) =>
+      (firstTrackedIndex === -1 || idx < firstTrackedIndex) &&
+      s.endIso < payment.dateIso &&
+      !hasActivityByPeriod.has(s.statementId) &&
+      Math.abs(daysBetweenIso(s.paymentDueIso, payment.dateIso)) <= 5,
+    );
+    if (priorClosedDueMatch && payment.remaining === available) {
+      // Attributed to the pre-history closed statement so it doesn't falsely prepay the open cycle.
+      priorClosedDueMatch.amountPaid = safeAdd(priorClosedDueMatch.amountPaid, available);
+      priorClosedDueMatch.allocations.push({ transactionId: payment.tx.id, date: payment.dateIso, amount: available });
+      available = 0;
+      continue;
+    }
+
+    // 2. Open statement containing payment.dateIso (early settlement or overpayment carry-forward).
+    const openStmt = statements.find(s => payment.dateIso >= s.startIso && payment.dateIso <= s.endIso);
+    if (openStmt && openStmt.remainingDue > 0.005) {
+      const alloc = safeRound(Math.min(available, openStmt.remainingDue), 2);
+      openStmt.amountPaid = safeAdd(openStmt.amountPaid, alloc);
+      openStmt.remainingDue = safeRound(safeSubtract(openStmt.remainingDue, alloc), 2);
+      openStmt.allocations.push({ transactionId: payment.tx.id, date: payment.dateIso, amount: alloc });
+      available = safeRound(safeSubtract(available, alloc), 2);
+    }
+
+    // 3. Excess overpayment carried forward to future statements (after payment date).
+    if (available > 0.005) {
+      for (const stmt of statements) {
+        if (available <= 0.005) break;
+        if (stmt.startIso <= payment.dateIso) continue;
+        if (stmt.remainingDue <= 0.005) continue;
+        const alloc = safeRound(Math.min(available, stmt.remainingDue), 2);
+        stmt.creditApplied = safeAdd(stmt.creditApplied, alloc);
+        stmt.remainingDue = safeRound(safeSubtract(stmt.remainingDue, alloc), 2);
+        stmt.allocations.push({ transactionId: payment.tx.id, date: payment.dateIso, amount: alloc });
+        available = safeRound(safeSubtract(available, alloc), 2);
+      }
+      if (available > 0.005) {
+        postAllocationCredit = safeAdd(postAllocationCredit, available);
+      }
+    }
+  }
+
+  // Finalize statuses.
+  for (const stmt of statements) {
+    stmt.amountPaid = round2(stmt.amountPaid);
+    stmt.creditApplied = round2(stmt.creditApplied);
+    stmt.remainingDue = round2(Math.max(0, stmt.remainingDue));
+    if (stmt.statementBalance > 0.005) {
+      stmt.status = 'credit';
+    } else if (stmt.remainingDue <= 0.005) {
+      stmt.status = 'paid';
+    } else if (stmt.amountPaid > 0.005 || stmt.creditApplied > 0.005) {
+      stmt.status = 'partial';
+    } else {
+      stmt.status = 'unpaid';
+    }
+  }
+
+  const findOrEmpty = (target: CreditCardStatementPeriod): ReconciledCreditCardStatement =>
+    statements.find(s => s.statementId === target.statementId) ?? {
+      ...target,
+      accountId: card.id,
+      statementBalance: 0,
+      statementDebt: 0,
+      creditApplied: 0,
+      amountPaid: 0,
+      remainingDue: 0,
+      allocations: [],
+      status: 'paid',
+    };
+
+  return {
+    statements,
+    previous: findOrEmpty(keyPeriods.previous),
+    current: findOrEmpty(keyPeriods.current),
+    future: findOrEmpty(keyPeriods.future),
+    unallocatedCredit: round2(postAllocationCredit),
+  };
+}

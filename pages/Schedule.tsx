@@ -26,7 +26,7 @@ import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { goalMovements, mergeWarrantTaxBills } from '../utils/forecastModel';
+import { archivedWarrantTaxBills, goalMovements, mergeWarrantTaxBills } from '../utils/forecastModel';
 import {
   addDays, buildOccurrences, cadenceLabel, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS,
   postDetails, scheduledItemOf, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
@@ -162,8 +162,19 @@ const SchedulePage: React.FC = () => {
   const overdue = useMemo(() => occurrences.filter(item => item.status === 'overdue' && item.date >= overdueCutoff), [occurrences, overdueCutoff]);
   const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + item.amount, 0), [overdue]);
 
-  const expiredBills = useMemo(() => billsAndPayments.filter(bill => bill.status === 'expired').sort((a, b) => (a.dueDate > b.dueDate ? -1 : 1)), [billsAndPayments]);
-  const oldBills = useMemo(() => oldUnpaidBills(billsAndPayments, today), [billsAndPayments, today]);
+  const expiredBills = useMemo(() => {
+    const warrantIds = new Set(warrants.map(w => w.id));
+    const savedArchived = billsAndPayments.filter(bill => {
+      if (bill.status !== 'expired' && bill.status !== 'withheld' && bill.status !== 'cancelled') return false;
+      if (bill.warrantId && warrantIds.has(bill.warrantId)) return false;
+      for (const wid of warrantIds) {
+        if (bill.id.startsWith(`bill-tax-${wid}-`) || bill.id.startsWith(`warrant-tax-${wid}-`)) return false;
+      }
+      return true;
+    });
+    return [...savedArchived, ...archivedWarrantTaxBills(warrants, accounts)].sort((a, b) => (a.dueDate > b.dueDate ? -1 : 1));
+  }, [billsAndPayments, warrants, accounts]);
+  const oldBills = useMemo(() => oldUnpaidBills(allBills, today), [allBills, today]);
 
   const openForm = (mode: 'recurring' | 'one-time', date?: string) => {
     setEditingSeries(null);
@@ -199,8 +210,11 @@ const SchedulePage: React.FC = () => {
     },
     onExpire: o => {
       if (o.bill) {
-        saveBillPayment({ ...o.bill, status: 'expired' });
-        toast.success(`${o.description} moved to the archive`);
+        const previous = o.bill;
+        saveBillPayment({ ...previous, status: 'expired', resolvedDate: todayStr });
+        toast.success(`${o.description} moved to the archive`, {
+          action: { label: 'Undo', onClick: () => saveBillPayment(previous) },
+        });
       } else if (o.source === 'recurring') {
         const existing = recurringTransactionOverrides.find(
           item => item.recurringTransactionId === o.sourceId && item.originalDate === o.originalDate
@@ -220,6 +234,14 @@ const SchedulePage: React.FC = () => {
         });
       }
     },
+    onWithhold: o => {
+      if (!o.bill) return;
+      const previous = o.bill;
+      saveBillPayment({ ...previous, status: 'withheld', resolvedDate: todayStr });
+      toast.success(`${o.description} marked as withheld from income`, {
+        action: { label: 'Undo', onClick: () => saveBillPayment(previous) },
+      });
+    },
     onDelete: o => setConfirm({
       title: o.source === 'recurring' ? 'Delete this series?' : 'Delete this item?',
       message: o.source === 'recurring' ? 'This removes every future date.' : "You can't undo this.",
@@ -231,11 +253,11 @@ const SchedulePage: React.FC = () => {
 
   const handleSavePosted = (toSave: (Omit<Transaction, 'id'> & { id?: string })[], toDelete: string[]) => {
     if (!posting) return;
-    saveTransaction(posting.series ? toSave.map(tx => ({ ...tx, recurringSourceId: posting.sourceId })) : toSave, toDelete);
+    saveTransaction(posting.series ? toSave.map(tx => ({ ...tx, recurringSourceId: posting.sourceId, recurringOccurrenceDate: posting.originalDate })) : toSave, toDelete);
     if (posting.series) {
       saveRecurringTransaction({ ...posting.series, nextDueDate: nextDueAfterPosting(posting, occurrences) });
     } else if (posting.bill) {
-      saveBillPayment({ ...posting.bill, status: 'paid', accountId: toSave[0].accountId, dueDate: toSave[0].date });
+      saveBillPayment({ ...posting.bill, status: 'paid', accountId: toSave[0].accountId, dueDate: toSave[0].date, resolvedDate: toSave[0].date, linkedTransactionId: toSave[0].id });
     }
     setPosting(null);
   };
@@ -637,7 +659,7 @@ const SchedulePage: React.FC = () => {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="type-body-strong truncate text-ink">{bill.description}</p>
-                      <Badge tone="neutral">Archived</Badge>
+                      <Badge tone="neutral">{bill.status === 'withheld' ? 'Withheld' : bill.status === 'cancelled' ? 'Cancelled' : 'Archived'}</Badge>
                     </div>
                     {(() => {
                       const billAccount = accounts.find(a => a.id === bill.accountId);

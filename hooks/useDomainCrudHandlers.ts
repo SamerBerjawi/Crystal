@@ -40,6 +40,7 @@ import { forgetDeleted, rememberDeleted } from '../utils/deletedSync';
 import { applyBalanceChanges, applyTransactionChanges, planTransactionChanges } from '../utils/transactionChanges';
 import { collectCategorySubtreeNames, reassignDeletedCategoryAcrossEntities, renameCategoryAcrossEntities } from '../utils/categoryRefactor';
 import { updateActivityStreak } from '../utils/challengesModel';
+import { applyWarrantTaxBillUpdate, isOpenPaymentTermStatus } from '../utils/forecastModel';
 
 interface UseDomainCrudHandlersParams {
   accounts: Account[];
@@ -678,24 +679,8 @@ export function useDomainCrudHandlers({
   const handleSaveBillPayment = useCallback((billData: Omit<BillPayment, 'id'> & { id?: string }) => {
     if (billData.id?.startsWith('warrant-tax-')) {
       const billId = billData.id;
-      setWarrants(prev =>
-        prev.map(w => {
-          if (!billId.startsWith(`warrant-tax-${w.id}-`)) return w;
-          const termId = billId.slice(`warrant-tax-${w.id}-`.length);
-          const nextTaxPayments = (w.taxPayments || []).map(tp =>
-            tp.id === termId
-              ? {
-                  ...tp,
-                  accountId: billData.accountId || tp.accountId,
-                  dueDate: billData.dueDate,
-                  amount: Math.abs(billData.amount),
-                  status: (billData.status === 'paid' ? 'paid' : 'pending') as 'paid' | 'pending',
-                }
-              : tp
-          );
-          return { ...w, taxPayments: nextTaxPayments };
-        })
-      );
+      const todayIso = toLocalISOString(new Date());
+      setWarrants(prev => applyWarrantTaxBillUpdate(prev, { ...billData, id: billId }, todayIso));
       setBillsAndPayments(prev => prev.filter(b => b.id !== billId));
       return;
     }
@@ -718,12 +703,71 @@ export function useDomainCrudHandlers({
   }, [setBillsAndPayments, setWarrants]);
 
   const handleMarkBillAsPaid = useCallback((billId: string, paymentAccountId: string, paymentDate: string) => {
+    if (billId.startsWith('warrant-tax-')) {
+      const matchedWarrant = warrantsRef.current.find(w => billId.startsWith(`warrant-tax-${w.id}-`));
+      if (!matchedWarrant) return;
+      const termId = billId.slice(`warrant-tax-${matchedWarrant.id}-`.length);
+      const term = (matchedWarrant.taxPayments || []).find(tp => tp.id === termId);
+      if (!term || !isOpenPaymentTermStatus(term.status)) return;
+      const remaining = term.status === 'partial'
+        ? safeRound(Math.max(0, term.amount - (term.paidAmount ?? 0)), 2)
+        : safeRound(Math.abs(term.amount), 2);
+      if (remaining <= 0.005) return;
+      const txId = `txn-${uuidv4()}`;
+      const paymentAccount = accountsRef.current.find(a => a.id === paymentAccountId);
+      if (paymentAccount) {
+        handleSaveTransaction([{
+          id: txId,
+          accountId: paymentAccountId,
+          date: paymentDate,
+          description: `${matchedWarrant.name || matchedWarrant.isin} tax instalment`,
+          amount: -remaining,
+          category: 'Taxes',
+          type: 'expense',
+          currency: paymentAccount.currency,
+        }]);
+      }
+      setWarrants(prev => applyWarrantTaxBillUpdate(prev, {
+        id: billId,
+        description: `${matchedWarrant.name || matchedWarrant.isin} tax instalment`,
+        amount: -term.amount,
+        type: 'payment',
+        currency: paymentAccount?.currency || 'EUR',
+        dueDate: term.dueDate,
+        status: 'paid',
+        accountId: paymentAccountId,
+        resolvedDate: paymentDate,
+        linkedTransactionId: paymentAccount ? txId : undefined,
+      }, paymentDate));
+      setBillsAndPayments(prev => prev.filter(b => b.id !== billId));
+      return;
+    }
+
     const bill = billsAndPaymentsRef.current.find(b => b.id === billId);
-    if (!bill) return;
-    setBillsAndPayments(prev => prev.map(b => b.id === billId ? { ...b, status: 'paid' as BillPaymentStatus, accountId: paymentAccountId, dueDate: paymentDate } : b));
+    if (!bill || bill.status === 'paid') return;
+    const txId = `txn-${uuidv4()}`;
     const paymentAccount = accountsRef.current.find(a => a.id === paymentAccountId);
-    if (paymentAccount) { handleSaveTransaction([{ accountId: paymentAccountId, date: paymentDate, description: bill.description, amount: bill.amount, category: bill.amount >= 0 ? 'Income' : 'Bills & Utilities', type: bill.amount >= 0 ? 'income' : 'expense', currency: paymentAccount.currency, }]); }
-  }, [handleSaveTransaction, setBillsAndPayments]);
+    setBillsAndPayments(prev => prev.map(b => b.id === billId ? {
+      ...b,
+      status: 'paid' as BillPaymentStatus,
+      accountId: paymentAccountId,
+      dueDate: paymentDate,
+      resolvedDate: paymentDate,
+      linkedTransactionId: paymentAccount ? txId : b.linkedTransactionId,
+    } : b));
+    if (paymentAccount) {
+      handleSaveTransaction([{
+        id: txId,
+        accountId: paymentAccountId,
+        date: paymentDate,
+        description: bill.description,
+        amount: bill.amount,
+        category: bill.amount >= 0 ? 'Income' : 'Bills & Utilities',
+        type: bill.amount >= 0 ? 'income' : 'expense',
+        currency: paymentAccount.currency,
+      }]);
+    }
+  }, [handleSaveTransaction, setBillsAndPayments, setWarrants]);
 
   const handleSaveMembership = useCallback((membershipData: Omit<Membership, 'id'> & { id?: string }) => {
     setMemberships(prev => upsertEntity(prev, membershipData, () => `mem-${uuidv4()}`));
