@@ -5,4 +5,11 @@ dist
 .gitignore
 .vscode
 .dockerignore
+.env
+.env.*
+server
+tests
+docs
+.agents
+.claude
 *.log

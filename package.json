@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "analyze": "ANALYZE=true vite build --mode production",
     "lint": "tsc --noEmit && tsc -p tsconfig.strict.json",
-    "test": "tsx --test tests/unit/*.test.ts server/src/alerts.test.ts server/src/ebAuthOptions.test.ts server/src/ebErrors.test.ts server/src/ebRedirect.test.ts && tsx utils.test.ts && tsx server/src/crypto.test.ts && tsx server/src/schemas.test.ts && tsx server/src/rateLimit.test.ts && tsx server/src/lockRules.test.ts"
+    "test": "tsx --test tests/unit/*.test.ts server/src/alerts.test.ts server/src/ebAuthOptions.test.ts server/src/ebErrors.test.ts server/src/ebRedirect.test.ts && tsx utils.test.ts && tsx server/src/crypto.test.ts && tsx server/src/schemas.test.ts && tsx server/src/rateLimit.test.ts && tsx server/src/lockRules.test.ts && tsx server/src/urlGuard.test.ts && tsx server/src/logRedaction.test.ts && tsx server/src/externalMcp.test.ts && tsx server/src/agent.test.ts && tsx server/src/mcp.test.ts && tsx server/src/assistant.test.ts && tsx server/src/benchmarks.test.ts && tsx server/src/taxDocs.test.ts && tsx server/src/apiViews.test.ts && tsx server/src/zipStream.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
