@@ -1,6 +1,6 @@
 # Phase 02 Handoff — Backend, Security, Persistence & Reliability
 
-- **Status:** Implementation, verification, and documentation complete; opening PR for review (no auto-merge/deploy).
+- **Status:** Implementation, verification, and documentation complete; PR #364 opened for review (no auto-merge/deploy): `https://github.com/SamerBerjawi/Crystal/pull/364`.
 - **Branch:** `fix/backend-data-reliability`
 - **Baseline SHA:** `6ecb30e381ec28d8e040380bcee377116eac40ce`
 - **Implementation Commits (on `fix/backend-data-reliability`):**
@@ -8,6 +8,8 @@
   - `85258242` — `fix(security): harden SSRF guards, smart-fetch, MCP caps, auth lockout, CSRF, and fail-closed crypto`
   - `1d6cd669` — `chore(infra): harden container builds, nginx limits, env validation, and test script`
   - `55f551e5` — `test(security): add Phase 02 regression suites and acceptance fixtures 1-8`
+  - `04102d37` — `docs(security): add SECURITY.md, Phase 02 audit reports, and handoff`
+  - CI fix follow-up — `.dockerignore` (`!server/src` / `!server/src/sliceRegistry.ts` for frontend Docker builds) and `package.json` (`--test-concurrency=2` to prevent CI worker starvation on timing-sensitive unit checks)
 - **Isolated Worktree:** `/Users/samerberjawi/Documents/Crystal-backend-reliability` (original `/Users/samerberjawi/Documents/Crystal` kept untouched on `fix/financial-core-followup`)
 
 ---

@@ -14,5 +14,5 @@
 | Security & Auth | `SEC-001`–`SEC-008` (smart-fetch XSS, urlGuard, externalMcp, idle lock, CORS/CSRF/nginx, EB state nonce, ENCRYPTION_SECRET, auth lifecycle & log redaction) | **DONE** | Commit `85258242` |
 | Infrastructure & Runner | `.dockerignore`, Dockerfiles, `docker-compose.yml`, `.env.example`, `server/tsconfig.json`, `npm test` coverage | **DONE** | Commit `1d6cd669` |
 | Acceptance Fixtures & Tests | Fixtures 1–8 + unit + isolated PG E2E + backup/restore integration | **DONE** | Commit `55f551e5`; 820 unit tests + 89 script checks, 32/32 API E2E, `taxDocs` + `assistant` + `backupRestore` integration pass |
-| Security & Audit Docs | `SECURITY.md`, `01-findings.md`–`04-release-assessment.md`, `HANDOFF.md` | **DONE** | Current commit |
-| Final Verification & PR | Post-commit suite + push `fix/backend-data-reliability` + PR + CI wait (no auto-merge) | **IN PROGRESS** | Pending final post-commit run, push, PR creation, and CI status |
+| Security & Audit Docs | `SECURITY.md`, `01-findings.md`–`04-release-assessment.md`, `HANDOFF.md` | **DONE** | Commit `04102d37` |
+| Final Verification & PR | Post-commit suite + `.dockerignore`/`--test-concurrency=2` CI fixes + push `fix/backend-data-reliability` + PR #364 | **DONE** | PR: `https://github.com/SamerBerjawi/Crystal/pull/364` |
