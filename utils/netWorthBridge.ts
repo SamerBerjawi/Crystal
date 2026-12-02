@@ -1,5 +1,6 @@
-import type { Transaction } from '../types';
+import type { AccountType, Transaction } from '../types';
 import { convertToMain, parseLocalDate, round2, safeAdd, safeSubtract, toLocalISOString } from '../utils';
+import { effectiveBalanceEffect } from './balanceEngine';
 
 /*
  * Net worth bridge: what moved your net worth between two dates. It starts from today's net worth and walks back through
@@ -58,6 +59,8 @@ export interface BridgeInput {
   today: Date;
   /** Names for the details of market gains, corrections and transfers. */
   accountNames?: Map<string, string>;
+  /** Account types for principal-only Loan/Lending balance effects and checking-to-loan interest decomposition. */
+  accountTypes?: Map<string, AccountType>;
   /** When true, `netWorth` is already as-of-today (e.g. from `calculateAccountTotals`) so future transactions are not subtracted a second time. */
   netWorthIsAsOfToday?: boolean;
   convert?: (amount: number, currency: Transaction['currency']) => number;
@@ -89,7 +92,7 @@ const topParts = (parts: Map<string, { amount: number; count: number }>, detailK
 };
 
 export const buildNetWorthBridge = (input: BridgeInput): NetWorthBridge => {
-  const { transactions, selectedAccountIds, netWorth, today, accountNames } = input;
+  const { transactions, selectedAccountIds, netWorth, today, accountNames, accountTypes } = input;
   const convert = input.convert ?? ((amount: number, currency: Transaction['currency']) => convertToMain(amount, currency));
   const selected = new Set(selectedAccountIds);
   const todayKey = dayOf(today);
@@ -97,42 +100,98 @@ export const buildNetWorthBridge = (input: BridgeInput): NetWorthBridge => {
   // A period cannot run past today: the future is a forecast, not something that happened.
   const endKey = dayOf(input.end) > todayKey ? todayKey : dayOf(input.end);
 
-  // A transfer cancels out when every leg of it sits inside the selection.
+  // Exclude pending bank authorizations from historical net-worth bridge movements.
+  const bookedTransactions = transactions.filter(tx => !tx.isPending);
+
+  // A transfer cancels out when every leg of it sits inside the selection, EXCEPT when a Loan or Lending
+  // leg carries interest (checking -1200 + loan +650 principal = -550 interest expense on net worth).
   const legs = new Map<string, Transaction[]>();
-  transactions.forEach(tx => { if (tx.transferId) legs.set(tx.transferId, [...(legs.get(tx.transferId) ?? []), tx]); });
+  bookedTransactions.forEach(tx => { if (tx.transferId) legs.set(tx.transferId, [...(legs.get(tx.transferId) ?? []), tx]); });
   const internal = new Set<string>();
   legs.forEach((group, id) => { if (group.every(tx => selected.has(tx.accountId))) internal.add(id); });
 
   const signed = (tx: Transaction) => {
+    const accType = accountTypes?.get(tx.accountId);
+    if (accType && (accType === 'Loan' || accType === 'Lending') && tx.principalAmount != null) {
+      const nativeEff = effectiveBalanceEffect(tx, { type: accType, currency: tx.currency });
+      return convert(nativeEff, tx.currency);
+    }
     const value = Math.abs(convert(tx.amount, tx.currency));
     return tx.type === 'expense' ? -value : value;
   };
-  const relevant = transactions.filter(tx => selected.has(tx.accountId) && !(tx.transferId && internal.has(tx.transferId)));
+  const relevant = bookedTransactions.filter(tx => selected.has(tx.accountId) && !(tx.transferId && internal.has(tx.transferId)));
+
+  // Decompose internal transfers that have a non-zero net worth effect (e.g. Checking -> Loan interest expense,
+  // or Lending -> Checking interest income) into explicit bridge movements so Start + Steps === End exactly.
+  interface InternalInterestEntry {
+    date: string;
+    amount: number;
+    kind: 'spending' | 'income';
+    label: string;
+  }
+  const internalInterestEntries: InternalInterestEntry[] = [];
+  if (accountTypes) {
+    internal.forEach(transferId => {
+      const group = legs.get(transferId);
+      if (!group || group.length < 2) return;
+      const hasLoanOrLending = group.some(tx => {
+        const t = accountTypes.get(tx.accountId);
+        return (t === 'Loan' || t === 'Lending') && tx.principalAmount != null;
+      });
+      if (!hasLoanOrLending) return;
+      const netEffect = round2(group.reduce((sum, tx) => safeAdd(sum, signed(tx)), 0));
+      if (Math.abs(netEffect) <= 0.005) return;
+      const loanLeg = group.find(tx => {
+        const t = accountTypes.get(tx.accountId);
+        return t === 'Loan' || t === 'Lending';
+      }) ?? group[0];
+      const loanType = accountTypes.get(loanLeg.accountId);
+      internalInterestEntries.push({
+        date: loanLeg.date.slice(0, 10),
+        amount: netEffect,
+        kind: netEffect < 0 ? 'spending' : 'income',
+        label: loanType === 'Lending' ? 'Lending interest' : 'Loan interest',
+      });
+    });
+  }
 
   const dayStr = (tx: Transaction) => tx.date.slice(0, 10);
-  const futureDelta = input.netWorthIsAsOfToday
+  const futureTxDelta = input.netWorthIsAsOfToday
     ? 0
-    : relevant.filter(tx => dayStr(tx) > todayKey).reduce((sum, tx) => safeAdd(sum, signed(tx)), 0);
-  const afterEnd = relevant.filter(tx => dayStr(tx) > endKey && dayStr(tx) <= todayKey).reduce((sum, tx) => safeAdd(sum, signed(tx)), 0);
-  const endValue = round2(safeSubtract(safeSubtract(netWorth, futureDelta), afterEnd));
+    : safeAdd(
+        relevant.filter(tx => dayStr(tx) > todayKey).reduce((sum, tx) => safeAdd(sum, signed(tx)), 0),
+        internalInterestEntries.filter(e => e.date > todayKey).reduce((sum, e) => safeAdd(sum, e.amount), 0),
+      );
+  const afterEnd = safeAdd(
+    relevant.filter(tx => dayStr(tx) > endKey && dayStr(tx) <= todayKey).reduce((sum, tx) => safeAdd(sum, signed(tx)), 0),
+    internalInterestEntries.filter(e => e.date > endKey && e.date <= todayKey).reduce((sum, e) => safeAdd(sum, e.amount), 0),
+  );
+  const endValue = round2(safeSubtract(safeSubtract(netWorth, futureTxDelta), afterEnd));
 
   const inPeriod = relevant.filter(tx => dayStr(tx) >= startKey && dayStr(tx) <= endKey);
+  const interestInPeriod = internalInterestEntries.filter(e => e.date >= startKey && e.date <= endKey);
   const kindOf = (tx: Transaction): BridgeKind =>
     tx.transferId ? 'transfers' : tx.isMarketAdjustment ? 'market' : tx.isBalanceAdjustment ? 'corrections' : tx.type === 'income' ? 'income' : 'spending';
 
   const totals = new Map<BridgeKind, { amount: number; count: number; parts: Map<string, { amount: number; count: number }> }>();
-  inPeriod.forEach(tx => {
-    const kind = kindOf(tx);
+  const addToTotals = (kind: BridgeKind, value: number, label: string) => {
     const entry = totals.get(kind) ?? { amount: 0, count: 0, parts: new Map<string, { amount: number; count: number }>() };
-    const value = signed(tx);
     entry.amount = safeAdd(entry.amount, value);
     entry.count += 1;
-    const label = kind === 'income' || kind === 'spending'
-      ? (tx.category || 'Uncategorized')
-      : (accountNames?.get(tx.accountId) ?? 'Account');
     const prevPart = entry.parts.get(label) ?? { amount: 0, count: 0 };
     entry.parts.set(label, { amount: safeAdd(prevPart.amount, value), count: prevPart.count + 1 });
     totals.set(kind, entry);
+  };
+
+  inPeriod.forEach(tx => {
+    const kind = kindOf(tx);
+    const label = kind === 'income' || kind === 'spending'
+      ? (tx.category || 'Uncategorized')
+      : (accountNames?.get(tx.accountId) ?? 'Account');
+    addToTotals(kind, signed(tx), label);
+  });
+  interestInPeriod.forEach(entry => {
+    addToTotals(entry.kind, entry.amount, entry.label);
   });
 
   const steps: BridgeStep[] = ORDER
@@ -160,7 +219,7 @@ export const buildNetWorthBridge = (input: BridgeInput): NetWorthBridge => {
     operatingSaved,
     savingsRate: incomeAmt > 0 ? operatingSaved / incomeAmt : undefined,
     steps,
-    hasActivity: inPeriod.length > 0,
+    hasActivity: inPeriod.length > 0 || interestInPeriod.length > 0,
   };
 };
 

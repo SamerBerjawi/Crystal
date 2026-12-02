@@ -543,6 +543,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
           end: parseLocalDate(period.end),
           today,
           accountNames: new Map(accounts.map(a => [a.id, a.name])),
+          accountTypes: new Map(accounts.map(a => [a.id, a.type])),
         });
         return {
           currency,

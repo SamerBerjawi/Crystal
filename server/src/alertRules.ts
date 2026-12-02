@@ -71,9 +71,9 @@ const rateIn = (rates: Json, code: string): number | null => {
     return rate && rate > 0 ? rate : null;
 };
 
-/** Real spending: not a transfer, a split or combined parent, or a balance adjustment. */
+/** Real spending: not a transfer, a split or combined parent, pending, reversed, or a balance adjustment. */
 const isSpend = (tx: Json) =>
-    tx.type === 'expense' && !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment && !tx.isMarketAdjustment;
+    tx.type === 'expense' && !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment && !tx.isMarketAdjustment && !tx.isPending && !tx.isReversed;
 
 /** The bank sessions that end soon. Staged at 14, 7 and 1 days, like the in-app banner. */
 const consentAlerts = (data: Json, now: Date): AlertCandidate[] =>
@@ -209,6 +209,331 @@ export const occurrencesBetween = (series: Json, from: Date, to: Date): Date[] =
     return out;
 };
 
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const normLabel = (s: unknown) => String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const daysApart = (a: Date, b: Date) => Math.round((b.getTime() - a.getTime()) / DAY_MS);
+
+const SERVER_SETTLEMENT_CAT_RE = /\b(credit card settlement|credit card payment|card settlement|card payment)\b/i;
+const SERVER_NON_SETTLEMENT_CAT_RE = /\b(cash advance|atm|withdrawal|fee|fees|interest|refund|cashback|reward|shopping|grocer|dining|travel|purchase|balance transfer)\b/i;
+const SERVER_REVERSAL_CUE_RE = /\b(revers|return|bounc|chargeback|failed|undo|cancel|clawback)/i;
+const SERVER_FUNDING_TYPES = new Set(['Checking', 'Savings', 'Other Assets']);
+
+const buildServerCardPeriod = (year: number, month: number, startDay: number, dueDay: number) => {
+    const start = clampedDay(year, month, startDay);
+    const nextStart = clampedDay(year, month + 1, startDay);
+    const end = new Date(nextStart.getFullYear(), nextStart.getMonth(), nextStart.getDate() - 1);
+    let paymentDue = clampedDay(end.getFullYear(), end.getMonth(), dueDay);
+    if (paymentDue <= end) paymentDue = clampedDay(end.getFullYear(), end.getMonth() + 1, dueDay);
+    return { start, end, paymentDue, startIso: isoOf(start), endIso: isoOf(end), paymentDueIso: isoOf(paymentDue) };
+};
+
+/**
+ * Server-side FIFO credit card statement parity for `lowBalanceAlerts` (Follow-up 3):
+ * returns unpaid statement dues (remaining > 0.005) settled from checking accounts, honoring
+ * closed/open FIFO settlements, reversals, pending exclusion, and reference-date cutoff.
+ */
+const serverCreditCardDues = (
+    card: Json,
+    allTxs: Json[],
+    accountsById: Map<string, Json>,
+    txByTransferId: Map<string, Json[]>,
+    today: Date,
+): { due: Date; dueIso: string; amount: number; statementKey: string }[] => {
+    const startDay = num(card.statementStartDate);
+    const dueDay = num(card.paymentDate);
+    if (!startDay || !dueDay) return [];
+    const todayIso = isoOf(today);
+    const cardTxs = allTxs.filter(tx =>
+        tx.accountId === card.id && !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment && !tx.isPending && typeof tx.date === 'string'
+    );
+    if (cardTxs.length === 0) return [];
+
+    // Find current period (earliest paymentDue >= today) and build consecutive periods back to earliest tx (max 60m).
+    const probe = [];
+    for (let o = -4; o <= 4; o++) probe.push(buildServerCardPeriod(today.getFullYear(), today.getMonth() + o, startDay, dueDay));
+    let curIdx = probe.findIndex(p => p.paymentDue >= today);
+    if (curIdx === -1) curIdx = 4;
+    const prevPeriod = probe[Math.max(0, curIdx - 1)];
+    const futurePeriod = probe[Math.min(probe.length - 1, curIdx + 1)];
+
+    const minLookback = clampedDay(prevPeriod.start.getFullYear(), prevPeriod.start.getMonth() - 60, startDay);
+    let earliest = clampedDay(prevPeriod.start.getFullYear(), prevPeriod.start.getMonth() - 6, startDay);
+    for (const tx of cardTxs) {
+        const d = dateOf(tx.date);
+        if (d && d < earliest) earliest = d;
+    }
+    if (earliest < minLookback) earliest = minLookback;
+
+    const periods = [];
+    let y = earliest.getFullYear(), m = earliest.getMonth() - 1, g = 0;
+    while (g++ < 120) {
+        const p = buildServerCardPeriod(y, m, startDay, dueDay);
+        periods.push(p);
+        if (p.startIso >= futurePeriod.startIso) break;
+        m += 1;
+    }
+
+    const spendByIdx = new Array<number>(periods.length).fill(0);
+    const settlements: { dateIso: string; amount: number }[] = [];
+    const reversals: { dateIso: string; amount: number }[] = [];
+    let preWindowNet = 0;
+    const windowStartIso = periods[0]?.startIso ?? prevPeriod.startIso;
+
+    const classify = (tx: Json): 'payment' | 'reversal' | null => {
+        if (tx.isReversed || tx.isMarketAdjustment || String(tx.transferId || '').startsWith('spare-')) return null;
+        const cat = String(tx.category || '').trim().toLowerCase();
+        const desc = String(tx.description || '').trim().toLowerCase();
+        const explicitSettle = SERVER_SETTLEMENT_CAT_RE.test(cat);
+        if (!explicitSettle && SERVER_NON_SETTLEMENT_CAT_RE.test(cat)) return null;
+        const hasRev = SERVER_REVERSAL_CUE_RE.test(desc) || SERVER_REVERSAL_CUE_RE.test(cat);
+        const amt = num(tx.amount) ?? 0;
+        if (tx.transferId) {
+            const grp = txByTransferId.get(String(tx.transferId)) ?? [];
+            const other = grp.find(o => o.id !== tx.id && o.accountId !== card.id && !o.isPending && !o.isReversed);
+            if (other) {
+                const otherAcc = accountsById.get(String(other.accountId));
+                const validCounter = (card.settlementAccountId && other.accountId === card.settlementAccountId)
+                    || (otherAcc ? SERVER_FUNDING_TYPES.has(String(otherAcc.type)) : true);
+                if (tx.type === 'income' && amt > 0 && other.type === 'expense') return (explicitSettle || validCounter) ? 'payment' : null;
+                if (tx.type === 'expense' && amt < 0 && other.type === 'income') return (validCounter && (explicitSettle || hasRev)) ? 'reversal' : null;
+                return null;
+            }
+            if (explicitSettle) {
+                if (tx.type === 'income' && amt > 0) return 'payment';
+                if (tx.type === 'expense' && amt < 0 && hasRev) return 'reversal';
+            }
+            return null;
+        }
+        if (explicitSettle) {
+            if (tx.type === 'income' && amt > 0) return 'payment';
+            if (tx.type === 'expense' && amt < 0 && hasRev) return 'reversal';
+        }
+        return null;
+    };
+
+    for (const tx of cardTxs) {
+        const dIso = String(tx.date).slice(0, 10);
+        const amt = num(tx.amount);
+        if (amt === null) continue;
+        const kind = classify(tx);
+        if (kind === 'payment') {
+            if (dIso > todayIso) continue;
+            if (dIso < windowStartIso) preWindowNet += amt;
+            else settlements.push({ dateIso: dIso, amount: round2(amt) });
+            continue;
+        }
+        if (kind === 'reversal') {
+            if (dIso > todayIso) continue;
+            if (dIso < windowStartIso) preWindowNet += amt;
+            else reversals.push({ dateIso: dIso, amount: round2(Math.abs(amt)) });
+            continue;
+        }
+        if (tx.isReversed) continue;
+        if (dIso < windowStartIso) { preWindowNet += amt; continue; }
+        const idx = periods.findIndex(p => dIso >= p.startIso && dIso <= p.endIso);
+        if (idx >= 0) spendByIdx[idx] = round2(spendByIdx[idx] + amt);
+    }
+
+    settlements.sort((a, b) => a.dateIso.localeCompare(b.dateIso));
+    reversals.sort((a, b) => a.dateIso.localeCompare(b.dateIso));
+    const effSettle = settlements.map(s => ({ ...s, remaining: s.amount }));
+    for (const rev of reversals) {
+        let r = rev.amount;
+        for (let i = effSettle.length - 1; i >= 0 && r > 0.005; i--) {
+            if (effSettle[i].dateIso > rev.dateIso) continue;
+            const take = Math.min(r, effSettle[i].remaining);
+            effSettle[i].remaining = round2(effSettle[i].remaining - take);
+            r = round2(r - take);
+        }
+    }
+
+    let openingDebt = preWindowNet < -0.005 ? round2(Math.abs(preWindowNet)) : 0;
+    let carryCredit = preWindowNet > 0.005 ? round2(preWindowNet) : 0;
+    const remByIdx = spendByIdx.map(b => (b < 0 ? round2(Math.abs(b)) : 0));
+    for (let i = 0; i < periods.length; i++) {
+        if (spendByIdx[i] > 0.005) carryCredit = round2(carryCredit + spendByIdx[i]);
+        else if (remByIdx[i] > 0.005 && carryCredit > 0.005) {
+            const app = round2(Math.min(carryCredit, remByIdx[i]));
+            remByIdx[i] = round2(remByIdx[i] - app);
+            carryCredit = round2(carryCredit - app);
+        }
+    }
+
+    for (const pmt of effSettle) {
+        let avail = pmt.remaining;
+        if (avail <= 0.005) continue;
+        if (openingDebt > 0.005) {
+            const a = round2(Math.min(avail, openingDebt));
+            openingDebt = round2(openingDebt - a);
+            avail = round2(avail - a);
+        }
+        for (let i = 0; i < periods.length && avail > 0.005; i++) {
+            if (periods[i].endIso >= pmt.dateIso) break;
+            if (remByIdx[i] <= 0.005) continue;
+            const a = round2(Math.min(avail, remByIdx[i]));
+            remByIdx[i] = round2(remByIdx[i] - a);
+            avail = round2(avail - a);
+        }
+        if (avail > 0.005) {
+            const openIdx = periods.findIndex(p => pmt.dateIso >= p.startIso && pmt.dateIso <= p.endIso);
+            if (openIdx >= 0 && remByIdx[openIdx] > 0.005) {
+                const a = round2(Math.min(avail, remByIdx[openIdx]));
+                remByIdx[openIdx] = round2(remByIdx[openIdx] - a);
+                avail = round2(avail - a);
+            }
+        }
+        for (let i = 0; i < periods.length && avail > 0.005; i++) {
+            if (periods[i].startIso <= pmt.dateIso || remByIdx[i] <= 0.005) continue;
+            const a = round2(Math.min(avail, remByIdx[i]));
+            remByIdx[i] = round2(remByIdx[i] - a);
+            avail = round2(avail - a);
+        }
+    }
+
+    const out: { due: Date; dueIso: string; amount: number; statementKey: string }[] = [];
+    for (let i = 0; i < periods.length; i++) {
+        if (remByIdx[i] > 0.005) {
+            out.push({
+                due: periods[i].paymentDue,
+                dueIso: periods[i].paymentDueIso,
+                amount: remByIdx[i],
+                statementKey: `${String(card.id)}:${periods[i].startIso}:${periods[i].endIso}`,
+            });
+        }
+    }
+    return out;
+};
+
+/**
+ * Server-side synthetic loan/lending installment parity for `lowBalanceAlerts` (Follow-up 3):
+ * computes unpaid & partial remaining installments honoring overrides and posted partial payments.
+ */
+const serverLoanInstallments = (
+    loan: Json,
+    allTxs: Json[],
+    loanOverrides: Json,
+    today: Date,
+): { due: Date; dueIso: string; amount: number; paymentNumber: number }[] => {
+    const principalAmount = num(loan.principalAmount);
+    const duration = num(loan.duration);
+    const interestRate = num(loan.interestRate);
+    const startBase = dateOf(loan.loanStartDate);
+    if (!principalAmount || !duration || interestRate === null || !startBase) return [];
+
+    const todayIso = isoOf(today);
+    const monthlyRate = interestRate / 100 / 12;
+    const stdPmt = monthlyRate > 0
+        ? (principalAmount * (monthlyRate * Math.pow(1 + monthlyRate, duration))) / (Math.pow(1 + monthlyRate, duration) - 1)
+        : (principalAmount / duration);
+    const monthlyPayment = num(loan.monthlyPayment);
+    const paymentDayOfMonth = num(loan.paymentDayOfMonth);
+    const overrides: Record<number, Json> = loanOverrides && typeof loanOverrides === 'object' ? loanOverrides : {};
+
+    const pmtTxs = allTxs.filter(tx =>
+        tx.accountId === loan.id &&
+        !tx.isBalanceAdjustment && !tx.isSplitParent && !tx.isCombinedParent && !tx.isPending && !tx.isReversed &&
+        typeof tx.date === 'string' && tx.date.slice(0, 10) <= todayIso &&
+        ((loan.type === 'Loan' && tx.type === 'income') || (loan.type === 'Lending' && tx.type === 'expense'))
+    );
+    const prefix = `loan-pmt-${String(loan.id)}-`;
+    const byNum = new Map<number, Json[]>();
+    const byMonth = new Map<string, Json[]>();
+    for (const tx of pmtTxs) {
+        let n = num(tx.loanInstallmentNumber);
+        if (n === null && typeof tx.recurringSourceId === 'string' && tx.recurringSourceId.startsWith(prefix)) {
+            const parsed = parseInt(tx.recurringSourceId.slice(prefix.length), 10);
+            if (Number.isInteger(parsed) && parsed > 0) n = parsed;
+        }
+        if (n !== null && Number.isInteger(n) && n > 0) {
+            byNum.set(n, [...(byNum.get(n) ?? []), tx]);
+        } else {
+            const ym = String(tx.date).slice(0, 7);
+            byMonth.set(ym, [...(byMonth.get(ym) ?? []), tx]);
+        }
+    }
+
+    const deferredCount = Object.values(overrides).filter(o => o?.status === 'Deferred').length;
+    const maxOv = Object.keys(overrides).reduce((mx, k) => Math.max(mx, parseInt(k, 10) || 0), 0);
+    const maxDur = Math.max(duration + deferredCount, maxOv);
+    const consumedMonths = new Set<string>();
+    let outstanding = principalAmount;
+    const out: { due: Date; dueIso: string; amount: number; paymentNumber: number }[] = [];
+
+    for (let i = 1; i <= maxDur; i++) {
+        let schedDate = clampedDay(startBase.getFullYear(), startBase.getMonth() + i, startBase.getDate());
+        const ym = isoOf(schedDate).slice(0, 7);
+        const expTxs = byNum.get(i) ?? [];
+        const legTxs = !consumedMonths.has(ym) ? (byMonth.get(ym) ?? []) : [];
+        if (legTxs.length > 0) consumedMonths.add(ym);
+        const seen = new Set<string>();
+        const periodTxs: Json[] = [];
+        for (const t of [...expTxs, ...legTxs]) {
+            const tid = String(t.id || '');
+            if (!tid || !seen.has(tid)) { if (tid) seen.add(tid); periodTxs.push(t); }
+        }
+        const hasReal = periodTxs.length > 0;
+        if (paymentDayOfMonth && !hasReal && schedDate >= today) {
+            schedDate = clampedDay(schedDate.getFullYear(), schedDate.getMonth(), paymentDayOfMonth);
+        }
+        const ov = overrides[i];
+        if (ov?.status !== 'Deferred' && outstanding <= 0.005 && !hasReal && !ov?.totalPayment && !ov?.principal) break;
+
+        const calcInt = outstanding * monthlyRate;
+        let schedInt = calcInt;
+        let schedPrin = 0;
+        let schedTot = 0;
+        if (ov?.status === 'Deferred') {
+            if (ov.deferralType === 'interest_only') { schedInt = calcInt; schedPrin = 0; schedTot = schedInt; }
+            else { schedInt = 0; schedPrin = 0; schedTot = 0; }
+        } else {
+            const basePmt = num(ov?.totalPayment) ?? monthlyPayment ?? stdPmt;
+            if (num(ov?.principal) !== null && num(ov?.interest) !== null) {
+                schedPrin = num(ov.principal)!; schedInt = num(ov.interest)!; schedTot = schedPrin + schedInt;
+            } else if (i === maxDur || outstanding < basePmt - schedInt) {
+                schedPrin = outstanding; schedTot = schedPrin + schedInt;
+            } else {
+                schedTot = basePmt; schedPrin = schedTot - schedInt;
+            }
+            const extra = num(ov?.extraPrincipal) ?? 0;
+            if (extra > 0) {
+                const cap = Math.min(extra, Math.max(0, outstanding - schedPrin));
+                schedPrin += cap; schedTot = schedPrin + schedInt;
+            }
+        }
+
+        let actTot = 0, actPrin = 0, actInt = 0;
+        let remIntBudget = schedInt;
+        for (const p of periodTxs) {
+            const pp = num(p.principalAmount), pi = num(p.interestAmount);
+            if (pp !== null || pi !== null) {
+                const pv = Math.max(0, pp ?? 0), iv = Math.max(0, pi ?? 0);
+                actPrin += pv; actInt += iv; actTot += pv + iv;
+                remIntBudget = Math.max(0, remIntBudget - iv);
+            } else {
+                const raw = Math.abs(num(p.amount) ?? 0);
+                const iv = Math.min(raw, remIntBudget);
+                const pv = Math.max(0, raw - iv);
+                actPrin += pv; actInt += iv; actTot += raw;
+                remIntBudget = Math.max(0, remIntBudget - iv);
+            }
+        }
+
+        if (hasReal && actTot >= schedTot - 0.01) {
+            outstanding -= actPrin;
+        } else if (hasReal && actTot > 0.005) {
+            const remTot = round2(Math.max(0, schedTot - actTot));
+            const remInt = Math.max(0, Math.min(remTot, schedInt - actInt));
+            const remPrin = Math.max(0, remTot - remInt);
+            outstanding -= (actPrin + remPrin);
+            if (remTot > 0.005) out.push({ due: schedDate, dueIso: isoOf(schedDate), amount: remTot, paymentNumber: i });
+        } else {
+            outstanding -= schedPrin;
+            if (schedTot > 0.005) out.push({ due: schedDate, dueIso: isoOf(schedDate), amount: round2(schedTot), paymentNumber: i });
+        }
+    }
+    return out;
+};
+
 /** Checking accounts that the next few days of scheduled payments would take below the floor. */
 const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandidate[] => {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -217,6 +542,7 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
     const horizonIso = isoOf(horizon);
     const searchFrom = new Date(today.getTime() - 60 * DAY_MS);
     const accounts = list(data.accounts);
+    const accountsById = new Map(accounts.map(a => [String(a.id || ''), a]));
     const series = list(data.recurringTransactions).filter(s => !s.pausedAt && !s.isSkipped && !s.isSynthetic);
     const overrideMap = new Map<string, Json>();
     list(data.recurringTransactionOverrides).forEach(ov => {
@@ -224,6 +550,7 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             overrideMap.set(`${String(ov.recurringTransactionId)}:${ov.originalDate.slice(0, 10)}`, ov);
         }
     });
+    const loanPaymentOverrides: Json = data.loanPaymentOverrides && typeof data.loanPaymentOverrides === 'object' ? data.loanPaymentOverrides : {};
 
     // Merge saved open bills with derived open warrant tax instalments, stripping stale warrant-linked rows.
     const warrants = list(data.warrants);
@@ -236,7 +563,8 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
         || ''
     );
     const savedBills = list(data.billsAndPayments).filter(b => {
-        if (b.status !== 'unpaid' && b.status !== 'partial') return false;
+        const st = String(b.status || 'unpaid');
+        if (st !== 'unpaid' && st !== 'partial' && !(st === 'paid' && b.linkedTransactionId)) return false;
         const bid = String(b.id || '');
         if (b.warrantId && warrantIds.has(String(b.warrantId))) return false;
         for (const wid of warrantIds) {
@@ -247,29 +575,40 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
     const mainCurrency = String(data.preferences?.currency || 'EUR').trim().split(/[\s(]/)[0] || 'EUR';
     const derivedWarrantBills: Json[] = warrants.flatMap(w =>
         list(w.taxPayments)
-            .filter(tp => (tp.status === 'pending' || tp.status === 'partial' || tp.status === undefined) && (num(tp.amount) ?? 0) > 0 && typeof tp.dueDate === 'string')
+            .filter(tp => (tp.status === 'pending' || tp.status === 'partial' || tp.status === undefined || (tp.status === 'paid' && tp.linkedTransactionId)) && (num(tp.amount) ?? 0) > 0 && typeof tp.dueDate === 'string')
             .flatMap(tp => {
                 const full = Math.abs(num(tp.amount) ?? 0);
-                const paid = tp.status === 'partial' ? Math.abs(num(tp.paidAmount) ?? 0) : 0;
-                const remaining = Math.max(0, full - paid);
-                if (remaining <= 0.005) return [];
+                const hasLink = Boolean(tp.linkedTransactionId);
+                const paid = !hasLink && tp.status === 'partial' ? Math.abs(num(tp.paidAmount) ?? 0) : 0;
+                const amount = Math.max(0, full - paid);
+                if (amount <= 0.005) return [];
                 return [{
                     id: `warrant-tax-${String(w.id)}-${String(tp.id)}`,
                     accountId: String(tp.accountId || w.taxAccountId || fallbackTaxAccountId),
                     type: 'payment',
                     dueDate: tp.dueDate,
-                    amount: -remaining,
+                    amount: -amount,
                     currency: mainCurrency,
-                    status: tp.status === 'partial' ? 'partial' : 'unpaid',
+                    status: tp.status === 'partial' ? 'partial' : tp.status === 'paid' ? 'paid' : 'unpaid',
+                    linkedTransactionId: tp.linkedTransactionId,
+                    description: `${String(w.name || w.isin || 'Warrant')} tax instalment`,
                 }];
             })
     );
     const bills = [...savedBills, ...derivedWarrantBills];
 
-    // Identify split parents for canonical as-of-date balance adjustment and future ledger projection.
+    // Identify split parents & booked non-pending transactions for canonical balance adjustment and reconciliation.
     const allTxs = list(data.transactions);
     const splitParents = new Set(allTxs.filter(t => t.isSplitParent && t.id).map(t => String(t.id)));
-    const isRestated = (tx: Json) => Boolean(tx.isCombinedParent) || (Boolean(tx.parentTransactionId) && splitParents.has(String(tx.parentTransactionId)));
+    const isRestated = (tx: Json) => Boolean(tx.isPending) || Boolean(tx.isCombinedParent) || (Boolean(tx.parentTransactionId) && splitParents.has(String(tx.parentTransactionId)));
+    const activeTxs = allTxs.filter(tx => !tx.isPending && !tx.isReversed && !tx.isBalanceAdjustment && !tx.isMarketAdjustment && !tx.isSplitParent && !tx.isCombinedParent && typeof tx.date === 'string');
+    const txById = new Map(activeTxs.map(t => [String(t.id || ''), t]));
+    const txByTransferId = new Map<string, Json[]>();
+    for (const tx of activeTxs) {
+        if (!tx.transferId) continue;
+        const tid = String(tx.transferId);
+        txByTransferId.set(tid, [...(txByTransferId.get(tid) ?? []), tx]);
+    }
 
     return accounts.flatMap(account => {
         const storedBalance = num(account.balance);
@@ -277,8 +616,9 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
         const currency = String(account.currency || 'EUR');
         const moves: { day: Date; delta: number }[] = [];
 
-        // Back out future-dated ledger entries from stored balance, and project those inside (today, horizon].
+        // Back out confirmed future-dated ledger entries from stored balance, and project those inside (today, horizon].
         let balance = storedBalance;
+        const futureAccountTxs: Json[] = [];
         allTxs.forEach(tx => {
             if (tx.accountId !== account.id || isRestated(tx) || typeof tx.date !== 'string') return;
             const dIso = tx.date.slice(0, 10);
@@ -286,46 +626,206 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             const amt = num(tx.amount);
             if (amt === null) return;
             balance -= amt;
-            if (dIso <= horizonIso) {
+            if (!tx.isReversed && dIso <= horizonIso) {
                 const d = dateOf(dIso);
-                if (d) moves.push({ day: d, delta: amt });
+                if (d) {
+                    moves.push({ day: d, delta: amt });
+                    futureAccountTxs.push(tx);
+                }
             }
         });
 
+        // Reconciliation pool for this checking account: booked transactions <= horizon (prevents false alerts on already-paid items & prevents double-counting future ledger entries).
+        const candidateTxs = activeTxs.filter(tx => tx.accountId === account.id && String(tx.date).slice(0, 10) <= horizonIso);
+        const remainingTxBudget = new Map<string, number>();
+        for (const tx of candidateTxs) remainingTxBudget.set(String(tx.id), Math.abs(num(tx.amount) ?? 0));
+
+        const consumeMatch = (
+            occ: { sourceId?: string; origIso?: string; due: Date; amount: number; sign: 1 | -1; label: string; isTransfer?: boolean; toAccountId?: string; linkedTxId?: string },
+        ): number => {
+            let remaining = occ.amount;
+            // 1. Explicit bill linkedTransactionId
+            if (occ.linkedTxId) {
+                const lt = txById.get(occ.linkedTxId);
+                const avail = lt ? (remainingTxBudget.get(String(lt.id)) ?? 0) : 0;
+                const ltAmt = lt ? (num(lt.amount) ?? 0) : 0;
+                const sameDir = occ.sign > 0 ? ltAmt > 0 : ltAmt < 0;
+                if (lt && lt.accountId === account.id && String(lt.currency || currency) === currency && sameDir && avail > 0.005) {
+                    const take = round2(Math.min(avail, remaining));
+                    remainingTxBudget.set(String(lt.id), round2(avail - take));
+                    remaining = round2(Math.max(0, remaining - take));
+                    return remaining;
+                }
+                return remaining;
+            }
+            // 2. Explicit recurringSourceId + occurrence date / window
+            if (occ.sourceId) {
+                const explicit = candidateTxs.find(tx => {
+                    if (String(tx.recurringSourceId || '') !== occ.sourceId) return false;
+                    if ((remainingTxBudget.get(String(tx.id)) ?? 0) <= 0.005) return false;
+                    if (tx.recurringOccurrenceDate && occ.origIso) return String(tx.recurringOccurrenceDate).slice(0, 10) === occ.origIso;
+                    const td = dateOf(tx.date);
+                    return !!td && Math.abs(daysApart(occ.due, td)) <= 4;
+                });
+                if (explicit) {
+                    const avail = remainingTxBudget.get(String(explicit.id)) ?? 0;
+                    const take = round2(Math.min(avail, remaining));
+                    remainingTxBudget.set(String(explicit.id), round2(avail - take));
+                    return round2(Math.max(0, remaining - take));
+                }
+            }
+            // 3. Transfer match (matching account pair & window)
+            if (occ.isTransfer && occ.toAccountId) {
+                for (const tx of candidateTxs) {
+                    if (remaining <= 0.005) break;
+                    if (!tx.transferId || String(tx.transferId).startsWith('spare-')) continue;
+                    const avail = remainingTxBudget.get(String(tx.id)) ?? 0;
+                    if (avail <= 0.005) continue;
+                    const amt = num(tx.amount) ?? 0;
+                    if ((occ.sign > 0 && amt <= 0) || (occ.sign < 0 && amt >= 0)) continue;
+                    const grp = txByTransferId.get(String(tx.transferId)) ?? [];
+                    const other = grp.find(o => o.id !== tx.id && o.accountId === occ.toAccountId);
+                    if (!other) continue;
+                    const td = dateOf(tx.date);
+                    if (!td || Math.abs(daysApart(occ.due, td)) > 4) continue;
+                    const take = round2(Math.min(avail, remaining));
+                    remainingTxBudget.set(String(tx.id), round2(avail - take));
+                    remaining = round2(Math.max(0, remaining - take));
+                }
+                return remaining;
+            }
+            // 4. Heuristic unlinked match (same account, sign, currency, label similarity, ±10% amount, ±4 days)
+            if (occ.label) {
+                const tol = Math.max(2, remaining * 0.1);
+                const match = candidateTxs.find(tx => {
+                    if (tx.transferId || tx.recurringSourceId) return false;
+                    if ((remainingTxBudget.get(String(tx.id)) ?? 0) <= 0.005) return false;
+                    if (String(tx.currency || currency) !== currency) return false;
+                    const amt = num(tx.amount) ?? 0;
+                    if ((occ.sign > 0 && amt <= 0) || (occ.sign < 0 && amt >= 0)) return false;
+                    if (Math.abs(Math.abs(amt) - remaining) > tol) return false;
+                    const txLbl = normLabel(tx.merchant || tx.description);
+                    if (!txLbl || (txLbl !== occ.label && !txLbl.includes(occ.label) && !occ.label.includes(txLbl))) return false;
+                    const td = dateOf(tx.date);
+                    return !!td && Math.abs(daysApart(occ.due, td)) <= 4;
+                });
+                if (match) {
+                    remainingTxBudget.set(String(match.id), 0);
+                    return 0;
+                }
+            }
+            return remaining;
+        };
+
+        // 1. Recurring transactions (with overrides & reconciliation)
         series.forEach(s => {
             const amount = num(s.amount);
             if (amount === null || String(s.currency || currency) !== currency) return;
-            const sign = s.type === 'income' && s.accountId === account.id ? 1
+            const sign: 1 | -1 | 0 = s.type === 'income' && s.accountId === account.id ? 1
                 : s.type === 'expense' && s.accountId === account.id ? -1
                 : s.type === 'transfer' && s.accountId === account.id ? -1
                 : s.type === 'transfer' && s.toAccountId === account.id ? 1 : 0;
             if (sign === 0) return;
             occurrencesBetween(s, searchFrom, horizon).forEach(origDay => {
-                const ov = s.id ? overrideMap.get(`${String(s.id)}:${isoOf(origDay)}`) : undefined;
+                const origIso = isoOf(origDay);
+                const ov = s.id ? overrideMap.get(`${String(s.id)}:${origIso}`) : undefined;
                 if (ov?.isSkipped) return;
                 const effectiveDay = ov?.date ? dateOf(ov.date) : origDay;
                 if (!effectiveDay || effectiveDay <= today || effectiveDay > horizon) return;
                 const ovAmt = ov ? num(ov.amount) : null;
-                const mag = ovAmt !== null ? Math.abs(ovAmt) : amount;
-                moves.push({ day: effectiveDay, delta: sign * mag });
+                const mag = ovAmt !== null ? Math.abs(ovAmt) : Math.abs(amount);
+                const rem = consumeMatch({
+                    sourceId: s.id ? String(s.id) : undefined,
+                    origIso,
+                    due: effectiveDay,
+                    amount: mag,
+                    sign,
+                    label: normLabel(s.merchant || s.description),
+                    isTransfer: s.type === 'transfer',
+                    toAccountId: s.type === 'transfer' ? String(s.accountId === account.id ? s.toAccountId : s.accountId) : undefined,
+                });
+                if (rem > 0.005) moves.push({ day: effectiveDay, delta: sign * rem });
             });
         });
+
+        // 2. Open bills & warrant tax instalments (with explicit-link validation & partial reconciliation)
         bills.forEach(b => {
             if (String(b.currency || currency) !== currency) return;
             if (b.accountId !== account.id && !(b.type === 'transfer' && b.toAccountId === account.id)) return;
             const due = dateOf(b.dueDate);
             const rawMag = Math.abs(num(b.amount) ?? 0);
-            const mag = b.status === 'partial' && !String(b.id || '').startsWith('warrant-tax-') && num(b.paidAmount)
+            const hasLink = Boolean(b.linkedTransactionId);
+            const mag = !hasLink && b.status === 'partial' && !String(b.id || '').startsWith('warrant-tax-') && num(b.paidAmount)
                 ? Math.max(0, rawMag - Math.abs(num(b.paidAmount) ?? 0))
                 : rawMag;
             if (!due || due <= today || due > horizon || mag <= 0.005) return;
-            const delta = b.type === 'deposit' || (b.type === 'transfer' && b.toAccountId === account.id) ? mag : -mag;
-            moves.push({ day: due, delta });
+            const sign: 1 | -1 = b.type === 'deposit' || (b.type === 'transfer' && b.toAccountId === account.id) ? 1 : -1;
+            const rem = consumeMatch({
+                due,
+                amount: mag,
+                sign,
+                label: normLabel(b.merchant || b.description),
+                isTransfer: b.type === 'transfer',
+                toAccountId: b.type === 'transfer' ? String(b.accountId === account.id ? b.toAccountId : b.accountId) : undefined,
+                linkedTxId: hasLink ? String(b.linkedTransactionId) : undefined,
+            });
+            if (rem > 0.005) moves.push({ day: due, delta: sign * rem });
         });
+
+        // 3. Synthetic Credit Card Settlements due from this checking account within (today, horizon] (Follow-up 3)
+        accounts.forEach(card => {
+            if (card.type !== 'Credit Card' || card.settlementAccountId !== account.id) return;
+            if (String(card.currency || currency) !== currency) return;
+            const dues = serverCreditCardDues(card, allTxs, accountsById, txByTransferId, today);
+            dues.forEach(stmt => {
+                if (stmt.due <= today || stmt.due > horizon) return;
+                // Only subtract confirmed FUTURE transfers on this checking account (posted ones were already allocated in FIFO).
+                let rem = stmt.amount;
+                for (const ftx of futureAccountTxs) {
+                    if (rem <= 0.005 || !ftx.transferId) continue;
+                    const avail = remainingTxBudget.get(String(ftx.id)) ?? 0;
+                    if (avail <= 0.005) continue;
+                    const grp = txByTransferId.get(String(ftx.transferId)) ?? [];
+                    if (!grp.some(o => o.accountId === card.id && o.type === 'income')) continue;
+                    const fd = dateOf(ftx.date);
+                    if (!fd || Math.abs(daysApart(stmt.due, fd)) > 4) continue;
+                    const take = round2(Math.min(avail, rem));
+                    remainingTxBudget.set(String(ftx.id), round2(avail - take));
+                    rem = round2(Math.max(0, rem - take));
+                }
+                if (rem > 0.005) moves.push({ day: stmt.due, delta: -rem });
+            });
+        });
+
+        // 4. Synthetic Loan / Lending Payments linked to this checking account within (today, horizon] (Follow-up 3)
+        accounts.forEach(loan => {
+            if ((loan.type !== 'Loan' && loan.type !== 'Lending') || loan.linkedAccountId !== account.id) return;
+            if (String(loan.currency || currency) !== currency) return;
+            const installments = serverLoanInstallments(loan, allTxs, loanPaymentOverrides[String(loan.id)], today);
+            const sign: 1 | -1 = loan.type === 'Lending' ? 1 : -1;
+            installments.forEach(inst => {
+                if (inst.due <= today || inst.due > horizon) return;
+                let rem = inst.amount;
+                for (const ftx of futureAccountTxs) {
+                    if (rem <= 0.005 || !ftx.transferId) continue;
+                    const avail = remainingTxBudget.get(String(ftx.id)) ?? 0;
+                    if (avail <= 0.005) continue;
+                    const grp = txByTransferId.get(String(ftx.transferId)) ?? [];
+                    if (!grp.some(o => o.accountId === loan.id)) continue;
+                    const fd = dateOf(ftx.date);
+                    if (!fd || Math.abs(daysApart(inst.due, fd)) > 4) continue;
+                    const take = round2(Math.min(avail, rem));
+                    remainingTxBudget.set(String(ftx.id), round2(avail - take));
+                    rem = round2(Math.max(0, rem - take));
+                }
+                if (rem > 0.005) moves.push({ day: inst.due, delta: sign * rem });
+            });
+        });
+
         moves.sort((a, b) => a.day.getTime() - b.day.getTime());
         let running = balance;
         for (const move of moves) {
-            running += move.delta;
+            running = round2(running + move.delta);
             if (running < rules.lowBalanceFloor) {
                 return [{
                     key: `low:${account.id}:${isoOf(move.day)}`,

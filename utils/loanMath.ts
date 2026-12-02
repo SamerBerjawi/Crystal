@@ -187,7 +187,16 @@ export function resolveLoanPaymentBreakdown(input: LoanPaymentBreakdownInput): L
     const { row, isAmbiguous } = findMatchingInstallment(schedule, transactionDate, installmentNumber);
 
     if (row) {
-      const effectiveLoanTotal = paymentInLoanCurrency ?? row.totalPayment;
+      const targetTotal = row.status === 'Partial' && row.remainingAmount !== undefined
+        ? row.remainingAmount
+        : row.totalPayment;
+      const targetPrincipal = row.status === 'Partial' && row.remainingPrincipal !== undefined
+        ? row.remainingPrincipal
+        : row.principal;
+      const targetInterest = row.status === 'Partial' && row.remainingInterest !== undefined
+        ? row.remainingInterest
+        : row.interest;
+      const effectiveLoanTotal = paymentInLoanCurrency ?? targetTotal;
       let loanPrincipal: number;
       let loanInterest: number;
 
@@ -199,16 +208,16 @@ export function resolveLoanPaymentBreakdown(input: LoanPaymentBreakdownInput): L
         loanInterest = 0;
         loanPrincipal = effectiveLoanTotal;
       } else if (row.status === 'Deferred' && row.deferralType === 'interest_only') {
-        loanInterest = Math.min(effectiveLoanTotal, row.interest);
+        loanInterest = Math.min(effectiveLoanTotal, targetInterest);
         loanPrincipal = Math.max(0, safeSubtract(effectiveLoanTotal, loanInterest));
-      } else if (Math.abs(effectiveLoanTotal - row.totalPayment) < 0.005) {
-        // Matches scheduled installment total exactly -> preserve exact schedule split (including overrides).
-        loanPrincipal = row.principal;
-        loanInterest = row.interest;
+      } else if (Math.abs(effectiveLoanTotal - targetTotal) < 0.005) {
+        // Matches scheduled (or remaining partial) installment total exactly -> preserve exact schedule split.
+        loanPrincipal = targetPrincipal;
+        loanInterest = targetInterest;
       } else {
-        // Partial payment or extra principal payment relative to the scheduled installment:
-        // interest is covered up to scheduled interest; any remainder/excess reduces principal.
-        loanInterest = Math.min(effectiveLoanTotal, row.interest);
+        // Partial payment or extra principal payment relative to the scheduled (or remaining) installment:
+        // interest is covered up to remaining scheduled interest; any remainder/excess reduces principal.
+        loanInterest = Math.min(effectiveLoanTotal, targetInterest);
         loanPrincipal = Math.max(0, safeSubtract(effectiveLoanTotal, loanInterest));
       }
 
@@ -226,9 +235,9 @@ export function resolveLoanPaymentBreakdown(input: LoanPaymentBreakdownInput): L
         source: isZeroInterestLoan(account) && converted.interest === 0 ? 'zero_interest' : 'schedule',
         installmentNumber: row.paymentNumber,
         installmentDate: row.date,
-        scheduledTotal: row.totalPayment,
-        scheduledPrincipal: row.principal,
-        scheduledInterest: row.interest,
+        scheduledTotal: targetTotal,
+        scheduledPrincipal: targetPrincipal,
+        scheduledInterest: targetInterest,
         isAmbiguous: false,
       };
     }

@@ -17,7 +17,7 @@ import { EmptyState } from './ui/States';
 
 const TABLE_FROM = 1024;
 
-const STATUS_TONES = { Paid: 'positive', Deferred: 'attention', Overdue: 'negative' } as const;
+const STATUS_TONES = { Paid: 'positive', Partial: 'attention', Deferred: 'attention', Overdue: 'negative' } as const;
 
 const StatusBadge: React.FC<{ status: ScheduledPayment['status'] }> = ({ status }) => <Badge tone={STATUS_TONES[status as keyof typeof STATUS_TONES] ?? 'neutral'}>{status}</Badge>;
 
@@ -126,7 +126,17 @@ const PaymentPlanTable: React.FC<PaymentPlanTableProps> = ({ account, transactio
   const payLabel = account.type === 'Lending' ? 'Receive' : 'Pay';
   const deferredCount = schedule.filter(payment => payment.status === 'Deferred').length;
 
-  const pay = (payment: ScheduledPayment) => onMakePayment(payment, `Payment #${payment.paymentNumber} for ${account.name}`);
+  const pay = (payment: ScheduledPayment) => {
+    const paymentToMake = payment.status === 'Partial' && payment.remainingAmount !== undefined
+      ? {
+          ...payment,
+          totalPayment: payment.remainingAmount,
+          principal: payment.remainingPrincipal ?? payment.principal,
+          interest: payment.remainingInterest ?? payment.interest,
+        }
+      : payment;
+    onMakePayment(paymentToMake, `Payment #${payment.paymentNumber} for ${account.name}${payment.status === 'Partial' ? ' (Remaining)' : ''}`);
+  };
 
   const rowActions = (payment: ScheduledPayment) => {
     if (payment.status === 'Paid') return null;

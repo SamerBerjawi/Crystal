@@ -66,6 +66,7 @@ const NetWorthBridgeWidget: React.FC<NetWorthBridgeWidgetProps> = ({ duration, a
     [scoped, scopedTransactions, loanPaymentOverrides, today],
   );
   const names = useMemo(() => new Map(accounts.map(a => [a.id, a.name])), [accounts]);
+  const accountTypes = useMemo(() => new Map(accounts.map(a => [a.id, a.type])), [accounts]);
   const accountByName = useMemo(() => new Map(accounts.map(a => [a.name, a])), [accounts]);
 
   const bridge = useMemo(() => buildNetWorthBridge({
@@ -77,7 +78,8 @@ const NetWorthBridgeWidget: React.FC<NetWorthBridgeWidgetProps> = ({ duration, a
     end: range.end,
     today,
     accountNames: names,
-  }), [nonParentTransactions, scoped, netWorth, range, today, names]);
+    accountTypes,
+  }), [nonParentTransactions, scoped, netWorth, range, today, names, accountTypes]);
 
   const { bars, min, max, truncated } = useMemo(() => bridgeBars(bridge), [bridge]);
   const headline = bridgeHeadline(bridge);

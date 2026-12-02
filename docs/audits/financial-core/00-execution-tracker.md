@@ -56,3 +56,19 @@
 - [x] Full verification suite (`lint`, server `tsc`, `npx vite build`, 806 unit tests, legacy scripts)
 - [x] Live browser functional verification against `http://localhost:3000`
 - [x] All 7 audit documentation deliverables finalized in `docs/audits/financial-core/`
+
+
+## PR #362 Independent Review & Pre-Merge Hardening (2026-12-02)
+
+| Workstream | Status | Notes |
+|---|---|---|
+| **REVIEW-001** Duplicate credit card reconciliation | DONE | Shared allocation ownership (`collectCreditCardAllocations`, `domainReconciledSynthetic`) + partial-aware `matchPaidDetailed()` |
+| **REVIEW-002** Partial mortgage installments & `extraPrincipal` | DONE | Added `ScheduledPayment` `'Partial'` status, remaining P/I fields, mixed explicit+legacy merge, zero double-counting of `extraPrincipal`, updated all loan views & Debt Payoff |
+| **REVIEW-003** Unsafe warrant data remediation | DONE | Preserves legacy bills with unpreserved evidence (`expired`, `withheld`, `cancelled`, `paid`, `partial`) until confirmed; atomic migration + cleanup on confirmation |
+| **REVIEW-004** Explicit reconciliation link validation | DONE | `validateExplicitTransactionLink()` + `reconcileLinkedObligationsOnTxChange()` wired into CRUD & `buildOccurrences()`; validates account, currency, direction, classification, reversal, pending, transfer single-ownership, and amount |
+| **REVIEW-005** Historical unpaid credit card statements | DONE | `generateSyntheticCreditCardPayments()` emits ALL unpaid statements (historical + previous + current + next) + explicit pre-60m `openingDebt`/`openingCredit` carry-forward |
+| **REVIEW-006** Strict settlement classification | DONE | `classifyCreditCardSettlementTransaction()` rejects orphan `xfer-*`, cash advances, non-funding accounts, and pending/reversed rows while supporting legitimate alternative funding accounts |
+| **Section 2 Edge Cases** | DONE | Split-date future transfers preserved, horizon-independent future matching (`end + 7d`), future-tx actuals cutoff, ISO 20022 `PDNG` → `isPending` exclusion, budget-capped allocations |
+| **Section 3 Follow-Ups (1–4)** | DONE | Calendar overdue parity (`overdueInWindow`), Net Worth Bridge loan/lending interest decomposition, server `lowBalanceAlerts` reconciliation & synthetic card/loan parity, Debt Payoff `stuck` detection with `extra > 0` |
+| **Section 4 Full-Pipeline Tests** | DONE | 7 new comprehensive full-pipeline suites in `tests/unit/financialCoreIntegrity.test.ts` (813 total unit tests passing) |
+| **Section 5 PostgreSQL Persistence & E2E** | DONE | Isolated embedded PostgreSQL 18.4 + Express production backend + Vite preview: 5/5 Financial Core persistence Playwright tests + 24/24 Transactions + 27/28 API + full backend restart verified |

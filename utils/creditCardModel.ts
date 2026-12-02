@@ -57,6 +57,7 @@ export interface CreditCardStatementPeriod {
 
 export interface StatementPaymentAllocation {
   transactionId: string;
+  transferId?: string;
   date: string;
   amount: number;
 }
@@ -161,55 +162,137 @@ export function calculateStatementPeriodsForDate(
   return { previous, current, future };
 }
 
-const isSettlementTransfer = (
-  tx: Transaction,
-  card: Account,
-  txByTransferId: Map<string, Transaction[]>,
-): boolean => {
-  if (tx.transferId) {
-    const group = txByTransferId.get(tx.transferId);
-    if (group && group.some(other => other.id !== tx.id && other.accountId !== card.id)) {
-      return true;
-    }
-    // Single-sided synced transfer targeting the settlement account or marked as settlement
-    if (card.settlementAccountId && tx.transferId.startsWith('xfer-')) return true;
-  }
-  const cat = (tx.category || '').toLowerCase();
-  if (cat.includes('credit card settlement') || cat.includes('credit card payment')) {
-    return true;
-  }
-  return false;
-};
+const EXPLICIT_SETTLEMENT_CATEGORY_RE = /\b(credit card settlement|credit card payment|card settlement|card payment)\b/i;
+const EXPLICIT_NON_SETTLEMENT_CATEGORY_RE = /\b(cash advance|atm|withdrawal|fee|fees|interest|refund|cashback|reward|shopping|grocer|dining|travel|purchase|balance transfer)\b/i;
+const REVERSAL_CUE_RE = /\b(revers|return|bounc|chargeback|failed|undo|cancel|clawback)/i;
+const FUNDING_ACCOUNT_TYPES = new Set<Account['type']>(['Checking', 'Savings', 'Other Assets']);
 
 /**
- * Reconciles a credit card's consecutive statements against all card transactions and settlements.
- * Every settlement transaction is allocated at most its actual amount (never double-counted),
- * with closed statements settled chronologically (FIFO) before applying excess/early payments
- * to the open statement.
+ * Classifies whether a credit-card-side transaction is a legitimate settlement payment
+ * (`'payment'`), a legitimate settlement reversal (`'reversal'`), or non-settlement card activity (`null`).
+ *
+ * Hardened against overly permissive transfer classification (REVIEW-006):
+ * - Never classifies pending, balance-adjustment, market-adjustment, or spare-change rows as settlements.
+ * - Never classifies single-sided `xfer-*` records as settlements without explicit settlement provenance.
+ * - Validates counterpart account type (supporting legitimate alternative funding accounts such as
+ *   Checking/Savings while rejecting unrelated Loans, Investments, Properties, or other Credit Cards
+ *   unless explicitly designated or categorized as a credit card settlement).
+ * - Outgoing card transfers (e.g. cash advances / ATM withdrawals) are treated as card charges, NOT
+ *   settlement reversals, unless they carry explicit settlement/reversal provenance.
+ */
+export function classifyCreditCardSettlementTransaction(
+  tx: Transaction,
+  card: Account,
+  txByTransferId: ReadonlyMap<string, Transaction[]>,
+  accountsById?: ReadonlyMap<string, Account>,
+): 'payment' | 'reversal' | null {
+  if (
+    tx.isPending ||
+    tx.isReversed ||
+    tx.isBalanceAdjustment ||
+    tx.isMarketAdjustment ||
+    tx.isSplitParent ||
+    tx.isCombinedParent
+  ) {
+    return null;
+  }
+  if (tx.transferId?.startsWith('spare-')) return null;
+
+  const cat = (tx.category || '').trim().toLowerCase();
+  const desc = (tx.description || '').trim().toLowerCase();
+  const isExplicitSettlementCat = EXPLICIT_SETTLEMENT_CATEGORY_RE.test(cat);
+  const isExplicitNonSettlementCat = !isExplicitSettlementCat && EXPLICIT_NON_SETTLEMENT_CATEGORY_RE.test(cat);
+  const hasReversalCue = REVERSAL_CUE_RE.test(desc) || REVERSAL_CUE_RE.test(cat);
+
+  if (isExplicitNonSettlementCat) return null;
+
+  if (tx.transferId) {
+    const group = txByTransferId.get(tx.transferId);
+    const counterpart = group?.find(other => other.id !== tx.id && other.accountId !== card.id && !other.isPending && !other.isReversed);
+    if (counterpart) {
+      const otherAccount = accountsById?.get(counterpart.accountId);
+      const isDesignatedSettlement = !!card.settlementAccountId && counterpart.accountId === card.settlementAccountId;
+      const isFundingAccount = otherAccount ? FUNDING_ACCOUNT_TYPES.has(otherAccount.type) : true;
+      const validCounterpart = isDesignatedSettlement || isFundingAccount;
+
+      if (tx.type === 'income' && tx.amount > 0 && counterpart.type === 'expense' && counterpart.amount < 0) {
+        if (isExplicitSettlementCat || validCounterpart) return 'payment';
+        return null;
+      }
+      if (tx.type === 'expense' && tx.amount < 0 && counterpart.type === 'income' && counterpart.amount > 0) {
+        if (validCounterpart && (isExplicitSettlementCat || hasReversalCue)) return 'reversal';
+        return null;
+      }
+      return null;
+    }
+    // Single-sided transfer leg (no paired counterpart): NEVER match solely on `xfer-*` prefix.
+    if (isExplicitSettlementCat) {
+      if (tx.type === 'income' && tx.amount > 0) return 'payment';
+      if (tx.type === 'expense' && tx.amount < 0 && hasReversalCue) return 'reversal';
+    }
+    return null;
+  }
+
+  // Non-transfer explicit settlement record (e.g. direct bank payment imported without counterpart leg).
+  if (isExplicitSettlementCat) {
+    if (tx.type === 'income' && tx.amount > 0) return 'payment';
+    if (tx.type === 'expense' && tx.amount < 0 && hasReversalCue) return 'reversal';
+  }
+  return null;
+}
+
+export interface CreditCardReconciliationResult {
+  statements: ReconciledCreditCardStatement[];
+  previous: ReconciledCreditCardStatement;
+  current: ReconciledCreditCardStatement;
+  future: ReconciledCreditCardStatement;
+  /** Net unpaid debt predating the reconciliation lookback window, remaining after FIFO settlements. */
+  openingDebt: number;
+  /** Net credit predating the reconciliation lookback window carried into the first statement. */
+  openingCredit: number;
+  unallocatedCredit: number;
+  /** Transaction IDs (both card-side and paired counterpart legs) allocated by this engine. */
+  allocatedTxIds: string[];
+  /** Transfer IDs allocated by this engine. */
+  allocatedTransferIds: string[];
+  /** Total amount allocated per transaction ID (card currency). */
+  allocatedAmountsByTxId: Record<string, number>;
+  /** Total amount allocated per transfer ID (card currency). */
+  allocatedAmountsByTransferId: Record<string, number>;
+}
+
+/**
+ * Reconciles a credit card's consecutive statements against all booked, non-pending card transactions
+ * and settlements as of `referenceDate`.
+ *
+ * Invariants:
+ * - Pending bank-synced transactions (`isPending`) and reversed transactions (`isReversed`) never settle statements.
+ * - Future-dated settlements (`date > referenceDate`) never settle current actual obligations prematurely.
+ * - Every settlement is allocated at most its actual effective amount (never double-counted), oldest closed statement first (FIFO).
+ * - Transactions predating the 60-month lookback window are carried forward explicitly via `openingDebt`/`openingCredit` rather than dropped.
+ * - All allocated transaction and transfer IDs are returned so general occurrence reconciliation shares allocation ownership.
  */
 export function reconcileCreditCardStatements(
   card: Account,
   allTransactions: Transaction[],
   referenceDate: Date = new Date(),
   convert: (amount: number, from: string, to: string) => number = (amount) => amount,
-): {
-  statements: ReconciledCreditCardStatement[];
-  previous: ReconciledCreditCardStatement;
-  current: ReconciledCreditCardStatement;
-  future: ReconciledCreditCardStatement;
-  unallocatedCredit: number;
-} | null {
+  accounts?: Account[],
+): CreditCardReconciliationResult | null {
   if (card.type !== 'Credit Card' || !card.statementStartDate || !card.paymentDate) {
     return null;
   }
 
-  const keyPeriods = calculateStatementPeriodsForDate(card.statementStartDate, card.paymentDate, referenceDate, card.id);
+  const todayLocal = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
+  const todayIso = toLocalISOString(todayLocal);
+  const keyPeriods = calculateStatementPeriodsForDate(card.statementStartDate, card.paymentDate, todayLocal, card.id);
+  const accountsById = accounts ? new Map(accounts.map(a => [a.id, a])) : undefined;
 
   // Build transfer index once for O(1) counterpart lookup.
   const txByTransferId = new Map<string, Transaction[]>();
   const cardTxs: Transaction[] = [];
   for (const tx of allTransactions) {
-    if (tx.isSplitParent || tx.isCombinedParent || tx.isBalanceAdjustment) continue;
+    if (tx.isSplitParent || tx.isCombinedParent || tx.isBalanceAdjustment || tx.isPending) continue;
     if (tx.transferId) {
       const list = txByTransferId.get(tx.transferId);
       if (list) list.push(tx);
@@ -221,13 +304,14 @@ export function reconcileCreditCardStatements(
   }
 
   // Determine chronological range of statements to reconcile:
-  // Cover at least 6 months before `previous` and back to the earliest card transaction (capped at 60 months for performance).
+  // Cover at least 6 months before `previous` and back to the earliest card transaction (capped at 60 months,
+  // with any pre-window activity carried forward explicitly via openingDebt / openingCredit).
   const maxLookbackDate = addMonthsClamped(keyPeriods.previous.start, -60, card.statementStartDate);
   const defaultLookbackDate = addMonthsClamped(keyPeriods.previous.start, -6, card.statementStartDate);
   let earliestDate = defaultLookbackDate;
   for (const tx of cardTxs) {
     const d = parseLocalDate(tx.date);
-    if (d < earliestDate) earliestDate = d;
+    if (!isNaN(d.getTime()) && d < earliestDate) earliestDate = d;
   }
   if (earliestDate < maxLookbackDate) earliestDate = maxLookbackDate;
 
@@ -243,11 +327,15 @@ export function reconcileCreditCardStatements(
     m += 1;
   }
 
-  // Separate non-settlement activity (assigned to the period containing tx.date) from settlements & settlement reversals.
+  const windowStartIso = periods[0]?.startIso ?? keyPeriods.previous.startIso;
+
+  // Separate non-settlement activity (assigned to the period containing tx.date) from booked settlements & reversals.
+  // Any activity strictly before `windowStartIso` is folded into `preWindowNet` so opening debt/credit is never lost.
   const spendByPeriod = new Map<string, number>();
   const hasActivityByPeriod = new Set<string>();
   const settlements: { tx: Transaction; dateIso: string; amount: number }[] = [];
   const reversals: { tx: Transaction; dateIso: string; amount: number }[] = [];
+  let preWindowNet = 0;
 
   for (const tx of cardTxs) {
     const dateIso = tx.date.slice(0, 10);
@@ -255,12 +343,31 @@ export function reconcileCreditCardStatements(
       ? convert(tx.amount, tx.currency, card.currency)
       : tx.amount;
 
-    if (isSettlementTransfer(tx, card, txByTransferId)) {
-      if (tx.type === 'income' && amountInCardCurrency > 0) {
+    const classification = classifyCreditCardSettlementTransaction(tx, card, txByTransferId, accountsById);
+    if (classification === 'payment') {
+      // Future-dated settlements must NOT settle current actual obligations prematurely.
+      if (dateIso > todayIso) continue;
+      if (dateIso < windowStartIso) {
+        preWindowNet = safeAdd(preWindowNet, amountInCardCurrency);
+      } else {
         settlements.push({ tx, dateIso, amount: safeRound(amountInCardCurrency, 2) });
-      } else if (tx.type === 'expense' && amountInCardCurrency < 0) {
+      }
+      continue;
+    }
+    if (classification === 'reversal') {
+      if (dateIso > todayIso) continue;
+      if (dateIso < windowStartIso) {
+        preWindowNet = safeAdd(preWindowNet, amountInCardCurrency);
+      } else {
         reversals.push({ tx, dateIso, amount: safeRound(Math.abs(amountInCardCurrency), 2) });
       }
+      continue;
+    }
+
+    if (tx.isReversed) continue;
+
+    if (dateIso < windowStartIso) {
+      preWindowNet = safeAdd(preWindowNet, amountInCardCurrency);
       continue;
     }
 
@@ -270,6 +377,9 @@ export function reconcileCreditCardStatements(
       hasActivityByPeriod.add(period.statementId);
     }
   }
+
+  let openingDebt = preWindowNet < -0.005 ? safeRound(Math.abs(preWindowNet), 2) : 0;
+  const openingCredit = preWindowNet > 0.005 ? safeRound(preWindowNet, 2) : 0;
 
   // Apply settlement reversals against matching prior settlements (most recent <= reversal date first).
   settlements.sort((a, b) => a.dateIso.localeCompare(b.dateIso) || a.tx.id.localeCompare(b.tx.id));
@@ -305,8 +415,8 @@ export function reconcileCreditCardStatements(
     };
   });
 
-  // First pass: carry forward net statement credits (e.g., months where refunds exceed charges).
-  let carryCredit = 0;
+  // First pass: carry forward opening credit and net statement credits (e.g., months where refunds exceed charges).
+  let carryCredit = openingCredit;
   for (const stmt of statements) {
     if (stmt.statementBalance > 0.005) {
       carryCredit = safeAdd(carryCredit, stmt.statementBalance);
@@ -318,7 +428,34 @@ export function reconcileCreditCardStatements(
     }
   }
 
-  // Second pass: allocate each settlement chronologically (FIFO).
+  // Track allocation ownership across all statements so downstream occurrence reconciliation
+  // never re-allocates a settlement transaction/transfer that this engine already consumed.
+  const allocatedTxIdSet = new Set<string>();
+  const allocatedTransferIdSet = new Set<string>();
+  const allocatedAmountsByTxId: Record<string, number> = {};
+  const allocatedAmountsByTransferId: Record<string, number> = {};
+
+  const recordAllocationOwnership = (tx: Transaction, amount: number) => {
+    if (amount <= 0.005) return;
+    allocatedTxIdSet.add(tx.id);
+    allocatedAmountsByTxId[tx.id] = safeRound(safeAdd(allocatedAmountsByTxId[tx.id] ?? 0, amount), 2);
+    if (tx.transferId) {
+      allocatedTransferIdSet.add(tx.transferId);
+      allocatedAmountsByTransferId[tx.transferId] = safeRound(safeAdd(allocatedAmountsByTransferId[tx.transferId] ?? 0, amount), 2);
+      const group = txByTransferId.get(tx.transferId);
+      if (group) {
+        for (const leg of group) {
+          allocatedTxIdSet.add(leg.id);
+          if (leg.id !== tx.id) {
+            allocatedAmountsByTxId[leg.id] = safeRound(safeAdd(allocatedAmountsByTxId[leg.id] ?? 0, amount), 2);
+          }
+        }
+      }
+    }
+  };
+
+  // Second pass: allocate each effective settlement chronologically (FIFO).
+  // 0) Settle any pre-window openingDebt first.
   // 1) Settle any closed unpaid statement (`stmt.endIso < settlement.dateIso`) oldest first.
   // 2) Any remaining portion settles an open statement (`stmt.startIso <= settlement.dateIso <= stmt.endIso`)
   //    UNLESS it matches a pre-history due date with zero tracked activity before it.
@@ -326,6 +463,16 @@ export function reconcileCreditCardStatements(
   let postAllocationCredit = carryCredit;
   for (const payment of effectiveSettlements) {
     let available = payment.remaining;
+    if (available <= 0.005) continue;
+
+    // 0. Pre-window opening debt.
+    if (openingDebt > 0.005) {
+      const alloc = safeRound(Math.min(available, openingDebt), 2);
+      openingDebt = safeRound(safeSubtract(openingDebt, alloc), 2);
+      available = safeRound(safeSubtract(available, alloc), 2);
+      recordAllocationOwnership(payment.tx, alloc);
+    }
+
     if (available <= 0.005) continue;
 
     // 1. Closed statements before payment date (FIFO).
@@ -336,7 +483,8 @@ export function reconcileCreditCardStatements(
       const alloc = safeRound(Math.min(available, stmt.remainingDue), 2);
       stmt.amountPaid = safeAdd(stmt.amountPaid, alloc);
       stmt.remainingDue = safeRound(safeSubtract(stmt.remainingDue, alloc), 2);
-      stmt.allocations.push({ transactionId: payment.tx.id, date: payment.dateIso, amount: alloc });
+      stmt.allocations.push({ transactionId: payment.tx.id, transferId: payment.tx.transferId, date: payment.dateIso, amount: alloc });
+      recordAllocationOwnership(payment.tx, alloc);
       available = safeRound(safeSubtract(available, alloc), 2);
     }
 
@@ -354,7 +502,8 @@ export function reconcileCreditCardStatements(
     if (priorClosedDueMatch && payment.remaining === available) {
       // Attributed to the pre-history closed statement so it doesn't falsely prepay the open cycle.
       priorClosedDueMatch.amountPaid = safeAdd(priorClosedDueMatch.amountPaid, available);
-      priorClosedDueMatch.allocations.push({ transactionId: payment.tx.id, date: payment.dateIso, amount: available });
+      priorClosedDueMatch.allocations.push({ transactionId: payment.tx.id, transferId: payment.tx.transferId, date: payment.dateIso, amount: available });
+      recordAllocationOwnership(payment.tx, available);
       available = 0;
       continue;
     }
@@ -365,7 +514,8 @@ export function reconcileCreditCardStatements(
       const alloc = safeRound(Math.min(available, openStmt.remainingDue), 2);
       openStmt.amountPaid = safeAdd(openStmt.amountPaid, alloc);
       openStmt.remainingDue = safeRound(safeSubtract(openStmt.remainingDue, alloc), 2);
-      openStmt.allocations.push({ transactionId: payment.tx.id, date: payment.dateIso, amount: alloc });
+      openStmt.allocations.push({ transactionId: payment.tx.id, transferId: payment.tx.transferId, date: payment.dateIso, amount: alloc });
+      recordAllocationOwnership(payment.tx, alloc);
       available = safeRound(safeSubtract(available, alloc), 2);
     }
 
@@ -378,11 +528,13 @@ export function reconcileCreditCardStatements(
         const alloc = safeRound(Math.min(available, stmt.remainingDue), 2);
         stmt.creditApplied = safeAdd(stmt.creditApplied, alloc);
         stmt.remainingDue = safeRound(safeSubtract(stmt.remainingDue, alloc), 2);
-        stmt.allocations.push({ transactionId: payment.tx.id, date: payment.dateIso, amount: alloc });
+        stmt.allocations.push({ transactionId: payment.tx.id, transferId: payment.tx.transferId, date: payment.dateIso, amount: alloc });
+        recordAllocationOwnership(payment.tx, alloc);
         available = safeRound(safeSubtract(available, alloc), 2);
       }
       if (available > 0.005) {
         postAllocationCredit = safeAdd(postAllocationCredit, available);
+        recordAllocationOwnership(payment.tx, available);
       }
     }
   }
@@ -421,6 +573,39 @@ export function reconcileCreditCardStatements(
     previous: findOrEmpty(keyPeriods.previous),
     current: findOrEmpty(keyPeriods.current),
     future: findOrEmpty(keyPeriods.future),
+    openingDebt: round2(openingDebt),
+    openingCredit: round2(openingCredit),
     unallocatedCredit: round2(postAllocationCredit),
+    allocatedTxIds: [...allocatedTxIdSet],
+    allocatedTransferIds: [...allocatedTransferIdSet],
+    allocatedAmountsByTxId,
+    allocatedAmountsByTransferId,
   };
+}
+
+/**
+ * Collects all transaction and transfer IDs already allocated by the Credit Card statement engine
+ * across all configured cards, so downstream occurrence reconciliation shares allocation ownership.
+ */
+export function collectCreditCardAllocations(
+  accounts: Account[],
+  allTransactions: Transaction[],
+  referenceDate: Date = new Date(),
+  convert: (amount: number, from: string, to: string) => number = (amount) => amount,
+): {
+  allocatedTxIds: Set<string>;
+  allocatedTransferIds: Set<string>;
+} {
+  const allocatedTxIds = new Set<string>();
+  const allocatedTransferIds = new Set<string>();
+  for (const acc of accounts) {
+    if (acc.type !== 'Credit Card' || typeof acc.statementStartDate !== 'number' || typeof acc.paymentDate !== 'number') {
+      continue;
+    }
+    const rec = reconcileCreditCardStatements(acc, allTransactions, referenceDate, convert, accounts);
+    if (!rec) continue;
+    rec.allocatedTxIds.forEach(id => allocatedTxIds.add(id));
+    rec.allocatedTransferIds.forEach(id => allocatedTransferIds.add(id));
+  }
+  return { allocatedTxIds, allocatedTransferIds };
 }

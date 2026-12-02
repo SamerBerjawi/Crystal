@@ -40,7 +40,7 @@ import { forgetDeleted, rememberDeleted } from '../utils/deletedSync';
 import { applyBalanceChanges, applyTransactionChanges, planTransactionChanges } from '../utils/transactionChanges';
 import { collectCategorySubtreeNames, reassignDeletedCategoryAcrossEntities, renameCategoryAcrossEntities } from '../utils/categoryRefactor';
 import { updateActivityStreak } from '../utils/challengesModel';
-import { applyWarrantTaxBillUpdate, isOpenPaymentTermStatus } from '../utils/forecastModel';
+import { applyWarrantTaxBillUpdate, isOpenPaymentTermStatus, reconcileLinkedObligationsOnTxChange } from '../utils/forecastModel';
 
 interface UseDomainCrudHandlersParams {
   accounts: Account[];
@@ -400,10 +400,28 @@ export function useDomainCrudHandlers({
     }
 
     const changes = planTransactionChanges(transactionsRef.current, finalTxArray, transactionIdsToDelete, currentAccounts);
-    transactionsRef.current = applyTransactionChanges(transactionsRef.current, changes);
+    const nextTransactions = applyTransactionChanges(transactionsRef.current, changes);
+    transactionsRef.current = nextTransactions;
     setTransactions(prev => applyTransactionChanges(prev, changes));
     if (Object.keys(changes.balanceChanges).length > 0) setAccounts(prev => applyBalanceChanges(prev, changes.balanceChanges));
-  }, [setAccounts, setEnableBankingConnections, setTransactions]);
+
+    // Reconcile transaction-backed Bills and Warrant Tax Payments when linked transactions are edited or deleted (REVIEW-004).
+    const linkedReconciled = reconcileLinkedObligationsOnTxChange(
+      billsAndPaymentsRef.current,
+      warrantsRef.current,
+      nextTransactions,
+      transactionIdsToDelete,
+      currentAccounts,
+    );
+    if (linkedReconciled.billsChanged) {
+      billsAndPaymentsRef.current = linkedReconciled.bills;
+      setBillsAndPayments(linkedReconciled.bills);
+    }
+    if (linkedReconciled.warrantsChanged) {
+      warrantsRef.current = linkedReconciled.warrants;
+      setWarrants(linkedReconciled.warrants);
+    }
+  }, [setAccounts, setBillsAndPayments, setEnableBankingConnections, setTransactions, setWarrants]);
 
   const handleDeleteTransactions = useCallback((transactionIds: string[], options?: { resyncable?: boolean }) => {
     if (transactionIds.length === 0) return;

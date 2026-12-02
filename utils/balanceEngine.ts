@@ -25,15 +25,16 @@ export function collectSplitParentIds(transactions: readonly Pick<Transaction, '
 }
 
 /**
- * True when a transaction restates money already accounted for on the account balance:
+ * True when a transaction restates money already accounted for on the account balance (or is an unbooked pending authorization):
  * - A combined parent restates its underlying transactions.
  * - A split child whose parent exists as a split parent restates the parent's balance effect.
+ * - A pending bank-synchronized authorization (`isPending`) has not booked yet.
  */
 export function isRestatedForBalance(
-  tx: Pick<Transaction, 'isCombinedParent' | 'parentTransactionId'>,
+  tx: Pick<Transaction, 'isCombinedParent' | 'parentTransactionId' | 'isPending'>,
   splitParentIds: ReadonlySet<string>,
 ): boolean {
-  return !!tx.isCombinedParent || (!!tx.parentTransactionId && splitParentIds.has(tx.parentTransactionId));
+  return !!tx.isPending || !!tx.isCombinedParent || (!!tx.parentTransactionId && splitParentIds.has(tx.parentTransactionId));
 }
 
 /**

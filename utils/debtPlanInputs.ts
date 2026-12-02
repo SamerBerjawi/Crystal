@@ -50,10 +50,13 @@ export const debtsFromAccounts = ({ accounts, transactions, loanPaymentOverrides
       if (account.type === 'Loan') {
         const accountOverrides = loanPaymentOverrides[account.id] || {};
         const schedule = generateAmortizationSchedule(account, postedTxs, accountOverrides, referenceDate);
-        const next = schedule.find(p => (p.status === 'Upcoming' || p.status === 'Due' || p.status === 'Overdue') && p.totalPayment > 0);
+        const next = schedule.find(p => (p.status === 'Partial' || p.status === 'Upcoming' || p.status === 'Due' || p.status === 'Overdue') && (p.status === 'Partial' ? (p.remainingAmount ?? 0) > 0.005 : p.totalPayment > 0));
         if (next) {
-          const before = next.outstandingBalance + next.principal;
-          const monthlyRate = before > 0 ? next.interest / before : 0;
+          const before = next.status === 'Partial'
+            ? next.outstandingBalance + (next.remainingPrincipal ?? next.principal)
+            : next.outstandingBalance + next.principal;
+          const fullBefore = next.outstandingBalance + next.principal;
+          const monthlyRate = fullBefore > 0 ? next.interest / fullBefore : 0;
           const derivedRate = monthlyRate * 12 * 100;
           const hasInterestOverride = accountOverrides[next.paymentNumber]?.interest !== undefined;
           const baseRate = (account.interestAmount === undefined && account.interestRate !== undefined && hasInterestOverride)

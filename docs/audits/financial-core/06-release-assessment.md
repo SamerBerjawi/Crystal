@@ -1,43 +1,40 @@
 # Crystal Financial Core — Release Assessment
 
-- **Branch**: `refactor/financial-core-integrity`
-- **Assessment**: **READY FOR REVIEW & MERGE** (pending user approval to build/version-bump, commit, and push)
+- **Branch**: `refactor/financial-core-integrity` (PR #362)
+- **Assessment**: **READY FOR MERGE** (all P0/P1 audit findings, all 6 independent review findings, and all 4 previously disclosed follow-ups resolved; verified with full unit suites, production-equivalent PostgreSQL persistence + backend restart tests, and Playwright E2E).
 
 ## 1. Findings Summary by Severity
 
-| Severity | Total Identified | Resolved | Remaining / Follow-Up |
+| Category | Total Identified | Resolved | Remaining |
 |---|---|---|---|
-| **P0 (Critical Financial Correctness)** | 6 (`FIX-001`, `FIX-003`, `FIX-004`, `FIX-005`, `FIX-006`, `FIX-007`) | **6 Resolved** | 0 |
-| **P1 (High Financial / Functional)** | 19 (`FIX-002`, `AUD-001`–`AUD-009`, `AUD-013`–`AUD-022`) | **19 Resolved** | 0 |
-| **P2 (Consistency / UX Hygiene)** | 3 (`AUD-010`, `AUD-011`, `AUD-012`) | **3 Resolved** | 0 |
-| **Non-Blocking Follow-Ups** | 4 (documented in `01-findings.md`) | — | 4 disclosed |
+| **Original Audit P0 (Critical Financial Correctness)** | 6 (`FIX-001`, `FIX-003`, `FIX-004`, `FIX-005`, `FIX-006`, `FIX-007`) | **6 Resolved** | 0 |
+| **Original Audit P1 / P2** | 22 (`FIX-002`, `AUD-001`–`AUD-022`) | **22 Resolved** | 0 |
+| **PR #362 Independent Review P0** | 3 (`REVIEW-001`, `REVIEW-002`, `REVIEW-003`) | **3 Resolved** | 0 |
+| **PR #362 Independent Review P1** | 3 (`REVIEW-004`, `REVIEW-005`, `REVIEW-006`) | **3 Resolved** | 0 |
+| **Previously Disclosed Follow-Ups** | 4 (Calendar overdue parity, Net Worth Bridge loan interest, server `lowBalanceAlerts` parity, Debt Payoff `stuck` with `extra > 0`) | **4 Resolved** | 0 |
+| **CI Security Audit (`npm audit --omit=dev --audit-level=high`)** | 1 (`cross-spawn` critical in root & `server/`) | **1 Resolved** | 0 |
 
 ## 2. Schema & Compatibility Impact
 
-- **Database Migrations**: **None**. Crystal stores per-user state in a single JSONB column; all new fields are optional and backward-compatible.
-- **Zod Validation (`server/src/schemas.ts`)**: Existing schemas pass through new optional fields cleanly (`schemas.test.ts` verified).
+- **Database Migrations**: **None**. Crystal stores per-user state in a single JSONB column; all newly added fields (`Transaction.isPending`, `Transaction.isReversed`, `RecurringTransaction.statementId`, `ScheduledPayment` `'Partial'` and remaining/actual P&I fields) are optional and backward-compatible.
+- **Zod Validation (`server/src/schemas.ts`)**: Passes through all new optional fields cleanly (`schemas.test.ts` verified).
 - **Breaking Changes**: None to REST API contracts, MCP tool signatures, or persisted user backups.
-  - Behavioral change (intentional fix): `warrantTaxBills()` no longer shifts unallocated warrant taxes to `selected[0]` when Forecast account filters change; `editLoanPart()` no longer silently clamps values > total mid-keystroke and instead blocks invalid saves with validation errors.
-- **Version Bump**: Intentionally NOT performed yet per working constraints (standard `npm run build` will bump `version.ts` and `package.json` when the user authorizes committing/releasing).
+  - Intentional behavioral fixes: partial loan/credit-card settlements no longer mark obligations fully paid; editing or deleting a linked transaction downgrades/reopens transaction-backed bills and warrant tax installments while preserving manual terminal resolutions (`withheld`, `expired`, `cancelled`); unconfirmed remediation preserves legacy warrant bills with unpreserved evidence.
 
-## 3. Definition of Done Verification
+## 3. Verification Gate Summary
 
-- [x] Mortgage transactions use the authoritative payment plan installment breakdown (`FIX-001`).
-- [x] Decimal monetary inputs (`.`, `,`, empty, pasted localized, excess validation) work reliably (`FIX-002`).
-- [x] Warrant tax expiration and income withholding persist and appear in Archive (`FIX-003`).
-- [x] Credit card settlement reconciliation allocates post-closing, partial, multiple, overpayment, refund, and reversal settlements accurately (`FIX-004`).
-- [x] Mortgage & lending principal and interest are represented accurately in Ledger balances and Forecast net worth (`FIX-006`).
-- [x] Actual and confirmed future-dated Ledger movements are accounted for exactly once (`FIX-005`).
-- [x] Forecast opening balances, Account Detail, and Ledger mutations share canonical balance rules (`FIX-007`).
-- [x] Financial obligation ownership is stable and independent of UI filters (`AUD-003`).
-- [x] Outstanding obligations follow explicit overdue policy with transparent disclosure (`AUD-004`).
-- [x] Planning modules (Forecast, Calendar, Safe-to-Spend, Subscriptions, Goals, Synced Bill Matcher) share consistent occurrence & reconciliation semantics.
-- [x] Downstream financial modules & backend (`reportsModel`, `netWorthBridge`, `assistantTools`, `dashboardModel`, `debtPlanInputs`, `investments`, `taxPack`, `threeWayMerge`, `useEnableBankingSync`, `server/src/alertRules`, `server/src/apiViews`) audited and verified.
-- [x] Independent Financial Truth Fixtures A–F and regression matrix automated and passing (806/806 unit tests + standalone test scripts).
-- [x] Live browser workflows verified against `http://localhost:3000`.
-- [x] Safe diagnostic, dry-run, and idempotent data remediation engine and rollback procedures documented (`utils/dataRemediation.ts`, `05-data-remediation.md`).
+- **Frontend Typecheck (`npm run lint`)**: **PASS** (`tsc --noEmit && tsc -p tsconfig.strict.json`, 0 errors)
+- **Backend Typecheck & Build (`cd server && npm run build`)**: **PASS** (0 errors)
+- **Frontend Production Build (`npx vite build`)**: **PASS** (9,189 modules, no unintended version bump)
+- **Production Dependency Audit (`npm audit --omit=dev --audit-level=high`)**: **PASS** in both root (0 high/critical) and `server/` (0 vulnerabilities)
+- **Automated Unit & Standalone Tests (`npm test`)**: **PASS** (**813 / 813** `node:test` unit tests including 20 full-pipeline suites in `tests/unit/financialCoreIntegrity.test.ts` + all 5 standalone test scripts)
+- **PostgreSQL Production-Equivalent E2E & Restart Verification**: **PASS**
+  - `tests/e2e/regression/financial-core-persistence.spec.ts`: **5 / 5 PASSED** (decimal mortgage P&I, reconciled tx edit/delete reopening, warrant expiration/withholding, partial CC settlement projection, 400/409 failed mutation safety)
+  - Full backend restart test: **PASS** (`RESTART_PERSISTENCE_VERIFIED_OK` against PostgreSQL 18.4)
+  - Existing Playwright suites on PostgreSQL stack: `chunk-c-transactions/` **24/24 PASSED**, `api/` **27/28 PASSED**, `chunk-d-planning/` **8/13 PASSED** (pre-existing UI selector drift & nginx header test noted below)
 
-## 4. Recommended Next Capabilities (Separate Post-Audit Initiatives)
-1. **Financial Health Diagnostics UI**: Wire `diagnoseFinancialData()` and `applySafeRemediations()` into a dedicated Data Management / Health view so users can review and confirm repairs directly in the app.
-2. **Reconciliation Center**: Dedicated view to inspect matched obligations, resolve ambiguous equal-score candidates (`R14`), handle partial settlements, and unmatch/rematch manually.
-3. **Explain My Balance**: Interactive breakdown drawer showing opening actual balance, confirmed future Ledger items, reconciled occurrences, overdue exclusions, and scenario deltas.
+## 4. Remaining Limitations & Environment Disclosures
+
+1. **Docker Desktop / Nginx Proxy**: Docker Desktop was not running in the local verification environment, so the production-equivalent stack was verified using Crystal's built-in `embedded-postgres` (PostgreSQL 18.4) + compiled `server/dist/index.js` (`NODE_ENV=production`) + `vite preview`. Consequently, `api/transport.spec.ts` (which asserts nginx gzip/security headers) is verified by GitHub Actions CI Docker image workflows rather than locally.
+2. **Pre-existing E2E Selector Drift**: 5 tests in `tests/e2e/chunk-d-planning/planning.spec.ts` (last updated prior to PR #362) use older modal/button labels (`'Name'` vs `'Description'`, `/bill alerts|notifications/i` vs `'Alerts'`). They are unrelated to Financial Core logic and should be updated in a separate E2E maintenance PR.
+3. **Out-of-Scope Post-Merge Initiatives**: Financial Health Diagnostics UI, Reconciliation Center, and Explain My Balance remain intentionally out of scope for PR #362.

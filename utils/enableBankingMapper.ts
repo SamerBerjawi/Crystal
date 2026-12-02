@@ -1129,6 +1129,9 @@ export function mapEnableBankingTransaction(
     providerTx?.internalTransactionId,
   ) || stableIdFromFallback(providerAccountId, amountRaw, creditDebit, date, desc, merchant);
 
+  const rawStatus = String(providerTx?.status || providerTx?.booking_status || providerTx?.bookingStatus || '').trim().toUpperCase();
+  const isPending = rawStatus === 'PDNG' || rawStatus === 'PENDING' || providerTx?.pending === true;
+
   return {
     id: `eb-${connectionId}-${providerAccountId}-${providerTransactionId}`,
     sureId: providerTransactionId,
@@ -1141,6 +1144,7 @@ export function mapEnableBankingTransaction(
     type: finalAmount >= 0 ? 'income' : 'expense',
     currency,
     importId: `enable-banking-${connectionId}-${linkedAccountId}`,
+    ...(isPending ? { isPending: true } : {}),
     ...(city ? { city } : {}),
     ...(country ? { country } : {}),
     ...(notes ? { notes } : {}),

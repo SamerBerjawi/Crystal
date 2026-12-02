@@ -56,3 +56,15 @@ console.log("Changes applied:", result.changesApplied, result.appliedFindingIds)
    - Code rollback: revert to the prior container tag / git commit. All newly added fields (`loanInstallmentNumber`, `paidAmount`, `resolvedDate`, `linkedTransactionId`, and `PaymentTermStatus` values `'withheld' | 'cancelled' | 'partial'`) are optional/additive inside the JSONB blob — no destructive SQL schema migrations were executed.
    - Data rollback: restore the pre-remediation JSON export via **Data Management → Import** (or restore the `pg_dump` snapshot).
    - Note: If rolling back code *after* marking a warrant tax `'withheld'` or `'cancelled'`, old code only checks `status === 'pending'` for regeneration so those resolved obligations will still not falsely regenerate on the older release, though older UI would not display a `'withheld'` badge until re-upgraded.
+
+
+---
+
+## REVIEW-003 Safety Hardening Update (2026-12-02)
+
+`diagnoseFinancialData()` and `applySafeRemediations()` were hardened so that **no legacy warrant-linked bill carrying unpreserved financial evidence is ever deleted automatically**:
+
+- A legacy bill is classified as `requires_confirmation` (and **NOT** `deterministic_repair`) whenever it records `expired`, `withheld`, `cancelled`, `paid`, or `partial` status, a valid `linkedTransactionId`, or a `resolvedDate` not already reflected on the corresponding `warrant.taxPayments` entry.
+- Running `applySafeRemediations(data)` without confirming that finding leaves the legacy bill intact in `billsAndPayments`, keeping the discrepancy visible for review.
+- Running `applySafeRemediations(data, { confirmedFindingIds: [findingId] })` performs an **atomic** transition: it copies `status`, `paidAmount` (for `partial`/`paid`), `resolvedDate`, `linkedTransactionId` (when valid), and `accountId` onto `warrant.taxPayments` and removes the now-redundant legacy bill in the same state update.
+- Only provably redundant legacy rows (where `warrant.taxPayments` already matches or supersedes all fields) are removed deterministically.

@@ -28,7 +28,7 @@ import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext
 import { useIsMobile } from '../hooks/useIsMobile';
 import { archivedWarrantTaxBills, goalMovements, mergeWarrantTaxBills } from '../utils/forecastModel';
 import {
-  addDays, buildOccurrences, cadenceLabel, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS,
+  addDays, buildOccurrences, cadenceLabel, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, scheduledItemOf, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
@@ -120,7 +120,7 @@ const SchedulePage: React.FC = () => {
     from: rangeStart, to: rangeEnd, today, overdueDays: OVERDUE_DAYS,
   }), [recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, rangeStart, rangeEnd, today]);
 
-  const summary = useMemo(() => summarize(occurrences, today, convert), [occurrences, today]);
+  const summary = useMemo(() => summarize(occurrences, today, convert, 30, OVERDUE_DAYS), [occurrences, today]);
   const days = useMemo(() => dailyCommitted(occurrences, today, convert), [occurrences, today]);
   const yearDays = useMemo(() => dailyCommitted(occurrences, today, convert, HORIZON_DAYS), [occurrences, today]);
   const grid = useMemo(() => monthGrid(month.year, month.month, occurrences, convert), [month, occurrences]);
@@ -158,9 +158,8 @@ const SchedulePage: React.FC = () => {
     const pool = monthGrid(date.getFullYear(), date.getMonth(), occurrences, convert);
     return weekOf(selected, pool);
   }, [selected, occurrences]);
-  const overdueCutoff = useMemo(() => iso(addDays(today, -OVERDUE_DAYS)), [today]);
-  const overdue = useMemo(() => occurrences.filter(item => item.status === 'overdue' && item.date >= overdueCutoff), [occurrences, overdueCutoff]);
-  const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + item.amount, 0), [overdue]);
+  const overdue = useMemo(() => overdueInWindow(occurrences, today, OVERDUE_DAYS), [occurrences, today]);
+  const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + convert(item.amount, item.currency), 0), [overdue]);
 
   const expiredBills = useMemo(() => {
     const warrantIds = new Set(warrants.map(w => w.id));
@@ -253,11 +252,24 @@ const SchedulePage: React.FC = () => {
 
   const handleSavePosted = (toSave: (Omit<Transaction, 'id'> & { id?: string })[], toDelete: string[]) => {
     if (!posting) return;
-    saveTransaction(posting.series ? toSave.map(tx => ({ ...tx, recurringSourceId: posting.sourceId, recurringOccurrenceDate: posting.originalDate })) : toSave, toDelete);
+    const withIds = toSave.map(tx => ({ ...tx, id: tx.id || `txn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }));
+    saveTransaction(posting.series ? withIds.map(tx => ({ ...tx, recurringSourceId: posting.sourceId, recurringOccurrenceDate: posting.originalDate })) : withIds, toDelete);
     if (posting.series) {
       saveRecurringTransaction({ ...posting.series, nextDueDate: nextDueAfterPosting(posting, occurrences) });
-    } else if (posting.bill) {
-      saveBillPayment({ ...posting.bill, status: 'paid', accountId: toSave[0].accountId, dueDate: toSave[0].date, resolvedDate: toSave[0].date, linkedTransactionId: toSave[0].id });
+    } else if (posting.bill && withIds[0]) {
+      const primary = withIds[0];
+      const postedAmt = Math.abs(primary.amount);
+      const billFullAmt = Math.abs(posting.bill.amount);
+      const isPartial = postedAmt > 0.005 && postedAmt < billFullAmt - 0.01;
+      saveBillPayment({
+        ...posting.bill,
+        status: isPartial ? 'partial' : 'paid',
+        paidAmount: isPartial ? postedAmt : undefined,
+        accountId: primary.accountId,
+        dueDate: primary.date,
+        resolvedDate: isPartial ? undefined : primary.date,
+        linkedTransactionId: primary.id,
+      });
     }
     setPosting(null);
   };

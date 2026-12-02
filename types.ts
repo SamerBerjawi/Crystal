@@ -303,6 +303,8 @@ export interface RecurringTransaction {
   principalAmount?: number;
   interestAmount?: number;
   loanInstallmentNumber?: number;
+  /** For synthetic credit card payments: stable statement period ID (`cardId:start:end`). */
+  statementId?: string;
 }
 
 export interface RecurringTransactionOverride {
@@ -364,6 +366,10 @@ export interface Transaction {
   excludeFromBudget?: boolean;
   /** Newly synced from a bank connection and awaiting quick review. */
   needsReview?: boolean;
+  /** True when a bank-synced transaction is still pending/authorized rather than booked. */
+  isPending?: boolean;
+  /** True when this transaction has been explicitly reversed/returned. */
+  isReversed?: boolean;
   /** ISO timestamp when this transaction arrived from a bank sync. */
   syncedAt?: string;
   /** Fields you edited on a bank-synced transaction. Sync leaves them alone (utils/lockedFields.ts). */
@@ -1072,10 +1078,24 @@ export interface ScheduledPayment {
   principal: number;
   interest: number;
   outstandingBalance: number;
-  status: 'Paid' | 'Due' | 'Upcoming' | 'Overdue' | 'Deferred';
+  status: 'Paid' | 'Partial' | 'Due' | 'Upcoming' | 'Overdue' | 'Deferred';
   deferralType?: 'full' | 'interest_only';
   extraPrincipal?: number;
   transactionId?: string;
+  /** All transaction IDs allocated to this installment (supports multiple partial/mixed payments). */
+  transactionIds?: string[];
+  /** Amount actually paid toward this installment so far. */
+  paidAmount?: number;
+  /** Remaining unpaid installment total (`0` when `Paid`). */
+  remainingAmount?: number;
+  /** Remaining unpaid principal portion for `Partial` installments. */
+  remainingPrincipal?: number;
+  /** Remaining unpaid interest portion for `Partial` installments. */
+  remainingInterest?: number;
+  /** Actual principal paid so far on `Partial` / `Paid` installments. */
+  actualPrincipal?: number;
+  /** Actual interest paid so far on `Partial` / `Paid` installments. */
+  actualInterest?: number;
   note?: string;
 }
 

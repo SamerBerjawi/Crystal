@@ -53,3 +53,23 @@
 | Warrant tax resolution (€3,083.14 marked Expired / Withheld) | Coerced back to `'pending'` → **−€3,083.14 regenerated in Forecast** | Persists `'expired'` / `'withheld'` on warrant → **€0.00 in Forecast**, visible in Archive |
 | Future-dated salary (€4,000, today cash €10,000) | Subtracted from today, omitted from projection → **€10,000 after payday** | Today **€10,000**, after payday **€14,000** (counted once with or without recurring rule) |
 | Mortgage Forecast Net Worth (Checking €10k, Mortgage −€100k, €1,200 = €750 P + €450 I) | Equal transfer legs (−€1,200 / +€1,200) → **€0 net worth change** | Checking **€8,800**, Mortgage **−€99,250**, Net Worth change **−€450** |
+
+
+## PR #362 Pre-Merge Hardening Changes (2026-12-02)
+
+- **`types.ts`**: Added `Transaction.isPending`, `Transaction.isReversed`, `RecurringTransaction.statementId`, and `ScheduledPayment` `'Partial'` status with `paidAmount`, `remainingAmount`, `remainingPrincipal`, `remainingInterest`, `actualPrincipal`, `actualInterest`, `transactionIds`.
+- **`utils/creditCardModel.ts`**: Added `classifyCreditCardSettlementTransaction()`, `collectCreditCardAllocations()`, pre-60m `openingDebt`/`openingCredit` carry-forward, `referenceDate` actuals cutoff, pending/reversed exclusion, and returned `allocatedTxIds`/`allocatedTransferIds`/amounts.
+- **`utils.ts`**: Updated `generateSyntheticCreditCardPayments()` to emit all unpaid historical + current + next statements and opening arrears; rewrote `generateAmortizationSchedule()` for `'Partial'` installments, merged explicit+legacy payments, non-double-counted `extraPrincipal`, and actuals cutoff; updated `generateSyntheticLoanPayments()` and added `collectAllocatedLoanTransactions()`.
+- **`utils/scheduleModel.ts`**: Added `validateExplicitTransactionLink()`, `matchPaidDetailed()` with remaining-budget capping and `domainReconciledSynthetic` ownership, `overdueInWindow()`, and `overdueDays` parameter on `summarize()`; preserved historical unpaid synthetic card/loan obligations in `buildOccurrences()`.
+- **`utils/forecastModel.ts`**: Preserved distinct effective dates for split-date future transfers, made future matching horizon-independent (`end + 7d`) and partial-aware, added `reconcileLinkedObligationsOnTxChange()`, and exposed transaction-backed `paid` warrant tax terms for live validation.
+- **`utils/balanceEngine.ts`**: Excluded `isPending` unbooked bank authorizations from `isRestatedForBalance()`.
+- **`utils/enableBankingMapper.ts`**: Tagged ISO 20022 `PDNG` / `PENDING` bank transactions with `isPending: true`.
+- **`hooks/useDomainCrudHandlers.ts`**: Wired `reconcileLinkedObligationsOnTxChange()` into `handleSaveTransaction()` so edited/deleted transactions immediately downgrade/reopen linked bills and warrant tax installments.
+- **`utils/dataRemediation.ts`**: Added `billCarriesUnpreservedEvidence()` so unconfirmed runs never destroy legacy warrant resolution evidence, made confirmed remediation atomic, and extended credit card diagnostics to all overdue historical statements + opening arrears.
+- **`utils/loanMath.ts`, `utils/debtPlanInputs.ts`, `utils/accountDetailModel.ts`, `utils/challengesModel.ts`, `components/PaymentPlanTable.tsx`, `components/accounts/DebtLayouts.tsx`, `components/accounts/HubSummaries.tsx`, `components/accounts/AssetLayouts.tsx`**: Updated all loan consumers for `'Partial'` installment remaining & actual P/I consistency.
+- **`pages/Schedule.tsx`**: Unified Calendar header/banner overdue window + currency conversion; ensured `handleSavePosted` assigns concrete transaction IDs and sets `'partial'` status on partial bill postings.
+- **`utils/netWorthBridge.ts`, `components/NetWorthBridgeWidget.tsx`, `utils/assistantTools.ts`**: Added `accountTypes`-driven internal Loan/Lending interest decomposition.
+- **`utils/debtPlan.ts`**: Fixed `stuck` debt detection when `extra > 0`.
+- **`server/src/alertRules.ts`**: Added reconciliation and synthetic credit card / loan schedule parity in `lowBalanceAlerts`.
+- **`package-lock.json`, `server/package-lock.json`**: Resolved critical `cross-spawn` advisory (`GHSA-ghv9-86vm-4v8m`) so `npm audit --omit=dev --audit-level=high` passes in CI.
+- **`tests/e2e/regression/financial-core-persistence.spec.ts`**: Added 5 PostgreSQL-backed Playwright persistence & reload E2E tests.

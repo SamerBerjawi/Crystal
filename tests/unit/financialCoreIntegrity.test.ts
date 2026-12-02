@@ -21,18 +21,27 @@ import {
 } from '../../utils';
 import {
   asOfAccountBalance,
+  buildDailyBalanceDeltas,
   collectSplitParentIds,
   confirmedFutureTransactions,
   effectiveBalanceEffect,
 } from '../../utils/balanceEngine';
-import { calculateStatementPeriodsForDate, reconcileCreditCardStatements } from '../../utils/creditCardModel';
+import {
+  calculateStatementPeriodsForDate,
+  classifyCreditCardSettlementTransaction,
+  reconcileCreditCardStatements,
+} from '../../utils/creditCardModel';
 import { applySafeRemediations, diagnoseFinancialData } from '../../utils/dataRemediation';
+import { simulatePlan } from '../../utils/debtPlan';
+import { debtsFromAccounts } from '../../utils/debtPlanInputs';
+import { mapEnableBankingTransaction } from '../../utils/enableBankingMapper';
 import {
   applyWarrantTaxBillUpdate,
   archivedWarrantTaxBills,
   forecastFromData,
   mergeWarrantTaxBills,
   projectBalances,
+  reconcileLinkedObligationsOnTxChange,
   warrantTaxBills,
 } from '../../utils/forecastModel';
 import { resolveLoanPaymentBreakdown } from '../../utils/loanMath';
@@ -43,8 +52,17 @@ import {
   parseInteractiveAmount,
   sanitizeInteractiveInput,
 } from '../../utils/monetaryInput';
+import { buildNetWorthBridge } from '../../utils/netWorthBridge';
 import { computeSafeToSpend } from '../../utils/safeToSpend';
-import { buildOccurrences, makeConverter, matchPaid } from '../../utils/scheduleModel';
+import {
+  buildOccurrences,
+  groupUpcoming,
+  makeConverter,
+  matchPaid,
+  OVERDUE_DAYS,
+  overdueInWindow,
+  summarize,
+} from '../../utils/scheduleModel';
 import { renewals, serviceTotals } from '../../utils/subscriptionsModel';
 import { buildTaxSummary } from '../../utils/taxPack';
 import { TAX_COUNTRIES } from '../../utils/taxCountries';
@@ -67,6 +85,7 @@ import { isCounted } from '../../utils/reportsModel';
 import { spendByCategory } from '../../utils/budgetModel';
 
 setMainCurrency('EUR');
+const identityConvert = makeConverter('EUR');
 const d = (iso: string) => {
   const [y, m, day] = iso.split('-').map(Number);
   return new Date(y, m - 1, day);
@@ -654,7 +673,7 @@ test('Downstream, Server & Data Remediation: threeWayMerge investment trades, sa
   assert.equal(alerts.filter(a => a.kind === 'lowBalance').length, 1, 'Pending 500 tax takes 4000 -> 3500 (< 3600)');
   assert.equal(alerts[0].message.includes('3,500') || alerts[0].message.includes('3500'), true);
 
-  // 4. Data Remediation dry-run classification & strict idempotency
+  // 4. Data Remediation dry-run classification, safe preservation of evidence, & strict idempotency (REVIEW-003)
   const remData = {
     accounts: [{ id: 'chk', name: 'Checking', type: 'Checking', balance: 5000, currency: 'EUR' }],
     transactions: [{ id: 'tx-orph', accountId: 'chk', date: '2026-11-01', description: 'Old', amount: -10, category: 'Other', type: 'expense', currency: 'EUR', recurringSourceId: 'deleted-series' }],
@@ -669,16 +688,648 @@ test('Downstream, Server & Data Remediation: threeWayMerge investment trades, sa
   } as unknown as FinancialData;
 
   const diag = diagnoseFinancialData(remData, d('2026-12-02'));
-  assert.equal(diag.counts.deterministic_repair, 2); // stale bill + orphaned recurringSourceId
-  assert.equal(diag.counts.requires_confirmation, 1); // legacy expired bill mismatch
+  assert.equal(diag.counts.deterministic_repair, 1, 'Only orphaned recurringSourceId is deterministic; expired legacy bill carries unpreserved evidence');
+  assert.equal(diag.counts.requires_confirmation, 1, 'Legacy expired bill mismatch requires explicit user confirmation');
 
   const run1 = applySafeRemediations(remData, { referenceDate: d('2026-12-02') });
-  assert.equal(run1.changesApplied, 2);
-  assert.equal(run1.data.billsAndPayments.length, 0);
+  assert.equal(run1.changesApplied, 1);
+  assert.equal(run1.data.billsAndPayments.length, 1, 'Unconfirmed safe repair MUST preserve legacy bill evidence');
   assert.equal(run1.data.transactions[0].recurringSourceId, undefined);
-  // Warrant pending status is NOT silently overwritten without confirmation
   assert.equal(run1.data.warrants[0].taxPayments![0].status, 'pending');
 
   const run2 = applySafeRemediations(run1.data, { referenceDate: d('2026-12-02') });
-  assert.equal(run2.changesApplied, 0, 'Remediation must be strictly idempotent');
+  assert.equal(run2.changesApplied, 0, 'Unconfirmed remediation must be strictly idempotent');
+  assert.equal(run2.data.billsAndPayments.length, 1, 'Legacy bill evidence remains available for review');
+
+  // Confirming resolves warrant status AND removes legacy bill atomically.
+  const confirmId = diag.findings.find(f => f.kind === 'legacy_expired_warrant_bill_mismatch')!.id;
+  const confirmedRun = applySafeRemediations(run2.data, { referenceDate: d('2026-12-02'), confirmedFindingIds: [confirmId] });
+  assert.equal(confirmedRun.data.warrants[0].taxPayments![0].status, 'expired');
+  assert.equal(confirmedRun.data.billsAndPayments.length, 0);
+  assert.equal(applySafeRemediations(confirmedRun.data, { referenceDate: d('2026-12-02') }).changesApplied, 0);
+});
+
+// ============================================================================
+// PR #362 Independent Review Hardening — Full-Pipeline Regression Suites
+// ============================================================================
+
+test('REVIEW-001 Full Pipeline: Partial credit card settlements are never double-reconciled in Calendar or Forecast', () => {
+  const today = d('2026-12-02');
+  const end = d('2027-02-01');
+  const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 5000, currency: 'EUR', isPrimary: true };
+  const card: Account = {
+    id: 'cc', name: 'Visa', type: 'Credit Card', balance: -50, currency: 'EUR',
+    statementStartDate: 19, paymentDate: 1, settlementAccountId: 'chk',
+  };
+
+  // Case 1 (mandatory): Statement €100, actual partial settlement €50 -> €50 remains open in Calendar & Forecast.
+  const txs100: Transaction[] = [
+    { id: 'c1', accountId: 'cc', date: '2026-11-05', description: 'Shop', amount: -100, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 's1-o', accountId: 'chk', date: '2026-12-01', description: 'CC partial', amount: -50, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'x1' },
+    { id: 's1-i', accountId: 'cc', date: '2026-12-01', description: 'CC partial', amount: 50, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'x1' },
+  ];
+  const occs100 = buildOccurrences({ recurring: [], overrides: [], bills: [], accounts: [chk, card], transactions: txs100, from: d('2026-11-01'), to: end, today });
+  const ccOcc100 = occs100.find(o => o.sourceId === 'cc-pmt-cc-2026-12-01');
+  assert.ok(ccOcc100, 'Remaining €50 obligation must exist in Calendar');
+  assert.equal(ccOcc100!.status, 'overdue', 'Partial settlement must NOT mark remaining obligation paid');
+  assert.equal(ccOcc100!.amount, 50);
+
+  const proj100 = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chk, card], transactions: txs100 },
+    [chk], [], [], today, end, identityConvert, undefined, { overduePolicy: 'all' },
+  );
+  // Checking starts at €5,000 (after €50 already paid) and must drop by remaining €50 to €4,950.
+  assert.equal(proj100.days[0].byAccount.chk, 4950, 'Forecast must project remaining €50 outflow');
+
+  // Case 2: Statement €1,000, payment €500 -> €500 remaining in Calendar & Forecast.
+  const txs1000: Transaction[] = [
+    { id: 'c2', accountId: 'cc', date: '2026-11-05', description: 'Laptop', amount: -1000, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 's2-o', accountId: 'chk', date: '2026-12-01', description: 'CC pmt', amount: -500, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'x2' },
+    { id: 's2-i', accountId: 'cc', date: '2026-12-01', description: 'CC pmt', amount: 500, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'x2' },
+  ];
+  const proj1000 = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chk, card], transactions: txs1000 },
+    [chk], [], [], today, end, identityConvert, undefined, { overduePolicy: 'all' },
+  );
+  assert.equal(proj1000.days[0].byAccount.chk, 4500, '€1,000 - €500 = €500 remaining projected');
+
+  // Case 3: Statement €1,000, multiple payments totaling €750 (€300 + €450) -> €250 remaining.
+  const txsMulti: Transaction[] = [
+    { id: 'c3', accountId: 'cc', date: '2026-11-05', description: 'Laptop', amount: -1000, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 'm1-o', accountId: 'chk', date: '2026-11-28', description: 'CC pmt 1', amount: -300, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'xm1' },
+    { id: 'm1-i', accountId: 'cc', date: '2026-11-28', description: 'CC pmt 1', amount: 300, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'xm1' },
+    { id: 'm2-o', accountId: 'chk', date: '2026-12-01', description: 'CC pmt 2', amount: -450, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'xm2' },
+    { id: 'm2-i', accountId: 'cc', date: '2026-12-01', description: 'CC pmt 2', amount: 450, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'xm2' },
+  ];
+  const projMulti = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chk, card], transactions: txsMulti },
+    [chk], [], [], today, end, identityConvert, undefined, { overduePolicy: 'all' },
+  );
+  assert.equal(projMulti.days[0].byAccount.chk, 4750, '€1,000 - €750 = €250 remaining projected');
+
+  // Case 4: Full payment (€1,000) -> €0 remaining.
+  const txsFull: Transaction[] = [
+    { id: 'c4', accountId: 'cc', date: '2026-11-05', description: 'Laptop', amount: -1000, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 'f-o', accountId: 'chk', date: '2026-12-01', description: 'CC full', amount: -1000, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'xf' },
+    { id: 'f-i', accountId: 'cc', date: '2026-12-01', description: 'CC full', amount: 1000, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'xf' },
+  ];
+  const projFull = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chk, card], transactions: txsFull },
+    [chk], [], [], today, end, identityConvert, undefined, { overduePolicy: 'all' },
+  );
+  assert.equal(projFull.days[0].byAccount.chk, 5000);
+
+  // Case 5: Overpayment (€1,150 on €1,000 previous + €400 current -> €250 due on Jan 1).
+  const txsOver: Transaction[] = [
+    { id: 'c5a', accountId: 'cc', date: '2026-11-05', description: 'Prev', amount: -1000, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 'c5b', accountId: 'cc', date: '2026-11-25', description: 'Curr', amount: -400, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 'ov-o', accountId: 'chk', date: '2026-12-01', description: 'CC over', amount: -1150, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'xov' },
+    { id: 'ov-i', accountId: 'cc', date: '2026-12-01', description: 'CC over', amount: 1150, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'xov' },
+  ];
+  const projOver = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chk, card], transactions: txsOver },
+    [chk], [], [], today, end, identityConvert, undefined, { overduePolicy: 'all' },
+  );
+  assert.equal(projOver.days[projOver.days.length - 1].byAccount.chk, 4750, '€150 excess reduces €400 Jan 1 statement to €250');
+
+  // Case 6: Future-dated partial settlement (€50 on Jan 1 for €100 current statement due Jan 1).
+  // Actuals as of Dec 2 remain €100 unpaid; Forecast projects €50 ledger + €50 remaining synthetic = €100 total!
+  const chkWithFuture: Account = { ...chk, balance: 4950 }; // Stored balance already includes the future -50 tx
+  const txsFuturePartial: Transaction[] = [
+    { id: 'c6', accountId: 'cc', date: '2026-11-25', description: 'Curr', amount: -100, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 'fp-o', accountId: 'chk', date: '2027-01-01', description: 'Future CC partial', amount: -50, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'xfp' },
+    { id: 'fp-i', accountId: 'cc', date: '2027-01-01', description: 'Future CC partial', amount: 50, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'xfp' },
+  ];
+  const recFuture = reconcileCreditCardStatements(card, txsFuturePartial, today, convertCurrency, [chkWithFuture, card])!;
+  assert.equal(recFuture.current.amountPaid, 0, 'Future settlement must NOT prematurely settle current actual statement');
+  assert.equal(recFuture.current.remainingDue, 100);
+  const projFuturePartial = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chkWithFuture, card], transactions: txsFuturePartial },
+    [chkWithFuture], [], [], today, end, identityConvert,
+  );
+  assert.equal(projFuturePartial.start, 5000, 'Start balance unwinds future -50 back to 5000');
+  assert.equal(projFuturePartial.days[projFuturePartial.days.length - 1].byAccount.chk, 4900, 'Total Jan 1 outflow is exactly €100 (€50 ledger + €50 remaining)');
+
+  // Case 7: Reversed settlement (€500 paid then €500 reversed) -> full €500 reopens in Calendar & Forecast.
+  const txsRev: Transaction[] = [
+    { id: 'c7', accountId: 'cc', date: '2026-11-05', description: 'Flight', amount: -500, category: 'Travel', type: 'expense', currency: 'EUR' },
+    { id: 'r1-o', accountId: 'chk', date: '2026-11-30', description: 'CC pmt', amount: -500, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'xr1' },
+    { id: 'r1-i', accountId: 'cc', date: '2026-11-30', description: 'CC pmt', amount: 500, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'xr1' },
+    { id: 'r2-o', accountId: 'cc', date: '2026-12-01', description: 'CC settlement reversal', amount: -500, category: 'Credit Card Settlement', type: 'expense', currency: 'EUR', transferId: 'xr2' },
+    { id: 'r2-i', accountId: 'chk', date: '2026-12-01', description: 'CC settlement reversal', amount: 500, category: 'Credit Card Settlement', type: 'income', currency: 'EUR', transferId: 'xr2' },
+  ];
+  const projRev = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chk, card], transactions: txsRev },
+    [chk], [], [], today, end, identityConvert, undefined, { overduePolicy: 'all' },
+  );
+  assert.equal(projRev.days[0].byAccount.chk, 4500, 'Reversed settlement must restore full €500 obligation');
+});
+
+test('REVIEW-002 Full Pipeline: Partial mortgage installments, extraPrincipal no double-count, and mixed explicit/legacy payments', () => {
+  // Independently calculated: €100,000 @ 3.6% APR (0.3%/mo = €300.00 Month 1 interest), fixed €1,200/mo -> Month 1 P = €900, I = €300.
+  const today = d('2026-11-15');
+  const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 5000, currency: 'EUR', isPrimary: true };
+  const loan: Account = {
+    id: 'mort', name: 'Mortgage', type: 'Loan', balance: -99900, currency: 'EUR',
+    principalAmount: 100000, interestRate: 3.6, duration: 120, loanStartDate: '2026-10-01', monthlyPayment: 1200, linkedAccountId: 'chk',
+  };
+  // Actual partial payment of €400 (€100 P, €300 I) on installment #1 (even tagged with recurringSourceId!).
+  const partialTx: Transaction[] = [
+    { id: 'mp-o', accountId: 'chk', date: '2026-11-01', description: 'Partial mortgage', amount: -400, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'xmp', recurringSourceId: 'loan-pmt-mort-1' },
+    { id: 'mp-i', accountId: 'mort', date: '2026-11-01', description: 'Partial mortgage', amount: 400, principalAmount: 100, interestAmount: 300, loanInstallmentNumber: 1, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'xmp', recurringSourceId: 'loan-pmt-mort-1' },
+  ];
+
+  // 1. Amortization schedule: status = Partial, paid = 400, remaining = 800 (800 P / 0 I), post-installment balance = 99,100.
+  const sched = generateAmortizationSchedule(loan, partialTx, {}, today);
+  assert.equal(sched[0].status, 'Partial');
+  assert.equal(sched[0].paidAmount, 400);
+  assert.equal(sched[0].remainingAmount, 800);
+  assert.equal(sched[0].remainingPrincipal, 800);
+  assert.equal(sched[0].remainingInterest, 0);
+  assert.equal(sched[0].actualPrincipal, 100);
+  assert.equal(sched[0].actualInterest, 300);
+  assert.equal(sched[0].outstandingBalance, 99100);
+
+  // 2. resolveLoanPaymentBreakdown for paying the remainder defaults to €800 (800 P / 0 I).
+  const remBreakdown = resolveLoanPaymentBreakdown({ account: loan, transactionDate: '2026-11-15', transactions: partialTx, installmentNumber: 1, referenceDate: today });
+  assert.equal(remBreakdown.totalPayment, 800);
+  assert.equal(remBreakdown.principal, 800);
+  assert.equal(remBreakdown.interest, 0);
+
+  // 3. Synthetic loan payments & Calendar keep the €800 remaining installment OPEN (never re-matched to the €400 tx).
+  const occs = buildOccurrences({ recurring: [], overrides: [], bills: [], accounts: [chk, loan], transactions: partialTx, from: d('2026-11-01'), to: d('2026-12-15'), today });
+  const occ1 = occs.find(o => o.sourceId === 'loan-pmt-mort-1');
+  assert.ok(occ1);
+  assert.equal(occ1!.status, 'overdue');
+  assert.equal(occ1!.amount, 800);
+  assert.equal(occ1!.principalAmount, 800);
+  assert.equal(occ1!.interestAmount, 0);
+
+  // 4. Forecast projects -€800 on checking and +€800 principal on mortgage (-99,900 -> -99,100).
+  const proj = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chk, loan], transactions: partialTx },
+    [chk, loan], [], [], today, d('2026-11-20'), identityConvert, undefined, { overduePolicy: 'all' },
+  );
+  assert.equal(proj.days[0].byAccount.chk, 4200);
+  assert.equal(proj.days[0].byAccount.mort, -99100);
+
+  // 5. Debt Payoff sees exact current actual principal owed (€99,900, NOT €99,100!).
+  const debts = debtsFromAccounts({ accounts: [chk, loan], transactions: partialTx, loanPaymentOverrides: {}, settings: {}, referenceDate: today });
+  assert.equal(debts[0].balance, 99900);
+
+  // 6. Mixed explicit installment-linked + legacy month-grouped payments in the same installment MUST BOTH count!
+  const mixedTxs: Transaction[] = [
+    ...partialTx, // €400 explicit (loanInstallmentNumber: 1)
+    { id: 'mp-leg', accountId: 'mort', date: '2026-11-10', description: 'Legacy remainder', amount: 800, principalAmount: 800, interestAmount: 0, category: 'Loan Payment', type: 'income', currency: 'EUR' },
+  ];
+  const schedMixed = generateAmortizationSchedule(loan, mixedTxs, {}, today);
+  assert.equal(schedMixed[0].status, 'Paid', 'Mixed explicit €400 + legacy €800 = €1,200 must combine cleanly');
+  assert.equal(schedMixed[0].principal, 900);
+  assert.equal(schedMixed[0].interest, 300);
+  assert.equal(schedMixed[0].outstandingBalance, 99100);
+
+  // 7. extraPrincipal override MUST NOT be double-counted when actual payment already includes it!
+  const extraOverrides = { 1: { extraPrincipal: 1000 } }; // Scheduled Month 1 = 1200 + 1000 = 2200 (1900 P, 300 I)
+  const paidWithExtra: Transaction[] = [
+    { id: 'ex1', accountId: 'mort', date: '2026-11-01', description: 'Regular + extra', amount: 2200, principalAmount: 1900, interestAmount: 300, loanInstallmentNumber: 1, category: 'Loan Payment', type: 'income', currency: 'EUR' },
+  ];
+  const schedExtraFull = generateAmortizationSchedule(loan, paidWithExtra, extraOverrides, today);
+  assert.equal(schedExtraFull[0].status, 'Paid');
+  assert.equal(schedExtraFull[0].principal, 1900, 'Extra €1,000 must NOT be double-counted to €2,900');
+  assert.equal(schedExtraFull[0].outstandingBalance, 98100);
+
+  // When only the regular €1,200 was paid against an installment with extraPrincipal: 1000 -> Partial with €1,000 remaining.
+  const paidWithoutExtra: Transaction[] = [
+    { id: 'ex2', accountId: 'mort', date: '2026-11-01', description: 'Regular only', amount: 1200, principalAmount: 900, interestAmount: 300, loanInstallmentNumber: 1, category: 'Loan Payment', type: 'income', currency: 'EUR' },
+  ];
+  const schedExtraPartial = generateAmortizationSchedule(loan, paidWithoutExtra, extraOverrides, today);
+  assert.equal(schedExtraPartial[0].status, 'Partial');
+  assert.equal(schedExtraPartial[0].remainingAmount, 1000);
+  assert.equal(schedExtraPartial[0].remainingPrincipal, 1000);
+
+  // 8. Interest-only deferral partial vs full payment.
+  const ioOverrides = { 1: { status: 'Deferred' as const, deferralType: 'interest_only' as const } };
+  const ioPartialTx: Transaction[] = [
+    { id: 'io1', accountId: 'mort', date: '2026-11-01', description: 'Partial IO', amount: 100, principalAmount: 0, interestAmount: 100, loanInstallmentNumber: 1, category: 'Loan Payment', type: 'income', currency: 'EUR' },
+  ];
+  const schedIo = generateAmortizationSchedule(loan, ioPartialTx, ioOverrides, today);
+  assert.equal(schedIo[0].status, 'Partial');
+  assert.equal(schedIo[0].remainingAmount, 200);
+  assert.equal(schedIo[0].remainingInterest, 200);
+  assert.equal(schedIo[0].remainingPrincipal, 0);
+});
+
+test('REVIEW-003: Safe warrant remediation preserves legacy evidence for expired, withheld, cancelled, paid, and partial statuses', () => {
+  const today = d('2026-12-02');
+  const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 5000, currency: 'EUR' };
+  const statuses: Array<{ status: BillPayment['status']; paidAmount?: number; linkedTxId?: string }> = [
+    { status: 'expired' },
+    { status: 'withheld' },
+    { status: 'cancelled' },
+    { status: 'paid', linkedTxId: 'tx-paid' },
+    { status: 'partial', paidAmount: 400 },
+  ];
+
+  for (const scenario of statuses) {
+    const data = {
+      accounts: [chk],
+      transactions: scenario.linkedTxId
+        ? [{ id: scenario.linkedTxId, accountId: 'chk', date: '2026-10-15', description: 'Tax', amount: -1000, category: 'Taxes', type: 'expense', currency: 'EUR' }]
+        : [],
+      recurringTransactions: [],
+      billsAndPayments: [
+        {
+          id: 'warrant-tax-w1-tp1',
+          warrantId: 'w1',
+          description: 'Warrant tax',
+          amount: -1000,
+          paidAmount: scenario.paidAmount,
+          type: 'payment',
+          currency: 'EUR',
+          dueDate: '2026-10-15',
+          status: scenario.status,
+          resolvedDate: scenario.status !== 'partial' ? '2026-10-20' : undefined,
+          linkedTransactionId: scenario.linkedTxId,
+        },
+      ],
+      warrants: [{
+        id: 'w1', isin: 'BE01', name: 'Warrant', grantDate: '2026-01-01', quantity: 10, grantPrice: 10,
+        taxPayments: [{ id: 'tp1', label: 'Tax 1', percentage: 100, amount: 1000, dueDate: '2026-10-15', status: 'pending' }],
+      }],
+    } as unknown as FinancialData;
+
+    // Unconfirmed automatic repair MUST NOT destroy the legacy bill!
+    const unconfirmed = applySafeRemediations(data, { referenceDate: today });
+    assert.equal(unconfirmed.data.billsAndPayments.length, 1, `Unconfirmed repair must preserve legacy "${scenario.status}" bill`);
+    assert.equal(unconfirmed.data.warrants[0].taxPayments![0].status, 'pending');
+
+    // Discrepancy must still be surfaced on re-diagnosis.
+    const reDiag = diagnoseFinancialData(unconfirmed.data, today);
+    const mismatch = reDiag.findings.find(f => f.kind === 'legacy_expired_warrant_bill_mismatch');
+    assert.ok(mismatch, `Discrepancy for "${scenario.status}" must remain reviewable`);
+    assert.equal(mismatch!.classification, 'requires_confirmation');
+
+    // Approved repair resolves atomically (migrates status/evidence AND removes legacy bill).
+    const approved = applySafeRemediations(unconfirmed.data, { referenceDate: today, confirmedFindingIds: [mismatch!.id] });
+    const term = approved.data.warrants[0].taxPayments![0];
+    assert.equal(term.status, scenario.status);
+    if (scenario.paidAmount !== undefined) assert.equal(term.paidAmount, scenario.paidAmount);
+    if (scenario.linkedTxId) assert.equal(term.linkedTransactionId, scenario.linkedTxId);
+    assert.equal(approved.data.billsAndPayments.length, 0, 'Legacy bill removed atomically after transfer');
+    assert.equal(applySafeRemediations(approved.data, { referenceDate: today }).changesApplied, 0);
+  }
+
+  // Provably redundant legacy bill (both pending/unpaid) IS removed deterministically.
+  const redundantData = {
+    accounts: [chk],
+    transactions: [],
+    recurringTransactions: [],
+    billsAndPayments: [
+      { id: 'bill-tax-w1-tp1', warrantId: 'w1', description: 'Redundant', amount: -1000, type: 'payment', currency: 'EUR', dueDate: '2026-12-20', status: 'unpaid' },
+    ],
+    warrants: [{
+      id: 'w1', isin: 'BE01', name: 'Warrant', grantDate: '2026-01-01', quantity: 10, grantPrice: 10,
+      taxPayments: [{ id: 'tp1', label: 'Tax 1', percentage: 100, amount: 1000, dueDate: '2026-12-20', status: 'pending' }],
+    }],
+  } as unknown as FinancialData;
+  const cleaned = applySafeRemediations(redundantData, { referenceDate: today });
+  assert.equal(cleaned.changesApplied, 1);
+  assert.equal(cleaned.data.billsAndPayments.length, 0);
+});
+
+test('REVIEW-004: Explicit reconciliation link validation, edit-down partial reopening, deletion reopening, and transfer single-ownership', () => {
+  const today = d('2026-12-02');
+  const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 5000, currency: 'EUR', isPrimary: true };
+  const sav: Account = { id: 'sav', name: 'Savings', type: 'Savings', balance: 2000, currency: 'EUR' };
+
+  // 1. One-time bill €500 -> paid €500 -> edited to €100 (€400 open) -> deleted (€500 open).
+  const bill500: BillPayment = { id: 'b500', description: 'Insurance', amount: -500, type: 'payment', currency: 'EUR', dueDate: '2026-12-05', status: 'paid', accountId: 'chk', linkedTransactionId: 'tx500' };
+  const txFull: Transaction = { id: 'tx500', accountId: 'chk', date: '2026-12-01', description: 'Insurance', amount: -500, category: 'Insurance', type: 'expense', currency: 'EUR' };
+  const txEdited: Transaction = { ...txFull, amount: -100 };
+
+  const occPaid = buildOccurrences({ recurring: [], overrides: [], bills: [bill500], accounts: [chk], transactions: [txFull], from: d('2026-12-01'), to: d('2026-12-31'), today, includeSynthetic: false });
+  assert.equal(occPaid[0].status, 'paid');
+
+  const occEdited = buildOccurrences({ recurring: [], overrides: [], bills: [bill500], accounts: [chk], transactions: [txEdited], from: d('2026-12-01'), to: d('2026-12-31'), today, includeSynthetic: false });
+  assert.equal(occEdited[0].status, 'upcoming', 'Editing linked €500 tx down to €100 must reopen remaining obligation');
+  assert.equal(occEdited[0].allocatedAmount, 100);
+  assert.equal(occEdited[0].amount, 400);
+
+  const crudEdited = reconcileLinkedObligationsOnTxChange([bill500], [], [txEdited], [], [chk]);
+  assert.equal(crudEdited.bills[0].status, 'partial');
+  assert.equal(crudEdited.bills[0].paidAmount, 100);
+
+  const occDeleted = buildOccurrences({ recurring: [], overrides: [], bills: [bill500], accounts: [chk], transactions: [], from: d('2026-12-01'), to: d('2026-12-31'), today, includeSynthetic: false });
+  assert.equal(occDeleted[0].status, 'upcoming');
+  assert.equal(occDeleted[0].amount, 500);
+
+  const crudDeleted = reconcileLinkedObligationsOnTxChange(crudEdited.bills, [], [], ['tx500'], [chk]);
+  assert.equal(crudDeleted.bills[0].status, 'unpaid');
+  assert.equal(crudDeleted.bills[0].linkedTransactionId, undefined);
+
+  // 2. Recurring, Warrant, and Transfer obligations follow the exact same edit-down and delete-reopen lifecycle.
+  const rt500: RecurringTransaction = {
+    id: 'rt500', accountId: 'chk', description: 'Club', amount: 500, type: 'expense', currency: 'EUR',
+    frequency: 'monthly', startDate: '2026-12-05', nextDueDate: '2026-12-05', weekendAdjustment: 'on',
+  };
+  const txRt100: Transaction = {
+    id: 'tx-rt', accountId: 'chk', date: '2026-12-02', description: 'Club', amount: -100, category: 'Other', type: 'expense', currency: 'EUR',
+    recurringSourceId: 'rt500', recurringOccurrenceDate: '2026-12-05',
+  };
+  const occRtEdit = buildOccurrences({ recurring: [rt500], overrides: [], bills: [], accounts: [chk], transactions: [txRt100], from: d('2026-12-01'), to: d('2026-12-31'), today, includeSynthetic: false });
+  assert.equal(occRtEdit[0].status, 'upcoming');
+  assert.equal(occRtEdit[0].amount, 400);
+
+  const w500: Warrant = {
+    id: 'w500', isin: 'BE5', name: 'Grant', grantDate: '2026-01-01', quantity: 10, grantPrice: 10,
+    taxPayments: [
+      { id: 'tp-tx', label: 'Paid Tax', percentage: 50, amount: 500, dueDate: '2026-12-05', status: 'paid', accountId: 'chk', linkedTransactionId: 'tx-w' },
+      { id: 'tp-wh', label: 'Withheld Tax', percentage: 50, amount: 500, dueDate: '2026-12-05', status: 'withheld', accountId: 'chk' },
+    ],
+  };
+  const txW100: Transaction = { id: 'tx-w', accountId: 'chk', date: '2026-12-01', description: 'Warrant tax', amount: -100, category: 'Taxes', type: 'expense', currency: 'EUR' };
+  const wEdit = reconcileLinkedObligationsOnTxChange([], [w500], [txW100], [], [chk]);
+  assert.equal(wEdit.warrants[0].taxPayments![0].status, 'partial');
+  assert.equal(wEdit.warrants[0].taxPayments![0].paidAmount, 100);
+  assert.equal(wEdit.warrants[0].taxPayments![1].status, 'withheld', 'Manual withheld terminal state must NEVER reopen');
+
+  const wDel = reconcileLinkedObligationsOnTxChange([], wEdit.warrants, [], ['tx-w'], [chk]);
+  assert.equal(wDel.warrants[0].taxPayments![0].status, 'pending');
+  assert.equal(wDel.warrants[0].taxPayments![1].status, 'withheld');
+
+  // 3. Invalid explicit links (wrong account, wrong currency, wrong direction, pending, reversed) are rejected.
+  const badTxs: Transaction[] = [
+    { id: 'bad-acc', accountId: 'sav', date: '2026-12-01', description: 'Wrong acc', amount: -500, category: 'Other', type: 'expense', currency: 'EUR' },
+    { id: 'bad-cur', accountId: 'chk', date: '2026-12-01', description: 'Wrong cur', amount: -500, category: 'Other', type: 'expense', currency: 'USD' },
+    { id: 'bad-dir', accountId: 'chk', date: '2026-12-01', description: 'Wrong dir', amount: 500, category: 'Income', type: 'income', currency: 'EUR' },
+    { id: 'bad-pend', accountId: 'chk', date: '2026-12-01', description: 'Pending', amount: -500, category: 'Other', type: 'expense', currency: 'EUR', isPending: true },
+    { id: 'bad-rev', accountId: 'chk', date: '2026-12-01', description: 'Reversed', amount: -500, category: 'Other', type: 'expense', currency: 'EUR', isReversed: true },
+  ];
+  for (const bad of badTxs) {
+    const b: BillPayment = { ...bill500, linkedTransactionId: bad.id };
+    const occs = buildOccurrences({ recurring: [], overrides: [], bills: [b], accounts: [chk, sav], transactions: [bad], from: d('2026-12-01'), to: d('2026-12-31'), today, includeSynthetic: false });
+    assert.equal(occs[0].status, 'upcoming', `Invalid explicit link (${bad.id}) must NOT settle bill`);
+    assert.equal(occs[0].amount, 500);
+  }
+
+  // 4. Both sides of the same transfer cannot settle two unrelated obligations.
+  const xferBillA: BillPayment = { id: 'xb1', description: 'Save A', amount: -500, type: 'transfer', currency: 'EUR', dueDate: '2026-12-02', status: 'unpaid', accountId: 'chk', toAccountId: 'sav', linkedTransactionId: 'x-out' };
+  const xferBillB: BillPayment = { id: 'xb2', description: 'Save B', amount: -500, type: 'transfer', currency: 'EUR', dueDate: '2026-12-02', status: 'unpaid', accountId: 'chk', toAccountId: 'sav', linkedTransactionId: 'x-in' };
+  const xferTxs: Transaction[] = [
+    { id: 'x-out', accountId: 'chk', date: '2026-12-02', description: 'Transfer', amount: -500, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'x-shared' },
+    { id: 'x-in', accountId: 'sav', date: '2026-12-02', description: 'Transfer', amount: 500, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'x-shared' },
+  ];
+  const xOccs = buildOccurrences({ recurring: [], overrides: [], bills: [xferBillA, xferBillB], accounts: [chk, sav], transactions: xferTxs, from: d('2026-12-01'), to: d('2026-12-31'), today, includeSynthetic: false });
+  assert.equal(xOccs.filter(o => o.status === 'paid').length, 1, 'One transfer must settle at most one obligation, never both legs separately');
+});
+
+test('REVIEW-005 & REVIEW-006: Older unpaid credit card statements, opening carry-forward, and strict settlement classification', () => {
+  const today = d('2026-12-02');
+  const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 5000, currency: 'EUR', isPrimary: true };
+  const sav: Account = { id: 'sav', name: 'Savings', type: 'Savings', balance: 3000, currency: 'EUR' };
+  const inv: Account = { id: 'inv', name: 'Brokerage', type: 'Investment', balance: 10000, currency: 'EUR' };
+  const card: Account = {
+    id: 'cc', name: 'Card', type: 'Credit Card', balance: -300, currency: 'EUR',
+    statementStartDate: 19, paymentDate: 1, settlementAccountId: 'chk',
+  };
+  const accounts = [chk, sav, inv, card];
+
+  // REVIEW-005: Unpaid statement 2 cycles older than `previous` (Aug 19 - Sep 18, due Oct 1) is NOT dropped!
+  const oldSpend: Transaction[] = [
+    { id: 'old1', accountId: 'cc', date: '2026-09-05', description: 'Old hotel', amount: -300, category: 'Travel', type: 'expense', currency: 'EUR' },
+  ];
+  const syn = generateSyntheticCreditCardPayments(accounts, oldSpend, today);
+  assert.equal(syn.length, 1, 'Unpaid historical statement older than previous must emit synthetic payment');
+  assert.equal(syn[0].amount, 300);
+  assert.equal(syn[0].nextDueDate, '2026-10-01');
+
+  // Explicit overdue policy in Forecast: 'all' projects on today, 'window' discloses in excludedOverdueOccurrences!
+  const projAll = forecastFromData({ recurring: [], overrides: [], bills: [], accounts, transactions: oldSpend }, [chk], [], [], today, d('2027-01-15'), identityConvert, undefined, { overduePolicy: 'all' });
+  assert.equal(projAll.days[0].byAccount.chk, 4700);
+  const projWin = forecastFromData({ recurring: [], overrides: [], bills: [], accounts, transactions: oldSpend }, [chk], [], [], today, d('2027-01-15'), identityConvert, undefined, { overduePolicy: 'window', overdueLookbackDays: 7 });
+  assert.equal(projWin.excludedOverdueOccurrences?.some(o => o.sourceId === syn[0].id && o.amount === 300), true);
+
+  // Pre-60-month lookback opening carry-forward: charge 7 years ago -> tracked as openingDebt, settled first in FIFO!
+  const ancientTxs: Transaction[] = [
+    { id: 'anc1', accountId: 'cc', date: '2019-05-10', description: 'Ancient debt', amount: -400, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 'anc-pay-o', accountId: 'chk', date: '2026-11-20', description: 'Pay arrears', amount: -150, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'xanc' },
+    { id: 'anc-pay-i', accountId: 'cc', date: '2026-11-20', description: 'Pay arrears', amount: 150, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'xanc' },
+  ];
+  const recAncient = reconcileCreditCardStatements(card, ancientTxs, today, convertCurrency, accounts)!;
+  assert.equal(recAncient.openingDebt, 250, '€400 pre-window debt minus €150 FIFO payment = €250 openingDebt');
+
+  // REVIEW-006: Negative & positive settlement classification tests
+  const accountsById = new Map(accounts.map(a => [a.id, a]));
+  const negativeTxs: Transaction[] = [
+    // Spend on card
+    { id: 'sp1', accountId: 'cc', date: '2026-11-05', description: 'Store', amount: -500, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    // Negative 1: Single-sided xfer-* with Shopping category (MUST NOT settle!)
+    { id: 'neg-orphan', accountId: 'cc', date: '2026-11-20', description: 'Orphan xfer', amount: 500, category: 'Shopping', type: 'income', currency: 'EUR', transferId: 'xfer-orphan-99' },
+    // Negative 2: Cash advance transfer Card -> Checking (MUST increase debt, NOT act as reversal!)
+    { id: 'neg-ca-o', accountId: 'cc', date: '2026-11-10', description: 'Cash advance', amount: -200, category: 'Cash Advance', type: 'expense', currency: 'EUR', transferId: 'x-ca' },
+    { id: 'neg-ca-i', accountId: 'chk', date: '2026-11-10', description: 'Cash advance', amount: 200, category: 'Cash Advance', type: 'income', currency: 'EUR', transferId: 'x-ca' },
+    // Negative 3: Transfer from Investment without settlement category (MUST NOT auto-classify as settlement)
+    { id: 'neg-inv-o', accountId: 'inv', date: '2026-11-25', description: 'Broker xfer', amount: -100, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'x-inv' },
+    { id: 'neg-inv-i', accountId: 'cc', date: '2026-11-25', description: 'Broker xfer', amount: 100, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'x-inv' },
+    // Negative 4: Pending bank settlement (MUST NOT settle actual statement!)
+    { id: 'neg-pend-o', accountId: 'chk', date: '2026-12-01', description: 'Pending CC', amount: -300, category: 'Credit Card Settlement', type: 'expense', currency: 'EUR', transferId: 'x-pend', isPending: true },
+    { id: 'neg-pend-i', accountId: 'cc', date: '2026-12-01', description: 'Pending CC', amount: 300, category: 'Credit Card Settlement', type: 'income', currency: 'EUR', transferId: 'x-pend', isPending: true },
+  ];
+  const txByXfer = new Map<string, Transaction[]>();
+  negativeTxs.forEach(t => { if (t.transferId) txByXfer.set(t.transferId, [...(txByXfer.get(t.transferId) ?? []), t]); });
+  assert.equal(classifyCreditCardSettlementTransaction(negativeTxs[1], card, txByXfer, accountsById), null);
+  assert.equal(classifyCreditCardSettlementTransaction(negativeTxs[2], card, txByXfer, accountsById), null);
+  assert.equal(classifyCreditCardSettlementTransaction(negativeTxs[5], card, txByXfer, accountsById), null);
+  assert.equal(classifyCreditCardSettlementTransaction(negativeTxs[7], card, txByXfer, accountsById), null);
+
+  // Positive: Legitimate settlement from an alternative Savings funding account IS accepted!
+  const altSettleTxs: Transaction[] = [
+    { id: 'sp2', accountId: 'cc', date: '2026-11-05', description: 'Store', amount: -400, category: 'Shopping', type: 'expense', currency: 'EUR' },
+    { id: 'alt-o', accountId: 'sav', date: '2026-12-01', description: 'Pay card from savings', amount: -400, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'x-alt' },
+    { id: 'alt-i', accountId: 'cc', date: '2026-12-01', description: 'Pay card from savings', amount: 400, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'x-alt' },
+  ];
+  const recAlt = reconcileCreditCardStatements(card, altSettleTxs, today, convertCurrency, accounts)!;
+  assert.equal(recAlt.previous.amountPaid, 400);
+  assert.equal(recAlt.previous.remainingDue, 0);
+});
+
+test('Section 2 Edge Cases: Split-date future transfers, horizon independence, pending bank sync, mixed split/combined balances', () => {
+  const today = d('2026-12-02');
+  const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 4500, currency: 'EUR', isPrimary: true };
+  const sav: Account = { id: 'sav', name: 'Savings', type: 'Savings', balance: 2500, currency: 'EUR' };
+
+  // 1. Future transfer legs with DIFFERENT effective dates (Dec 10 debit -500, Dec 12 credit +500) must NOT collapse onto Dec 10!
+  const splitDateTxs: Transaction[] = [
+    { id: 'sd-o', accountId: 'chk', date: '2026-12-10', description: 'Wire', amount: -500, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'x-wire' },
+    { id: 'sd-i', accountId: 'sav', date: '2026-12-12', description: 'Wire', amount: 500, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'x-wire' },
+  ];
+  const projWire = forecastFromData(
+    { recurring: [], overrides: [], bills: [], accounts: [chk, sav], transactions: splitDateTxs },
+    [chk, sav], [], [], today, d('2026-12-15'), identityConvert,
+  );
+  // Start balances unwind future legs: chk = 4500 - (-500) = 5000, sav = 2500 - 500 = 2000 (total 7000).
+  assert.equal(projWire.startByAccount.chk, 5000);
+  assert.equal(projWire.startByAccount.sav, 2000);
+  const dec10 = projWire.days.find(day => day.date === '2026-12-10')!;
+  const dec11 = projWire.days.find(day => day.date === '2026-12-11')!;
+  const dec12 = projWire.days.find(day => day.date === '2026-12-12')!;
+  assert.equal(dec10.byAccount.chk, 4500);
+  assert.equal(dec10.byAccount.sav, 2000, 'Dec 12 credit must NOT be collapsed onto Dec 10');
+  assert.equal(dec11.total, 6500, 'Funds in transit reflected on Dec 11');
+  assert.equal(dec12.byAccount.sav, 2500);
+  assert.equal(dec12.total, 7000);
+
+  // 2. Forecast horizon independence: 3M vs 1Y produce IDENTICAL daily balances on every overlapping date,
+  // even when a confirmed future transaction lands 2 days past the 3M horizon paying an occurrence on 3M end!
+  const rtRent: RecurringTransaction = {
+    id: 'rt-rent', accountId: 'chk', description: 'Rent', amount: 1000, type: 'expense', currency: 'EUR',
+    frequency: 'monthly', startDate: '2026-12-02', nextDueDate: '2027-01-02', weekendAdjustment: 'on',
+  };
+  const txAfter3M: Transaction = {
+    id: 'tx-after-3m', accountId: 'chk', date: '2027-03-04', description: 'Rent', amount: -1000, category: 'Housing', type: 'expense', currency: 'EUR',
+    recurringSourceId: 'rt-rent', recurringOccurrenceDate: '2027-03-02',
+  };
+  const chkH: Account = { ...chk, balance: 9000 }; // Includes future -1000
+  const proj3M = forecastFromData({ recurring: [rtRent], overrides: [], bills: [], accounts: [chkH], transactions: [txAfter3M] }, [chkH], [], [], today, d('2027-03-02'), identityConvert);
+  const proj1Y = forecastFromData({ recurring: [rtRent], overrides: [], bills: [], accounts: [chkH], transactions: [txAfter3M] }, [chkH], [], [], today, d('2027-12-02'), identityConvert);
+  for (let i = 0; i < proj3M.days.length; i++) {
+    assert.equal(proj3M.days[i].total, proj1Y.days[i].total, `Horizon mismatch on ${proj3M.days[i].date}`);
+  }
+
+  // 3. Pending Enable Banking transaction flagged `isPending: true` and excluded from actual balance & settlement.
+  const mappedPending = mapEnableBankingTransaction(
+    {
+      entry_reference: 'eb-pdng-1',
+      status: 'PDNG',
+      booking_date: '2026-12-02',
+      transaction_amount: { amount: '120.00', currency: 'EUR' },
+      credit_debit_indicator: 'DBIT',
+      remittance_information_unstructured: 'Pending Hotel Hold',
+    },
+    { linkedAccountId: 'chk', providerAccountId: 'p1', currency: 'EUR', connectionId: 'c1' },
+  );
+  assert.equal(mappedPending?.isPending, true);
+
+  // 4. Mixed split, combined, and ordinary transactions preserve exact balance effects (no double counting).
+  const mixedAcc: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 1000, currency: 'EUR' };
+  const mixedLedger: Transaction[] = [
+    // Future ordinary: -100
+    { id: 'm-ord', accountId: 'chk', date: '2026-12-10', description: 'Ord', amount: -100, category: 'Food', type: 'expense', currency: 'EUR' },
+    // Future split parent (-200) + children (-120, -80) -> net balance effect is -200 (NOT -400!)
+    { id: 'm-sp', accountId: 'chk', date: '2026-12-11', description: 'Split', amount: -200, category: 'Split', type: 'expense', currency: 'EUR', isSplitParent: true },
+    { id: 'm-sc1', accountId: 'chk', date: '2026-12-11', description: 'Part 1', amount: -120, category: 'Food', type: 'expense', currency: 'EUR', parentTransactionId: 'm-sp' },
+    { id: 'm-sc2', accountId: 'chk', date: '2026-12-11', description: 'Part 2', amount: -80, category: 'Home', type: 'expense', currency: 'EUR', parentTransactionId: 'm-sp' },
+    // Future combined parent (-300) + underlying (-150, -150) -> net balance effect is -300 (NOT -600!)
+    { id: 'm-cp', accountId: 'chk', date: '2026-12-12', description: 'Comb', amount: -300, category: 'Shopping', type: 'expense', currency: 'EUR', isCombinedParent: true },
+    { id: 'm-cc1', accountId: 'chk', date: '2026-12-12', description: 'Leg 1', amount: -150, category: 'Shopping', type: 'expense', currency: 'EUR', parentTransactionId: 'm-cp' },
+    { id: 'm-cc2', accountId: 'chk', date: '2026-12-12', description: 'Leg 2', amount: -150, category: 'Shopping', type: 'expense', currency: 'EUR', parentTransactionId: 'm-cp' },
+  ];
+  // Total future balance effect = -100 + -200 + -300 = -600 -> asOfAccountBalance = 1000 - (-600) = 1600!
+  assert.equal(asOfAccountBalance(mixedAcc, mixedLedger, '2026-12-02'), 1600);
+  const deltas = buildDailyBalanceDeltas([mixedAcc], mixedLedger, '2026-12-15', v => v);
+  assert.equal(deltas.get('2026-12-11')!.get('chk'), -200);
+  assert.equal(deltas.get('2026-12-12')!.get('chk'), -300);
+});
+
+test('Section 3 Follow-Ups 1–4: Calendar overdue parity, Net Worth Bridge loan interest, Backend lowBalance parity, and Debt Payoff stuck detection', () => {
+  const today = d('2026-12-02');
+  const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 5000, currency: 'EUR', isPrimary: true };
+
+  // Follow-up 1: Calendar header summarize(..., OVERDUE_DAYS) === overdueInWindow(..., OVERDUE_DAYS) === groupUpcoming(..., OVERDUE_DAYS).
+  const billsFU1: BillPayment[] = [
+    { id: 'b-recent', description: 'Recent overdue', amount: -100, type: 'payment', currency: 'EUR', dueDate: '2026-11-29', status: 'unpaid', accountId: 'chk' },
+    { id: 'b-old', description: 'Old overdue', amount: -250, type: 'payment', currency: 'EUR', dueDate: '2026-10-01', status: 'unpaid', accountId: 'chk' },
+  ];
+  const occsFU1 = buildOccurrences({ recurring: [], overrides: [], bills: billsFU1, accounts: [chk], transactions: [], from: d('2026-11-20'), to: d('2027-01-10'), today, overdueDays: OVERDUE_DAYS, includeSynthetic: false });
+  const sumFU1 = summarize(occsFU1, today, identityConvert, 30, OVERDUE_DAYS);
+  const bannerFU1 = overdueInWindow(occsFU1, today, OVERDUE_DAYS);
+  const groupsFU1 = groupUpcoming(occsFU1, today, identityConvert, OVERDUE_DAYS);
+  assert.equal(sumFU1.overdueCount, 1);
+  assert.equal(bannerFU1.length, 1);
+  assert.equal(groupsFU1.find(g => g.id === 'overdue')?.items.length, 1);
+
+  // Follow-up 2: buildNetWorthBridge decomposes internal Checking -> Loan interest (-€550) & Lending -> Checking interest (+€200).
+  const loan: Account = { id: 'loan', name: 'Mortgage', type: 'Loan', balance: -99350, currency: 'EUR' };
+  const lend: Account = { id: 'lend', name: 'Family Loan', type: 'Lending', balance: 9000, currency: 'EUR' };
+  const bridgeTxs: Transaction[] = [
+    // Checking -1200 -> Loan +1200 (principal 650, interest 550) => net worth change = -550!
+    { id: 'bl-o', accountId: 'chk', date: '2026-11-15', description: 'Mortgage', amount: -1200, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'x-mort' },
+    { id: 'bl-i', accountId: 'loan', date: '2026-11-15', description: 'Mortgage', amount: 1200, principalAmount: 650, interestAmount: 550, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'x-mort' },
+    // Lending -1200 (principal 1000, interest 200) -> Checking +1200 => net worth change = +200!
+    { id: 'bd-o', accountId: 'lend', date: '2026-11-20', description: 'Repayment', amount: -1200, principalAmount: 1000, interestAmount: 200, category: 'Transfer', type: 'expense', currency: 'EUR', transferId: 'x-lend' },
+    { id: 'bd-i', accountId: 'chk', date: '2026-11-20', description: 'Repayment', amount: 1200, category: 'Transfer', type: 'income', currency: 'EUR', transferId: 'x-lend' },
+  ];
+  const accountTypes = new Map<string, Account['type']>([['chk', 'Checking'], ['loan', 'Loan'], ['lend', 'Lending']]);
+  const endNetWorth = 5000 - 99350 + 9000; // -85,350
+  const bridge = buildNetWorthBridge({
+    transactions: bridgeTxs,
+    selectedAccountIds: ['chk', 'loan', 'lend'],
+    netWorth: endNetWorth,
+    netWorthIsAsOfToday: true,
+    start: d('2026-11-01'),
+    end: today,
+    today,
+    accountTypes,
+    convert: identityConvert,
+  });
+  assert.equal(bridge.steps.find(s => s.kind === 'spending')?.amount, -550);
+  assert.equal(bridge.steps.find(s => s.kind === 'income')?.amount, 200);
+  assert.equal(bridge.change, -350);
+  assert.equal(bridge.startValue, endNetWorth - (-350), 'Start + Steps === End exactly');
+
+  // Follow-up 3: Backend lowBalanceAlerts parity with frontend Forecast (reconciliation + synthetic card & loan schedules).
+  const ccCard: Account = { id: 'cc', name: 'Card', type: 'Credit Card', balance: -800, currency: 'EUR', statementStartDate: 1, paymentDate: 5, settlementAccountId: 'chk' };
+  const serverBlobCC = {
+    preferences: { currency: 'EUR' },
+    accounts: [{ id: 'chk', name: 'Checking', type: 'Checking', balance: 600, currency: 'EUR' }, ccCard],
+    transactions: [
+      // Nov 1 - Nov 30 statement: -800 due Dec 5 -> takes checking 600 -> -200 (< 0 floor)!
+      { id: 'cc-s1', accountId: 'cc', date: '2026-11-10', description: 'Flight', amount: -800, category: 'Travel', type: 'expense', currency: 'EUR' },
+    ],
+    recurringTransactions: [],
+    billsAndPayments: [],
+    warrants: [],
+  };
+  const ccAlerts = evaluateAlerts(serverBlobCC, { ...DEFAULT_RULES, lowBalanceFloor: 0, lowBalanceDays: 7 }, today);
+  assert.equal(ccAlerts.filter(a => a.kind === 'lowBalance').length, 1, 'Backend lowBalanceAlerts must include unpaid synthetic credit card settlement');
+
+  // Already-paid recurring item must NOT fire a false backend lowBalance alert!
+  const serverBlobPaidRec = {
+    preferences: { currency: 'EUR' },
+    accounts: [{ id: 'chk', name: 'Checking', type: 'Checking', balance: 600, currency: 'EUR' }],
+    transactions: [
+      { id: 'rt-paid', accountId: 'chk', date: '2026-12-02', description: 'Rent', amount: -800, category: 'Housing', type: 'expense', currency: 'EUR', recurringSourceId: 'r1', recurringOccurrenceDate: '2026-12-04' },
+    ],
+    recurringTransactions: [
+      { id: 'r1', accountId: 'chk', description: 'Rent', amount: 800, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-11-04', nextDueDate: '2026-12-04', weekendAdjustment: 'on' },
+    ],
+    billsAndPayments: [],
+    warrants: [],
+  };
+  const paidRecAlerts = evaluateAlerts(serverBlobPaidRec, { ...DEFAULT_RULES, lowBalanceFloor: 0, lowBalanceDays: 7 }, today);
+  assert.equal(paidRecAlerts.filter(a => a.kind === 'lowBalance').length, 0, 'Already-paid recurring occurrence must NOT trigger false lowBalance alert');
+
+  // Unpaid synthetic loan installment due in 3 days fires backend lowBalance alert!
+  const serverBlobLoan = {
+    preferences: { currency: 'EUR' },
+    accounts: [
+      { id: 'chk', name: 'Checking', type: 'Checking', balance: 800, currency: 'EUR' },
+      { id: 'ln', name: 'Auto Loan', type: 'Loan', balance: -10000, currency: 'EUR', principalAmount: 10000, interestRate: 6, duration: 12, loanStartDate: '2026-11-05', monthlyPayment: 900, linkedAccountId: 'chk' },
+    ],
+    transactions: [],
+    recurringTransactions: [],
+    billsAndPayments: [],
+    warrants: [],
+  };
+  const loanAlerts = evaluateAlerts(serverBlobLoan, { ...DEFAULT_RULES, lowBalanceFloor: 0, lowBalanceDays: 7 }, today);
+  assert.equal(loanAlerts.filter(a => a.kind === 'lowBalance').length, 1, 'Backend lowBalanceAlerts must include unpaid synthetic loan installment');
+
+  // Follow-up 4: Debt Payoff stuck detection when extra > 0 is still insufficient to cover interest.
+  const stuckWithExtra = simulatePlan([{ id: 'd1', name: 'High APR', balance: 10000, rate: 24, minimum: 100 }], 50, 'avalanche', today);
+  assert.equal(stuckWithExtra.months, null);
+  assert.deepEqual(stuckWithExtra.stuck, ['d1'], '€150 total payment < €200 monthly interest must flag stuck even when extra > 0');
+
+  const unstuckWithExtra = simulatePlan([{ id: 'd1', name: 'High APR', balance: 10000, rate: 24, minimum: 100 }], 200, 'avalanche', today);
+  assert.ok(unstuckWithExtra.months !== null && unstuckWithExtra.months > 0);
+  assert.deepEqual(unstuckWithExtra.stuck, [], 'Sufficient extra payment clears stuck status');
 });
