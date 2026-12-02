@@ -55,7 +55,7 @@ const shortDay = (date: string) => parseLocalDate(date).toLocaleDateString(undef
 const Subscriptions: React.FC = () => {
   const { transactions } = useTransactionsContext();
   const { accounts } = useAccountsContext();
-  const { recurringTransactions, saveRecurringTransaction, deleteRecurringTransaction, memberships, saveMembership, deleteMembership } = useScheduleContext();
+  const { recurringTransactions, recurringTransactionOverrides, saveRecurringTransaction, deleteRecurringTransaction, memberships, saveMembership, deleteMembership } = useScheduleContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
   const isPhone = useIsMobile();
@@ -100,8 +100,12 @@ const Subscriptions: React.FC = () => {
   );
   const stopped = useMemo(() => [...paused, ...cancelled], [paused, cancelled]);
 
-  const totals = useMemo(() => serviceTotals(active, today, convert), [active, today]);
-  const coming = useMemo(() => renewals(active, today, convert), [active, today]);
+  const renewalOptions = useMemo(
+    () => ({ transactions, overrides: recurringTransactionOverrides, accounts }),
+    [transactions, recurringTransactionOverrides, accounts]
+  );
+  const totals = useMemo(() => serviceTotals(active, today, convert, renewalOptions), [active, today, renewalOptions]);
+  const coming = useMemo(() => renewals(active, today, convert, 30, renewalOptions), [active, today, renewalOptions]);
   const saved = useMemo(() => savedByPausing(paused, convert), [paused]);
   const expiring = useMemo(() => expiringCards(memberships, today), [memberships, today]);
   const changes = useMemo(() => priceChanges(active, transactions, ignored), [active, transactions, ignored]);

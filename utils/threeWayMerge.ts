@@ -31,8 +31,8 @@ export const getItemKey = (v: unknown): string | null => {
   if (typeof v.recurringTransactionId === 'string' && typeof v.originalDate === 'string') {
     return `${v.recurringTransactionId}::${v.originalDate}`;
   }
-  // Composite key: Price history entries (date + numeric price)
-  if (typeof v.date === 'string' && typeof v.price === 'number') {
+  // Composite key: Price history entries (date + numeric price, no entity id/symbol)
+  if (typeof v.date === 'string' && typeof v.price === 'number' && typeof v.id !== 'string' && typeof v.symbol !== 'string') {
     return v.date;
   }
   // Composite key: RuleRunBackup entries in ruleExecutionHistory (batchId || id || timestamp)

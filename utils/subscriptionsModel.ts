@@ -1,6 +1,6 @@
-import type { Currency, Membership, RecurrenceFrequency, RecurringTransaction, Transaction } from '../types';
+import type { Account, Currency, Membership, RecurrenceFrequency, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
 import { advanceRecurrenceDate, convertCurrency, parseLocalDate, round2, safeAdd, toLocalISOString } from '../utils';
-import { addDays, iso, monthlyEquivalent, nextDates, type Converter } from './scheduleModel';
+import { addDays, buildOccurrences, isOpen, iso, monthlyEquivalent, type Converter } from './scheduleModel';
 
 /*
  * Subscriptions model: spotting subscriptions in your transactions, and the figures on the page.
@@ -254,23 +254,67 @@ export interface ServiceTotals { monthly: number; yearly: number; count: number;
 
 export interface Renewal { service: RecurringTransaction; date: string; amount: number }
 
-/** Every payment in the next `days` days, soonest first (D-028). */
-export const renewals = (active: RecurringTransaction[], today: Date, convert: Converter, days = 30): Renewal[] => {
-  const end = iso(addDays(today, days));
-  return active
-    .flatMap(service => nextDates(service, today, 40).filter(date => date <= end).map(date => ({ service, date, amount: convert(Math.abs(service.amount), service.currency) })))
-    .sort((a, b) => (a.date < b.date ? -1 : 1));
+export interface RenewalOptions {
+  transactions?: Transaction[];
+  overrides?: RecurringTransactionOverride[];
+  accounts?: Account[];
+}
+
+/**
+ * Every open upcoming renewal in the next `days` days, soonest first (D-028, AUD-006).
+ * Derived from the canonical occurrence & reconciliation engine so already-paid cycles,
+ * skipped overrides, and overridden amounts/dates are accurately reflected.
+ */
+export const renewals = (
+  active: RecurringTransaction[],
+  today: Date,
+  convert: Converter,
+  days = 30,
+  options: RenewalOptions = {},
+): Renewal[] => {
+  const to = addDays(today, days);
+  const byId = new Map(active.map(rt => [rt.id, rt]));
+  const occurrences = buildOccurrences({
+    recurring: active,
+    overrides: options.overrides ?? [],
+    bills: [],
+    accounts: options.accounts ?? [],
+    transactions: options.transactions ?? [],
+    from: today,
+    to,
+    today,
+    overdueDays: 0,
+    includeSynthetic: false,
+  });
+
+  const todayStr = iso(today);
+  const endStr = iso(to);
+  return occurrences
+    .filter(o => isOpen(o) && o.date >= todayStr && o.date <= endStr)
+    .map(o => ({
+      service: o.series ?? byId.get(o.sourceId)!,
+      date: o.date,
+      amount: convert(o.amount, o.currency),
+    }))
+    .filter(item => !!item.service)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.service.id.localeCompare(b.service.id)));
 };
 
-export const serviceTotals = (active: RecurringTransaction[], today: Date, convert: Converter): ServiceTotals => {
+export const serviceTotals = (
+  active: RecurringTransaction[],
+  today: Date,
+  convert: Converter,
+  options: RenewalOptions = {},
+): ServiceTotals => {
   const monthly = round2(active.reduce((sum, rt) => safeAdd(sum, convert(monthlyEquivalent(rt), rt.currency)), 0));
   const soon = iso(addDays(today, 7));
-  const coming = renewals(active, today, convert);
+  const coming = renewals(active, today, convert, 30, options);
+  const dueSoonIds = new Set(coming.filter(item => item.date <= soon).map(item => item.service.id));
   return {
     monthly,
     yearly: round2(monthly * 12),
     count: active.length,
-    dueSoon: active.filter(rt => rt.nextDueDate >= iso(today) && rt.nextDueDate <= soon).length,
+    dueSoon: dueSoonIds.size,
     renewing: round2(coming.reduce((sum, item) => safeAdd(sum, item.amount), 0)),
     renewingCount: coming.length,
   };

@@ -108,7 +108,7 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
   const netYield = value > 0 && account.isRental ? ((rent12 - storedYearly - assetMoney.costs12Total) / value) * 100 : 0;
 
   const loanSchedule = useMemo(() => (loan ? generateAmortizationSchedule(loan, props.transactions, props.loanOverrides[loan.id] || {}) : []), [loan, props.transactions, props.loanOverrides]);
-  const interestPaid = loanSchedule.filter(item => item.status === 'Paid').reduce((sum, item) => sum + item.interest, 0);
+  const interestPaid = loanSchedule.reduce((sum, item) => sum + (item.status === 'Paid' ? item.interest : item.status === 'Partial' ? (item.actualInterest ?? 0) : 0), 0);
 
   const valueChart = useMemo(() => {
     const known = [

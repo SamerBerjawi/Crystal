@@ -1,6 +1,7 @@
 import type { Account, BillPayment, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
-import { convertToMain, expandRecurringOccurrences, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
-import { resolveRealTodayBalance } from './accountDetailModel';
+import { convertToMain, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
+import { asOfAccountBalance, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect } from './balanceEngine';
+import { buildOccurrences, isOpen, matchPaid, OVERDUE_DAYS } from './scheduleModel';
 
 const INCOME_LOOKAHEAD_DAYS = 62;
 const DAY_MS = 86_400_000;
@@ -52,51 +53,116 @@ export function computeSafeToSpend({ accounts, transactions, recurringItems, bil
   const todayStr = toLocalISOString(today);
   const spending = spendingAccounts(accounts);
   const ids = new Set(spending.map(account => account.id));
+  const accountsById = new Map(accounts.map(account => [account.id, account]));
+  const splitParentIds = collectSplitParentIds(transactions);
 
   const cash = spending.reduce((sum, account) => {
-    const balance = resolveRealTodayBalance(account, transactions.filter(tx => tx.accountId === account.id), { referenceDate: today });
+    const balance = asOfAccountBalance(account, transactions, todayStr, undefined, splitParentIds);
     return safeAdd(sum, convertToMain(balance, account.currency));
   }, 0);
 
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
   const lookahead = new Date(today);
   lookahead.setDate(lookahead.getDate() + INCOME_LOOKAHEAD_DAYS);
+  const lookaheadStr = toLocalISOString(lookahead);
 
-  const activeRecurring = recurringItems.filter(item => !item.pausedAt);
+  // Build canonical reconciled occurrences (excluding already-paid items and terminal warrant taxes).
+  // `recurringItems` may already include synthetic loan/card payments from callers, so `includeSynthetic: false`.
+  const occurrences = buildOccurrences({
+    recurring: recurringItems,
+    overrides,
+    bills,
+    accounts,
+    transactions,
+    from: today,
+    to: lookahead,
+    today,
+    overdueDays: OVERDUE_DAYS,
+    includeSynthetic: false,
+  });
 
-  const incomeDates = [
-    ...activeRecurring
-      .filter(item => item.type === 'income' && ids.has(item.accountId))
-      .flatMap(item => expandRecurringOccurrences(item, tomorrow, lookahead, overrides).map(occurrence => occurrence.date)),
-    ...bills
-      .filter(bill => bill.type === 'deposit' && bill.status === 'unpaid' && !!bill.accountId && ids.has(bill.accountId) && bill.dueDate > todayStr)
-      .map(bill => bill.dueDate),
-  ].sort();
+  const openOccurrences = occurrences.filter(isOpen);
+
+  // Confirmed future-dated Ledger entries (`date > today`), reconciled against open future occurrences
+  // so each future inflow/outflow is counted exactly once (AUD-005, FIX-005).
+  const futureTxs = confirmedFutureTransactions(transactions, todayStr, lookaheadStr, splitParentIds);
+  const futureMatchedOccKeys = new Set<string>();
+  if (futureTxs.length > 0) {
+    const openFuture = openOccurrences.filter(o => o.date > todayStr);
+    const seriesMap = new Map(openFuture.filter(o => o.series).map(o => [o.sourceId, o.series!]));
+    const matched = matchPaid(openFuture, futureTxs, seriesMap);
+    for (const key of matched.keys()) futureMatchedOccKeys.add(key);
+  }
+
+  const effectiveOccurrences = openOccurrences.filter(o => !futureMatchedOccKeys.has(o.key));
+
+  // Next income landing in a spending account (either a reconciled planned occurrence or a confirmed future Ledger income).
+  const futureLedgerIncomeDates = futureTxs
+    .filter(tx => {
+      if (!ids.has(tx.accountId)) return false;
+      if (tx.transferId) {
+        const pair = futureTxs.find(other => other.transferId === tx.transferId && other.id !== tx.id);
+        if (pair && ids.has(pair.accountId)) return false; // internal move between two spending accounts
+      }
+      const acc = accountsById.get(tx.accountId);
+      return effectiveBalanceEffect(tx, acc) > 0;
+    })
+    .map(tx => tx.date.slice(0, 10));
+
+  const plannedIncomeDates = effectiveOccurrences
+    .filter(o => {
+      if (o.date <= todayStr) return false;
+      if (o.type === 'income' || o.type === 'deposit') return !!o.accountId && ids.has(o.accountId);
+      if (o.type === 'transfer') return !!o.toAccountId && ids.has(o.toAccountId) && !(o.accountId && ids.has(o.accountId));
+      return false;
+    })
+    .map(o => o.date);
+
+  const incomeDates = [...plannedIncomeDates, ...futureLedgerIncomeDates].sort();
 
   const until = incomeDates[0] ?? toLocalISOString(new Date(today.getFullYear(), today.getMonth() + 1, 0));
   const untilReason = incomeDates.length ? 'income' : 'monthEnd';
   const lastDay = new Date(parseLocalDate(until));
   // With a payday, what falls on that day is paid from the new income. A month end has no such cover, so it counts.
   if (untilReason === 'income') lastDay.setDate(lastDay.getDate() - 1);
+  const lastDayStr = toLocalISOString(lastDay);
 
   const payments: SafeToSpendPayment[] = [];
+  const overdueCutoff = toLocalISOString(new Date(today.getFullYear(), today.getMonth(), today.getDate() - OVERDUE_DAYS));
 
-  activeRecurring
-    .filter(item => (item.type === 'expense' || item.type === 'transfer') && ids.has(item.accountId))
-    .filter(item => !(item.type === 'transfer' && item.toAccountId && ids.has(item.toAccountId)))
-    .forEach(item => {
-      expandRecurringOccurrences(item, today, lastDay, overrides).forEach(occurrence => {
-        payments.push({ date: occurrence.date, description: occurrence.description, amount: convertToMain(occurrence.amount, item.currency) });
+  // 1. Open planned outflows (recurring, synthetic, one-time bills) due up to `lastDay`.
+  for (const o of effectiveOccurrences) {
+    if (o.date > lastDayStr) continue;
+    // Past-due recurring items follow the 7-day window; unpaid bills before lastDay are included when within window or unpaid.
+    if (o.source !== 'bill' && o.date < overdueCutoff) continue;
+    if (o.type === 'transfer') {
+      if (!o.accountId || !ids.has(o.accountId)) continue;
+      if (o.toAccountId && ids.has(o.toAccountId)) continue; // internal transfer between two spending accounts
+      payments.push({ date: o.date, description: o.description, amount: convertToMain(o.amount, o.currency) });
+    } else if (o.type === 'expense' || o.type === 'payment') {
+      if (!o.accountId || !ids.has(o.accountId)) continue;
+      payments.push({ date: o.date, description: o.description, amount: convertToMain(o.amount, o.currency) });
+    }
+  }
+
+  // 2. Confirmed future Ledger outflows before `lastDay` (not internal moves between spending accounts).
+  for (const tx of futureTxs) {
+    const d = tx.date.slice(0, 10);
+    if (d > lastDayStr) continue;
+    if (!ids.has(tx.accountId)) continue;
+    if (tx.transferId) {
+      const pair = futureTxs.find(other => other.transferId === tx.transferId && other.id !== tx.id);
+      if (pair && ids.has(pair.accountId)) continue;
+    }
+    const acc = accountsById.get(tx.accountId);
+    const effect = effectiveBalanceEffect(tx, acc);
+    if (effect < 0) {
+      payments.push({
+        date: d,
+        description: tx.merchant || tx.description,
+        amount: convertToMain(Math.abs(effect), acc?.currency || tx.currency),
       });
-    });
-
-  const lastDayStr = toLocalISOString(lastDay);
-  bills
-    .filter(bill => bill.type === 'payment' && bill.status === 'unpaid' && !!bill.accountId && ids.has(bill.accountId) && bill.dueDate <= lastDayStr)
-    .forEach(bill => {
-      payments.push({ date: bill.dueDate, description: bill.description, amount: convertToMain(Math.abs(bill.amount), bill.currency) });
-    });
+    }
+  }
 
   payments.sort((a, b) => a.date.localeCompare(b.date));
 

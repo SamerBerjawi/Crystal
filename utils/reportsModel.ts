@@ -42,7 +42,7 @@ const merchantOf = (tx: Transaction, fallback = 'Unknown merchant') => tx.mercha
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
 export const isCounted = (tx: Transaction, showAdjustments: boolean) =>
-  !tx.isSplitParent && !tx.isCombinedParent && (showAdjustments || !tx.isBalanceAdjustment) && !tx.transferId;
+  !tx.isSplitParent && !tx.isCombinedParent && !tx.isMarketAdjustment && (showAdjustments || !tx.isBalanceAdjustment) && !tx.transferId;
 
 const collectDescendantNames = (cat: Category, out: Set<string>) => {
   out.add(cat.name);

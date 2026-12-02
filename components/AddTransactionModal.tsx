@@ -2,19 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { withFiling } from '../utils/rules';
 import { v4 as uuidv4 } from 'uuid';
 import { toast } from 'sonner';
-import type { Account, Category, MerchantLocation, Tag, Transaction, User } from '../types';
+import type { Account, Category, LoanPaymentOverrides, MerchantLocation, Tag, Transaction, User } from '../types';
 import { CATEGORY_TAG_PRESET_COLORS } from '../constants';
 import { usePreferencesContext, usePreferencesSelector } from '../contexts/DomainProviders';
-import { useTagsContext } from '../contexts/FinancialDataContext';
+import { useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import type { AddressData } from '../hooks/useAddressSearch';
 import { formatCurrency, currencySign } from '../utils';
 import { getMerchantLogoUrl } from '../utils/brandfetch';
 import { parseLocationString } from '../utils/locationDetector';
 import { formatTransactionLocation } from '../utils/locationFormat';
+import { formatCommittedAmount, parseInteractiveAmount } from '../utils/monetaryInput';
 import { suggestCategories } from '../utils/overviewSummary';
 import {
   NO_BRANCH_MERCHANTS, accountsForType, autofill, branchesFor, clearedLocation, editLoanPart, initialTxForm, loanAccountFor, locationFromBranch, matchMerchants, merchantSuggestions,
-  mergeBranch, planTransactionSave, roundUpFor, ruleFor, spareAccountFor, withAutoLoanSplit, type AutofillForce, type TxDraftSave, type TxForm, type TxInitial, type TxType,
+  mergeBranch, normalizeLoanPartOnBlur, planTransactionSave, roundUpFor, ruleFor, spareAccountFor, withAutoLoanSplit, type AutofillForce, type LoanSplitContext, type TxDraftSave, type TxForm, type TxInitial, type TxType,
 } from '../utils/transactionForm';
 import { useAccountPickerOptions } from '../hooks/useAccountPickerOptions';
 import AddressAutocomplete from './AddressAutocomplete';
@@ -51,6 +52,7 @@ interface AddTransactionModalProps {
   tags: Tag[];
   userProfile?: User;
   initialDetails?: TxInitial;
+  loanPaymentOverrides?: LoanPaymentOverrides;
 }
 
 const TRANSACTION_TYPE_TABS: SwipeTabItem[] = [
@@ -143,10 +145,12 @@ const TagPicker: React.FC<{ tags: Tag[]; selected: string[]; onChange: (ids: str
 };
 
 /** The quick transaction form (D-022): the essentials first, with location, tags, notes and round-up tucked away. */
-const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSave, accounts, incomeCategories, expenseCategories, transactions = [], transactionToEdit, initialType, initialFromAccountId, initialToAccountId, initialCategory, tags = [], userProfile, initialDetails }) => {
+const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSave, accounts, incomeCategories, expenseCategories, transactions = [], transactionToEdit, initialType, initialFromAccountId, initialToAccountId, initialCategory, tags = [], userProfile, initialDetails, loanPaymentOverrides: loanOverridesProp }) => {
   const isEditing = !!transactionToEdit;
   const { setPreferences } = usePreferencesContext();
   const tagsContext = useTagsContext();
+  const scheduleContext = useScheduleContext();
+  const loanPaymentOverrides = loanOverridesProp ?? scheduleContext.loanPaymentOverrides;
   const savedMerchantRules = usePreferencesSelector(p => p.merchantRules);
   const savedTransactionRules = usePreferencesSelector(p => p.transactionRules);
   const userDateFormat = usePreferencesSelector(p => p.dateFormat);
@@ -155,23 +159,24 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
   const brandfetchClientId = usePreferencesSelector(p => p.brandfetchClientId || '');
   const logoOverrides = usePreferencesSelector(p => p.merchantLogoOverrides || {});
   const ruleContext = { merchantRules, transactionRules };
+  const loanContext: LoanSplitContext = { transactions, loanPaymentOverrides, editingTransaction: transactionToEdit };
 
   const initial = useRef<TxForm | null>(null);
   if (!initial.current) {
     initial.current = withAutoLoanSplit(initialTxForm({
       edit: transactionToEdit, type: initialType, fromAccountId: initialFromAccountId, toAccountId: initialToAccountId, category: initialCategory, details: initialDetails, defaultCity: userProfile?.defaultCity?.trim(),
-    }, { accounts, transactions, ...ruleContext }), accounts);
+    }, { accounts, transactions, ...ruleContext }), accounts, loanContext);
   }
   const [form, setForm] = useState<TxForm>(initial.current);
-  const [errors, setErrors] = useState<{ amount?: string; account?: string; category?: string; description?: string }>({});
+  const [errors, setErrors] = useState<{ amount?: string; principal?: string; interest?: string; account?: string; category?: string; description?: string }>({});
   useEffect(() => { setErrors({}); }, [form]);
   const [isMerchantOpen, setMerchantOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [showManualLocation, setShowManualLocation] = useState(false);
 
-  const update = (patch: Partial<TxForm>) => setForm(prev => withAutoLoanSplit({ ...prev, ...patch }, accounts));
+  const update = (patch: Partial<TxForm>) => setForm(prev => withAutoLoanSplit({ ...prev, ...patch }, accounts, loanContext));
 
-  const applyAutofill = (next: TxForm, force?: AutofillForce) => withAutoLoanSplit({ ...next, ...autofill(next, ruleContext, force) }, accounts);
+  const applyAutofill = (next: TxForm, force?: AutofillForce) => withAutoLoanSplit({ ...next, ...autofill(next, ruleContext, force) }, accounts, loanContext);
 
   const pickMerchant = (name: string) => {
     setForm(prev => applyAutofill({ ...prev, merchant: name, descriptionEdited: false, categoryEdited: false, locationEdited: false }, { description: true, category: true, location: true }));
@@ -227,7 +232,9 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
     if ('error' in plan) {
       const message = plan.error;
       setErrors({
-        amount: /amount|principal/i.test(message) ? message : undefined,
+        amount: /amount|total/i.test(message) ? message : undefined,
+        principal: /principal/i.test(message) ? message : undefined,
+        interest: /interest/i.test(message) ? message : undefined,
         description: /description/i.test(message) ? message : undefined,
         account: /account/i.test(message) ? message : undefined,
         category: /category/i.test(message) && !form.category ? 'Pick a category' : undefined,
@@ -372,8 +379,8 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
             value={form.amount}
             onChange={amount => update({ amount })}
             onBlur={() => setForm(prev => {
-              const value = parseFloat(prev.amount);
-              return applyAutofill(!isNaN(value) && value > 0 ? { ...prev, amount: value.toFixed(2) } : prev);
+              const parsed = parseInteractiveAmount(prev.amount);
+              return applyAutofill(parsed.valid && parsed.value !== null && parsed.value > 0 ? { ...prev, amount: formatCommittedAmount(parsed.value, currency) } : prev);
             })}
             onKeyDown={e => {
               if (e.key === 'Enter') {
@@ -478,9 +485,9 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
 
         {form.type === 'transfer' ? (
           <div className="flex items-end gap-1 max-md:flex-col max-md:items-stretch">
-            <Combobox className="min-w-0 flex-1 max-md:flex-none" label="From" error={errors.account} options={accountOptions(form.toAccountId, form.fromAccountId)} value={form.fromAccountId} onChange={id => id && update({ fromAccountId: id })} placeholder="Search accounts" />
-            <IconButton className="max-md:self-end" icon="arrow-data-transfer-horizontal" label="Swap accounts" onPress={() => update({ fromAccountId: form.toAccountId, toAccountId: form.fromAccountId })} />
-            <Combobox className="min-w-0 flex-1 max-md:flex-none" label="To" error={errors.account} options={accountOptions(form.fromAccountId, form.toAccountId)} value={form.toAccountId} onChange={id => id && update({ toAccountId: id })} placeholder="Search accounts" />
+            <Combobox className="min-w-0 flex-1 max-md:flex-none" label="From" error={errors.account} options={accountOptions(form.toAccountId, form.fromAccountId)} value={form.fromAccountId} onChange={id => id && update({ fromAccountId: id, loanInstallmentNumber: undefined })} placeholder="Search accounts" />
+            <IconButton className="max-md:self-end" icon="arrow-data-transfer-horizontal" label="Swap accounts" onPress={() => update({ fromAccountId: form.toAccountId, toAccountId: form.fromAccountId, loanInstallmentNumber: undefined })} />
+            <Combobox className="min-w-0 flex-1 max-md:flex-none" label="To" error={errors.account} options={accountOptions(form.fromAccountId, form.toAccountId)} value={form.toAccountId} onChange={id => id && update({ toAccountId: id, loanInstallmentNumber: undefined })} placeholder="Search accounts" />
           </div>
         ) : (
           <Combobox
@@ -488,12 +495,12 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
             error={errors.account}
             options={accountOptions(undefined, account?.id)}
             value={account?.id ?? null}
-            onChange={id => id && update(form.type === 'income' ? { toAccountId: id } : { fromAccountId: id })}
+            onChange={id => id && update(form.type === 'income' ? { toAccountId: id, loanInstallmentNumber: undefined } : { fromAccountId: id, loanInstallmentNumber: undefined })}
             placeholder="Search accounts"
           />
         )}
 
-        <DateInput label="Date" value={form.date} onChange={date => update({ date })} dateFormat={userDateFormat} isRequired />
+        <DateInput label="Date" value={form.date} onChange={date => update({ date, loanInstallmentNumber: undefined })} dateFormat={userDateFormat} isRequired />
 
         <CategoryPicker
           categories={categoryChoices}
@@ -517,10 +524,24 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
 
         {loan && (
           <section className="space-y-3 rounded-[var(--radius-lg)] bg-inset p-4">
-            <Switch isSelected={form.autoLoanSplit} onChange={autoLoanSplit => update({ autoLoanSplit })}>Split principal and interest automatically</Switch>
+            <Switch isSelected={form.autoLoanSplit} onChange={autoLoanSplit => update({ autoLoanSplit, ...(autoLoanSplit ? { loanInstallmentNumber: undefined } : {}) })}>Split principal and interest automatically</Switch>
             <div className="grid grid-cols-2 gap-3">
-              <AmountInput label="Principal" currency={currency} value={form.principal} onChange={value => setForm(prev => editLoanPart(prev, 'principal', value))} />
-              <AmountInput label="Interest" currency={currency} value={form.interest} onChange={value => setForm(prev => editLoanPart(prev, 'interest', value))} />
+              <AmountInput
+                label="Principal"
+                currency={currency}
+                error={errors.principal}
+                value={form.principal}
+                onChange={value => setForm(prev => editLoanPart(prev, 'principal', value, currency))}
+                onBlur={() => setForm(prev => normalizeLoanPartOnBlur(prev, 'principal', currency))}
+              />
+              <AmountInput
+                label="Interest"
+                currency={currency}
+                error={errors.interest}
+                value={form.interest}
+                onChange={value => setForm(prev => editLoanPart(prev, 'interest', value, currency))}
+                onBlur={() => setForm(prev => normalizeLoanPartOnBlur(prev, 'interest', currency))}
+              />
             </div>
           </section>
         )}

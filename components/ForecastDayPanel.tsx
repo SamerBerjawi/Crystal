@@ -9,7 +9,7 @@ import Icon from './ui/Icon';
 import { Amount } from './ui/Money';
 import { SidePanel } from './ui/Overlays';
 
-const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal' };
+const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal', ledger: 'Scheduled' };
 
 interface ForecastDayPanelProps {
   date: string;
@@ -23,6 +23,7 @@ interface ForecastDayPanelProps {
   onEdit: (event: ForecastEvent) => void;
   onMove: (event: ForecastEvent, toDate: string) => void;
   onSkip?: (event: ForecastEvent) => void;
+  onWithhold?: (event: ForecastEvent) => void;
   onAdd: () => void;
 }
 
@@ -30,7 +31,7 @@ const fullDate = (date: string) => parseLocalDate(date).toLocaleDateString(undef
 const movable = (event: ForecastEvent) => (event.kind === 'recurring' || event.kind === 'bill') && !event.occurrence?.isReadOnly;
 
 /** A day or a bubble: what happens, what it leaves you with, and a date field to move it (FCT-05). */
-const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balance, title, nextIncomeDate, onClose, onEdit, onMove, onSkip, onAdd }) => {
+const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balance, title, nextIncomeDate, onClose, onEdit, onMove, onSkip, onWithhold, onAdd }) => {
   const net = events.reduce((sum, event) => sum + event.amount, 0);
   return (
     <SidePanel
@@ -85,13 +86,22 @@ const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balan
                         After next income
                       </button>
                     )}
+                    {onWithhold && event.occurrence?.bill?.id?.startsWith('warrant-tax-') && (
+                      <button
+                        type="button"
+                        onClick={() => onWithhold(event)}
+                        className="type-caption cursor-pointer rounded-full border border-line bg-solid px-2.5 py-1 font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface"
+                      >
+                        Withheld from income
+                      </button>
+                    )}
                     {onSkip && (
                       <button
                         type="button"
                         onClick={() => onSkip(event)}
                         className="type-caption cursor-pointer rounded-full border border-line bg-solid px-2.5 py-1 font-medium text-muted transition-colors hover:border-line-strong hover:text-ink"
                       >
-                        Skip this one
+                        {event.occurrence?.bill?.id?.startsWith('warrant-tax-') ? 'Mark as expired' : 'Skip this one'}
                       </button>
                     )}
                   </div>

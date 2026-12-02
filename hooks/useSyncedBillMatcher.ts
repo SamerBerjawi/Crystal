@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { Transaction, RecurringTransaction, BillPayment, Account, Currency } from '../types';
-import { parseLocalDate, toLocalISOString, adjustDateForWeekend, convertToMain } from '../utils';
+import { parseLocalDate, toLocalISOString, adjustDateForWeekend, advanceRecurrenceDate, convertToMain } from '../utils';
 import { MatcherConfig, DEFAULT_MATCHER_CONFIG } from './useMatcherConfig';
 import { warnIgnored } from '../utils/logging';
 
@@ -213,9 +213,9 @@ export const useSyncedBillMatcher = (
     // Anchor to today's date so future scheduled transactions don't poison reference time
     const refTime = today.getTime();
 
-    // Candidate transactions: non-transfer, non-recurring-linked transactions within lookback window
+    // Candidate transactions: non-transfer, non-recurring-linked, non-restated transactions within lookback window
     const candidateTxs = transactions.filter(tx => {
-      if (tx.transferId || tx.recurringSourceId) return false;
+      if (tx.transferId || tx.recurringSourceId || tx.isBalanceAdjustment || tx.isSplitParent || tx.isCombinedParent) return false;
 
       const txDate = parseLocalDate(tx.date);
       const daysOld = (refTime - txDate.getTime()) / ONE_DAY_MS;
@@ -241,7 +241,7 @@ export const useSyncedBillMatcher = (
 
       // 1. Check against Unpaid Bills
       for (const bill of billsAndPayments) {
-        if (bill.status !== 'unpaid') continue;
+        if (bill.status !== 'unpaid' && bill.status !== 'partial') continue;
         if (matchedBillIds.has(bill.id)) continue;
 
         // Direction / type check
@@ -317,7 +317,7 @@ export const useSyncedBillMatcher = (
 
       // 2. Check against Recurring Transactions
       for (const rt of recurringTransactions) {
-        if (rt.isSkipped) continue;
+        if (rt.isSkipped || rt.pausedAt) continue;
         if (matchedRecurringIds.has(rt.id)) continue;
 
         // Direction check
@@ -408,6 +408,8 @@ export const useSyncedBillMatcher = (
         status: 'paid',
         accountId: suggestion.transaction.accountId,
         dueDate: suggestion.transaction.date,
+        resolvedDate: suggestion.transaction.date,
+        linkedTransactionId: suggestion.transaction.id,
       });
       saveTransaction([
         {
@@ -421,54 +423,25 @@ export const useSyncedBillMatcher = (
         {
           ...suggestion.transaction,
           recurringSourceId: rt.id,
+          recurringOccurrenceDate: suggestion.matchedDate || undefined,
           category: rt.category || suggestion.transaction.category,
         },
       ]);
 
-      // Advance nextDueDate starting from the matched occurrence date
+      // Advance nextDueDate using canonical recurrence date stepping (no duplicated date arithmetic)
       const matchedDateObj = parseLocalDate(suggestion.matchedDate || rt.nextDueDate);
       const txDateObj = parseLocalDate(suggestion.transaction.date);
       const interval = rt.frequencyInterval || 1;
       const startDateLocal = parseLocalDate(rt.startDate || rt.nextDueDate);
-      const nextDueDate = new Date(matchedDateObj);
+      const anchorDay = rt.dueDateOfMonth || startDateLocal.getDate();
 
-      const advanceOneCycle = (d: Date) => {
-        switch (rt.frequency) {
-          case 'daily':
-            d.setDate(d.getDate() + interval);
-            break;
-          case 'weekly':
-            d.setDate(d.getDate() + 7 * interval);
-            break;
-          case 'biweekly':
-            d.setDate(d.getDate() + 14 * interval);
-            break;
-          case 'monthly': {
-            const targetDay = rt.dueDateOfMonth || startDateLocal.getDate();
-            d.setMonth(d.getMonth() + interval, 1);
-            const lastDayOfNextMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-            d.setDate(Math.min(targetDay, lastDayOfNextMonth));
-            break;
-          }
-          case 'yearly':
-            d.setFullYear(d.getFullYear() + interval);
-            break;
-          default:
-            d.setMonth(d.getMonth() + 1);
-            break;
-        }
-      };
-
-      // Advance at least one full cycle
-      advanceOneCycle(nextDueDate);
-
-      // Loop forward if nextDueDate is still not past the matched occurrence or transaction date
+      let nextDueDate = advanceRecurrenceDate(matchedDateObj, rt.frequency, interval, anchorDay);
       let loopSafety = 0;
       while (
         (nextDueDate.getTime() <= matchedDateObj.getTime() || nextDueDate.getTime() <= txDateObj.getTime()) &&
         loopSafety < 60
       ) {
-        advanceOneCycle(nextDueDate);
+        nextDueDate = advanceRecurrenceDate(nextDueDate, rt.frequency, interval, anchorDay);
         loopSafety++;
       }
 

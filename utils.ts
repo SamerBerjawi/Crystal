@@ -1,6 +1,7 @@
 
 
 import { currencyDigits, currencySymbol } from './utils/currencies';
+import { calculateStatementPeriodsForDate, reconcileCreditCardStatements } from './utils/creditCardModel';
 import { Currency, Account, Transaction, Duration, Category, FinancialGoal, RecurringTransaction, BillPayment, ScheduledPayment, RecurringTransactionOverride, LoanPaymentOverrides, WeekendAdjustment, RecurrenceFrequency } from './types';
 import { ASSET_TYPES, DEBT_TYPES, LIQUID_ACCOUNT_TYPES } from './constants';
 import { v4 as uuidv4 } from 'uuid';
@@ -657,59 +658,12 @@ export const downloadCSV = (csvString: string, filename: string) => {
     }
 };
 
-export function calculateStatementPeriods(statementStartDay: number, paymentDueDay: number) {
-    const today = new Date();
-    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-
-    const todayMonth = todayStart.getMonth();
-    const todayYear = todayStart.getFullYear();
-
-    // Helper to generate a statement period for a given offset from the current month
-    const getPeriodForOffset = (monthOffset: number) => {
-        // Target month and year
-        const targetDate = new Date(todayYear, todayMonth + monthOffset, 1);
-        const y = targetDate.getFullYear();
-        const m = targetDate.getMonth();
-
-        const start = new Date(y, m, statementStartDay);
-        const end = new Date(y, m + 1, statementStartDay - 1);
-
-        let paymentDue = new Date(end.getFullYear(), end.getMonth(), paymentDueDay);
-        if (paymentDue <= end) {
-            paymentDue.setMonth(paymentDue.getMonth() + 1);
-        }
-        return { start, end, paymentDue };
-    };
-
-    // Generate consecutive periods spanning from 3 months ago to 3 months ahead
-    const allPeriods = [];
-    for (let offset = -3; offset <= 3; offset++) {
-        allPeriods.push(getPeriodForOffset(offset));
-    }
-
-    // Find the active 'current' period:
-    // This is the earliest generated statement period whose payment due date is still in the future or is today (i.e., not yet past due).
-    let currentIndex = -1;
-    for (let i = 0; i < allPeriods.length; i++) {
-        if (allPeriods[i].paymentDue >= todayStart) {
-            currentIndex = i;
-            break;
-        }
-    }
-
-    // Fallback if none found
-    if (currentIndex === -1) {
-        currentIndex = 3; // pivot/current offset (offset = 0)
-    }
-
-    const previous = currentIndex > 0 ? allPeriods[currentIndex - 1] : getPeriodForOffset(-1);
-    const current = allPeriods[currentIndex];
-    const future = currentIndex < allPeriods.length - 1 ? allPeriods[currentIndex + 1] : getPeriodForOffset(1);
-
+export function calculateStatementPeriods(statementStartDay: number, paymentDueDay: number, referenceDate: Date = new Date()) {
+    const periods = calculateStatementPeriodsForDate(statementStartDay, paymentDueDay, referenceDate);
     return {
-        previous,
-        current,
-        future
+        previous: { start: periods.previous.start, end: periods.previous.end, paymentDue: periods.previous.paymentDue },
+        current: { start: periods.current.start, end: periods.current.end, paymentDue: periods.current.paymentDue },
+        future: { start: periods.future.start, end: periods.future.end, paymentDue: periods.future.paymentDue },
     };
 }
 
@@ -717,14 +671,33 @@ export function getCreditCardStatementDetails(
     creditCardAccount: Account,
     statementStart: Date,
     statementEnd: Date,
-    allTransactions: Transaction[]
+    allTransactions: Transaction[],
+    referenceDate?: Date
 ): { statementBalance: number; amountPaid: number } {
     if (creditCardAccount.type !== 'Credit Card') {
         return { statementBalance: 0, amountPaid: 0 };
     }
 
+    // When the requested range matches a canonical statement cycle for this card, use the
+    // chronological FIFO statement reconciliation engine so post-closing settlements, partial
+    // payments, overpayments, and reversals are allocated accurately (FIX-004).
+    if (typeof creditCardAccount.statementStartDate === 'number' && typeof creditCardAccount.paymentDate === 'number') {
+        const startIso = toLocalISOString(statementStart);
+        const endIso = toLocalISOString(statementEnd);
+        const refDate = referenceDate ?? statementEnd;
+        const reconciled = reconcileCreditCardStatements(creditCardAccount, allTransactions, refDate, convertCurrency);
+        const matched = reconciled?.statements.find(s => s.startIso === startIso && s.endIso === endIso);
+        if (matched) {
+            return {
+                statementBalance: matched.statementBalance,
+                amountPaid: safeRound(safeAdd(matched.amountPaid, matched.creditApplied), 2),
+            };
+        }
+    }
+
     const transactionsInPeriod = allTransactions.filter(tx => {
         if (tx.accountId !== creditCardAccount.id) return false;
+        if (tx.isSplitParent || tx.isCombinedParent || tx.isBalanceAdjustment) return false;
         const txDate = parseLocalDate(tx.date);
         return txDate >= statementStart && txDate <= statementEnd;
     });
@@ -733,28 +706,19 @@ export function getCreditCardStatementDetails(
     let amountPaid = 0;
 
     for (const tx of transactionsInPeriod) {
-        // Exclude settlement-account transfers from statement spending:
-        // - income on card side = payment to card
-        // - expense on card side = refund/credit payout back to settlement
-        if (
-            tx.transferId &&
-            creditCardAccount.settlementAccountId
-        ) {
+        if (tx.transferId) {
             const counterpart = allTransactions.find(
                 t => t.transferId === tx.transferId && t.id !== tx.id
             );
 
-            // If the counterpart is from the settlement account, this transfer is
-            // between card and settlement account and should not affect statement spend.
-            if (counterpart && counterpart.accountId === creditCardAccount.settlementAccountId) {
+            if (counterpart && counterpart.accountId !== creditCardAccount.id) {
                 if (tx.type === 'income') {
                     amountPaid = safeAdd(amountPaid, tx.amount);
                 }
-                continue; // Skip this transaction
+                continue;
             }
         }
 
-        // All other transactions (expenses, refunds, non-settlement income) affect the statement balance.
         statementBalance = safeAdd(statementBalance, tx.amount);
     }
 
@@ -765,11 +729,13 @@ export function getCreditCardStatementDetails(
 }
 
 
-export function generateSyntheticLoanPayments(accounts: Account[], transactions: Transaction[], loanPaymentOverrides: LoanPaymentOverrides = {}): RecurringTransaction[] {
+export function generateSyntheticLoanPayments(
+    accounts: Account[],
+    transactions: Transaction[],
+    loanPaymentOverrides: LoanPaymentOverrides = {},
+    referenceDate: Date = new Date()
+): RecurringTransaction[] {
     const syntheticPayments: RecurringTransaction[] = [];
-
-    const today = new Date();
-    const todayLocal = new Date(today.getFullYear(), today.getMonth(), today.getDate());
 
     const loanAccounts = accounts.filter(
         (acc) =>
@@ -780,21 +746,32 @@ export function generateSyntheticLoanPayments(accounts: Account[], transactions:
     );
 
     for (const account of loanAccounts) {
-        const schedule = generateAmortizationSchedule(account, transactions, loanPaymentOverrides[account.id] || {});
+        const schedule = generateAmortizationSchedule(account, transactions, loanPaymentOverrides[account.id] || {}, referenceDate);
         const isLending = account.type === 'Lending';
 
         schedule.forEach(payment => {
-            const paymentDate = parseLocalDate(payment.date);
-            if (payment.status === 'Paid' || paymentDate < todayLocal) {
-                return;
-            }
+            if (payment.status === 'Paid') return;
+            const dueAmount = payment.status === 'Partial'
+                ? (payment.remainingAmount ?? 0)
+                : payment.totalPayment;
+            if (dueAmount <= 0.005) return;
+
+            const duePrincipal = payment.status === 'Partial'
+                ? (payment.remainingPrincipal ?? 0)
+                : payment.principal;
+            const dueInterest = payment.status === 'Partial'
+                ? (payment.remainingInterest ?? 0)
+                : payment.interest;
 
             syntheticPayments.push({
                 id: `loan-pmt-${account.id}-${payment.paymentNumber}`,
                 accountId: isLending ? account.id : account.linkedAccountId!,
                 toAccountId: isLending ? account.linkedAccountId! : account.id,
-                description: `${isLending ? 'Lending Repayment' : 'Loan Payment'} #${payment.paymentNumber}: ${account.name}`,
-                amount: payment.totalPayment,
+                description: `${isLending ? 'Lending Repayment' : 'Loan Payment'} #${payment.paymentNumber}: ${account.name}${payment.status === 'Partial' ? ' (Remaining)' : ''}`,
+                amount: safeRound(dueAmount, 2),
+                principalAmount: safeRound(duePrincipal, 2),
+                interestAmount: safeRound(dueInterest, 2),
+                loanInstallmentNumber: payment.paymentNumber,
                 type: 'transfer',
                 currency: account.currency,
                 frequency: 'monthly',
@@ -810,96 +787,131 @@ export function generateSyntheticLoanPayments(accounts: Account[], transactions:
     return syntheticPayments;
 }
 
-export function generateSyntheticCreditCardPayments(accounts: Account[], allTransactions: Transaction[]): RecurringTransaction[] {
+/**
+ * Collects all transaction IDs and transfer IDs already allocated into loan/lending amortization
+ * schedules so general occurrence reconciliation shares allocation ownership and never double-matches
+ * partial loan payments against remaining synthetic loan obligations (REVIEW-002).
+ */
+export function collectAllocatedLoanTransactions(
+    accounts: Account[],
+    transactions: Transaction[],
+    loanPaymentOverrides: LoanPaymentOverrides = {},
+    referenceDate: Date = new Date()
+): { allocatedTxIds: Set<string>; allocatedTransferIds: Set<string> } {
+    const allocatedTxIds = new Set<string>();
+    const allocatedTransferIds = new Set<string>();
+    const txById = new Map(transactions.map(tx => [tx.id, tx]));
+    const txByTransferId = new Map<string, Transaction[]>();
+    for (const tx of transactions) {
+        if (!tx.transferId) continue;
+        const list = txByTransferId.get(tx.transferId);
+        if (list) list.push(tx);
+        else txByTransferId.set(tx.transferId, [tx]);
+    }
+
+    for (const account of accounts) {
+        if ((account.type !== 'Loan' && account.type !== 'Lending') || !account.principalAmount || !account.duration || !account.loanStartDate || account.interestRate === undefined) {
+            continue;
+        }
+        const schedule = generateAmortizationSchedule(account, transactions, loanPaymentOverrides[account.id] || {}, referenceDate);
+        for (const row of schedule) {
+            const ids = row.transactionIds ?? (row.transactionId ? [row.transactionId] : []);
+            for (const id of ids) {
+                allocatedTxIds.add(id);
+                const tx = txById.get(id);
+                if (tx?.transferId) {
+                    allocatedTransferIds.add(tx.transferId);
+                    const group = txByTransferId.get(tx.transferId);
+                    if (group) group.forEach(leg => allocatedTxIds.add(leg.id));
+                }
+            }
+        }
+    }
+    return { allocatedTxIds, allocatedTransferIds };
+}
+
+export function generateSyntheticCreditCardPayments(
+    accounts: Account[],
+    allTransactions: Transaction[],
+    referenceDate: Date = new Date()
+): RecurringTransaction[] {
     const syntheticPayments: RecurringTransaction[] = [];
     const configuredCreditCards = accounts.filter(
         (acc) =>
             acc.type === 'Credit Card' &&
-            acc.statementStartDate &&
-            acc.paymentDate &&
+            typeof acc.statementStartDate === 'number' &&
+            typeof acc.paymentDate === 'number' &&
             acc.settlementAccountId
     );
 
-    const today = new Date();
-    const todayLocal = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const todayLocal = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
 
     for (const account of configuredCreditCards) {
-        const periods = calculateStatementPeriods(account.statementStartDate!, account.paymentDate!);
+        const reconciled = reconcileCreditCardStatements(account, allTransactions, todayLocal, convertCurrency, accounts);
+        if (!reconciled) continue;
 
-        // Handle the last (previous) statement if it's unpaid.
-        const { statementBalance: prevStatementBalance, amountPaid: prevAmountPaid } = getCreditCardStatementDetails(
-            account,
-            periods.previous.start,
-            periods.previous.end,
-            allTransactions
-        );
+        const seenIds = new Set<string>();
 
-        // Only statement debt should create a payment due.
-        // Positive statement balances represent net credits/refunds and must not be auto-debited.
-        const previousStatementDebt = prevStatementBalance < 0 ? Math.abs(prevStatementBalance) : 0;
-        const unpaidBalance = safeRound(previousStatementDebt - prevAmountPaid, 2);
-
-        if (unpaidBalance > 0.005) { // Use a small epsilon to avoid floating point issues
-            const dueDateStr = toLocalISOString(periods.previous.paymentDue);
-            const syntheticRT: RecurringTransaction = {
-                id: `cc-pmt-${account.id}-${dueDateStr}`,
+        // 0. Carry-forward opening debt predating the lookback window, if still unpaid after FIFO.
+        if (reconciled.openingDebt > 0.005 && reconciled.statements.length > 0) {
+            const earliestDue = reconciled.statements[0].paymentDueIso;
+            const id = `cc-pmt-${account.id}-opening-${earliestDue}`;
+            seenIds.add(id);
+            syntheticPayments.push({
+                id,
                 accountId: account.settlementAccountId!,
                 toAccountId: account.id,
-                description: `Payment for ${account.name} (Statement ending ${periods.previous.end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })})`,
-                amount: unpaidBalance,
+                description: `Payment for ${account.name} (Prior Statement Arrears)`,
+                amount: reconciled.openingDebt,
                 type: 'transfer',
                 currency: account.currency,
-                frequency: 'monthly', // Semantically it's a monthly event, even if we generate one-off
+                frequency: 'monthly',
+                startDate: earliestDue,
+                endDate: earliestDue,
+                nextDueDate: earliestDue,
+                weekendAdjustment: 'after',
+                isSynthetic: true,
+                statementId: `${account.id}:opening`,
+            });
+        }
+
+        // 1. Emit EVERY statement with an unpaid balance up through `future` — including older
+        // historical unpaid statements (REVIEW-005), previous, current, and next statements.
+        for (const stmt of reconciled.statements) {
+            if (stmt.paymentDueIso > reconciled.future.paymentDueIso) continue;
+            if (stmt.remainingDue <= 0.005) continue;
+            const dueDateStr = stmt.paymentDueIso;
+            const id = `cc-pmt-${account.id}-${dueDateStr}`;
+            if (seenIds.has(id)) continue;
+            seenIds.add(id);
+
+            let label: string;
+            if (stmt.statementId === reconciled.current.statementId) {
+                label = 'Current Statement';
+            } else if (stmt.statementId === reconciled.future.statementId) {
+                label = 'Next Statement';
+            } else if (stmt.statementId === reconciled.previous.statementId) {
+                label = `Statement ending ${stmt.end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+            } else {
+                label = `Past Statement ending ${stmt.end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+            }
+
+            syntheticPayments.push({
+                id,
+                accountId: account.settlementAccountId!,
+                toAccountId: account.id,
+                description: `Payment for ${account.name} (${label})`,
+                amount: stmt.remainingDue,
+                type: 'transfer',
+                currency: account.currency,
+                frequency: 'monthly',
                 startDate: dueDateStr,
                 endDate: dueDateStr,
                 nextDueDate: dueDateStr,
                 weekendAdjustment: 'after',
                 isSynthetic: true,
-            };
-            syntheticPayments.push(syntheticRT);
-        }
-
-        // Handle upcoming (current and future) statements for forecasting
-        const statementDetails = [
-            { period: periods.current, type: 'Current' },
-            { period: periods.future, type: 'Next' }
-        ];
-
-        for (const detail of statementDetails) {
-            // Only create synthetic payments for FUTURE due dates
-            if (detail.period.paymentDue >= todayLocal) {
-                const { statementBalance } = getCreditCardStatementDetails(
-                    account,
-                    detail.period.start,
-                    detail.period.end,
-                    allTransactions
-                );
-
-                if (statementBalance < 0) {
-                    const paymentAmount = safeRound(Math.abs(statementBalance), 2);
-                    const dueDateStr = toLocalISOString(detail.period.paymentDue);
-
-                    // Don't duplicate if we already created an unpaid entry for the same date
-                    if (!syntheticPayments.some(p => p.id === `cc-pmt-${account.id}-${dueDateStr}`)) {
-                        const syntheticRT: RecurringTransaction = {
-                            id: `cc-pmt-${account.id}-${dueDateStr}`,
-                            accountId: account.settlementAccountId!,
-                            toAccountId: account.id,
-                            description: `Payment for ${account.name} (${detail.type} Statement)`,
-                            amount: paymentAmount,
-                            type: 'transfer',
-                            currency: account.currency,
-                            frequency: 'monthly',
-                            startDate: dueDateStr,
-                            endDate: dueDateStr,
-                            nextDueDate: dueDateStr,
-                            weekendAdjustment: 'after',
-                            isSynthetic: true,
-                        };
-                        syntheticPayments.push(syntheticRT);
-                    }
-                }
-            }
+                statementId: stmt.statementId,
+            });
         }
     }
     return syntheticPayments;
@@ -941,10 +953,10 @@ export function generateSyntheticCardFees(accounts: Account[], today: Date = new
     return items;
 }
 
-export function generateSyntheticPropertyTransactions(accounts: Account[]): RecurringTransaction[] {
+export function generateSyntheticPropertyTransactions(accounts: Account[], referenceDate: Date = new Date()): RecurringTransaction[] {
     const syntheticItems: RecurringTransaction[] = [];
     const properties = accounts.filter(acc => acc.type === 'Property');
-    const today = toLocalISOString(new Date());
+    const today = toLocalISOString(referenceDate);
 
     properties.forEach(property => {
         // 1. Property Taxes (Annual)
@@ -1000,7 +1012,7 @@ export function generateSyntheticPropertyTransactions(accounts: Account[]): Recu
                 frequency: property.hoaFeeFrequency,
                 startDate: today, // Assume starts now if not specified
                 nextDueDate: today,
-                dueDateOfMonth: new Date().getDate(),
+                dueDateOfMonth: referenceDate.getDate(),
                 weekendAdjustment: 'before',
                 isSynthetic: true,
             });
@@ -1114,10 +1126,24 @@ export function expandRecurringOccurrences(
 }
 
 
+/**
+ * Adds `months` calendar months to `base`, clamping to the target month's last day so
+ * month-end anchors (e.g. Jan 31) land on Feb 28/29 and restore to Mar 31 instead of overflowing.
+ */
+export function addMonthsClamped(base: Date, months: number, anchorDay?: number): Date {
+    const targetDay = anchorDay ?? base.getDate();
+    const totalMonths = base.getFullYear() * 12 + base.getMonth() + months;
+    const year = Math.floor(totalMonths / 12);
+    const month = ((totalMonths % 12) + 12) % 12;
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    return new Date(year, month, Math.min(targetDay, lastDay));
+}
+
 export function generateAmortizationSchedule(
     account: Account,
     transactions: Transaction[],
-    overrides: Record<number, Partial<ScheduledPayment>> = {}
+    overrides: Record<number, Partial<ScheduledPayment>> = {},
+    referenceDate: Date = new Date()
 ): ScheduledPayment[] {
     const { principalAmount, interestRate, duration, loanStartDate, monthlyPayment, paymentDayOfMonth, interestAmount } = account;
 
@@ -1161,55 +1187,51 @@ export function generateAmortizationSchedule(
         ? solveMonthlyRateFromTotalInterest(principalAmount, duration, targetTotalInterest)
         : (interestRate || 0) / 100 / 12;
 
+    const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
+    const todayIso = toLocalISOString(today);
+
+    // Only booked, non-pending, non-reversed transactions on or before referenceDate settle actual installments.
+    // Future-dated transactions must NOT settle current actual obligations prematurely (Section 2).
     const paymentTransactions = transactions.filter(tx =>
         tx.accountId === account.id &&
         !tx.isBalanceAdjustment &&
+        !tx.isSplitParent &&
+        !tx.isCombinedParent &&
+        !tx.isPending &&
+        !tx.isReversed &&
+        tx.date.slice(0, 10) <= todayIso &&
         ((account.type === 'Loan' && tx.type === 'income') || (account.type === 'Lending' && tx.type === 'expense'))
-    ).sort((a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime());
+    ).sort((a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime() || a.id.localeCompare(b.id));
 
-    interface AggregatedPeriodPayment {
-        id: string;
-        principalAmount: number;
-        interestAmount: number;
-        rawAmount: number;
-        hasBreakdown: boolean;
-    }
+    const explicitInstallmentPrefix = `loan-pmt-${account.id}-`;
+    const explicitByInstallment = new Map<number, Transaction[]>();
+    const legacyByMonth = new Map<string, Transaction[]>();
 
-    const paymentMap = new Map<string, AggregatedPeriodPayment>();
     paymentTransactions.forEach(p => {
-        const monthYear = toLocalISOYearMonth(parseLocalDate(p.date));
-        const existing = paymentMap.get(monthYear);
-        const txPrincipal = p.principalAmount !== undefined ? convertCurrency(p.principalAmount, p.currency || account.currency, account.currency) : 0;
-        const txInterest = p.interestAmount !== undefined ? convertCurrency(p.interestAmount, p.currency || account.currency, account.currency) : 0;
-        const txRaw = Math.abs(convertCurrency(p.amount, p.currency || account.currency, account.currency));
-        const txHasBreakdown = p.principalAmount !== undefined || p.interestAmount !== undefined;
-
-        if (!existing) {
-            paymentMap.set(monthYear, {
-                id: p.id,
-                principalAmount: txPrincipal,
-                interestAmount: txInterest,
-                rawAmount: txRaw,
-                hasBreakdown: txHasBreakdown,
-            });
+        let explicitNum = p.loanInstallmentNumber;
+        if (explicitNum === undefined && p.recurringSourceId?.startsWith(explicitInstallmentPrefix)) {
+            const parsed = parseInt(p.recurringSourceId.slice(explicitInstallmentPrefix.length), 10);
+            if (Number.isInteger(parsed) && parsed > 0) explicitNum = parsed;
+        }
+        if (explicitNum !== undefined && Number.isInteger(explicitNum) && explicitNum > 0) {
+            const list = explicitByInstallment.get(explicitNum) ?? [];
+            list.push(p);
+            explicitByInstallment.set(explicitNum, list);
         } else {
-            paymentMap.set(monthYear, {
-                id: p.id,
-                principalAmount: safeAdd(existing.principalAmount, txPrincipal),
-                interestAmount: safeAdd(existing.interestAmount, txInterest),
-                rawAmount: safeAdd(existing.rawAmount, txRaw),
-                hasBreakdown: existing.hasBreakdown || txHasBreakdown,
-            });
+            const monthYear = toLocalISOYearMonth(parseLocalDate(p.date));
+            const list = legacyByMonth.get(monthYear) ?? [];
+            list.push(p);
+            legacyByMonth.set(monthYear, list);
         }
     });
 
+    const consumedLegacyMonths = new Set<string>();
     const schedule: ScheduledPayment[] = [];
     const roundToTwo = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
     let roundedPrincipalTotal = 0;
     let roundedInterestTotal = 0;
     let outstandingBalance = principalAmount; // Use full precision
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const startBase = parseLocalDate(loanStartDate);
 
     // Calculate with full precision, without intermediate rounding
     const standardAmortizedPayment = monthlyInterestRate > 0
@@ -1222,73 +1244,81 @@ export function generateAmortizationSchedule(
     const maxDuration = Math.max(duration + deferredCount, maxOverrideIndex);
 
     for (let i = 1; i <= maxDuration; i++) {
-        const scheduledDate = parseLocalDate(loanStartDate);
-        scheduledDate.setMonth(scheduledDate.getMonth() + i);
+        let scheduledDate = addMonthsClamped(startBase, i);
         const monthYearKey = toLocalISOYearMonth(scheduledDate);
 
-        const realPaymentForPeriod = paymentMap.get(monthYearKey);
+        // Merge BOTH explicit installment-linked transactions AND legacy month-grouped transactions
+        // so neither group is silently dropped when mixed in the same period (REVIEW-002).
+        const explicitTxs = explicitByInstallment.get(i) ?? [];
+        const legacyTxs = !consumedLegacyMonths.has(monthYearKey) ? (legacyByMonth.get(monthYearKey) ?? []) : [];
+        if (legacyTxs.length > 0) consumedLegacyMonths.add(monthYearKey);
 
-        if (paymentDayOfMonth && !realPaymentForPeriod && scheduledDate >= today) {
+        const seenPeriodTxIds = new Set<string>();
+        const periodTxs: Transaction[] = [];
+        for (const tx of [...explicitTxs, ...legacyTxs]) {
+            if (!seenPeriodTxIds.has(tx.id)) {
+                seenPeriodTxIds.add(tx.id);
+                periodTxs.push(tx);
+            }
+        }
+        const hasRealPayments = periodTxs.length > 0;
+
+        if (paymentDayOfMonth && !hasRealPayments && scheduledDate >= today) {
             const year = scheduledDate.getFullYear();
             const month = scheduledDate.getMonth();
             const lastDayOfMonth = new Date(year, month + 1, 0).getDate();
-            scheduledDate.setDate(Math.min(paymentDayOfMonth, lastDayOfMonth));
+            scheduledDate = new Date(year, month, Math.min(paymentDayOfMonth, lastDayOfMonth));
         }
         const dateStr = toLocalISOString(scheduledDate);
 
         const override = overrides[i];
         const hasExplicitBreakdown = override?.principal !== undefined || override?.interest !== undefined;
-
-        let totalPayment: number;
-        let principal: number;
-        let interest: number;
-        let status: ScheduledPayment['status'] = 'Upcoming';
-        let transactionId: string | undefined = undefined;
-        let isFinalScheduledPayment = false;
-
-        // Calculate interest on the high-precision outstanding balance
         const calculatedInterest = outstandingBalance * monthlyInterestRate;
 
-        if (override?.status === 'Deferred') {
-            status = 'Deferred';
-            if (override.deferralType === 'interest_only') {
-                interest = calculatedInterest;
-                principal = 0;
-                totalPayment = interest;
-            } else {
-                // Full holiday: zero payment, no principal amortized this month
-                interest = 0;
-                principal = 0;
-                totalPayment = 0;
-            }
-        } else if (outstandingBalance <= 0.005 && !realPaymentForPeriod && !override?.totalPayment && !override?.principal) {
+        // Early termination when loan is already paid off and no payment/override remains.
+        if (
+            override?.status !== 'Deferred' &&
+            outstandingBalance <= 0.005 &&
+            !hasRealPayments &&
+            !override?.totalPayment &&
+            !override?.principal
+        ) {
             const hasExtraPrincipal = Object.values(overrides).some(o => (o?.extraPrincipal ?? 0) > 0);
             if (i > duration || hasExtraPrincipal) {
                 break;
             }
-            // Loan is paid off, generate a zero-value entry to maintain schedule length
-            totalPayment = 0;
-            principal = 0;
-            interest = 0;
-        } else if (realPaymentForPeriod) {
-            status = 'Paid';
-            transactionId = realPaymentForPeriod.id;
+            schedule.push({
+                paymentNumber: i,
+                date: dateStr,
+                totalPayment: 0,
+                principal: 0,
+                interest: 0,
+                outstandingBalance: 0,
+                status: scheduledDate < today ? 'Overdue' : 'Upcoming',
+                deferralType: override?.deferralType,
+                extraPrincipal: override?.extraPrincipal,
+            });
+            continue;
+        }
 
-            if (realPaymentForPeriod.hasBreakdown && (realPaymentForPeriod.principalAmount > 0 || realPaymentForPeriod.interestAmount > 0)) {
-                principal = realPaymentForPeriod.principalAmount;
-                interest = realPaymentForPeriod.interestAmount;
+        // Step 1: Compute the authoritative SCHEDULED installment obligation (including overrides & extraPrincipal).
+        let scheduledTotal: number;
+        let scheduledPrincipal: number;
+        let scheduledInterest: number;
+        let isFinalScheduledPayment = false;
+
+        if (override?.status === 'Deferred') {
+            if (override.deferralType === 'interest_only') {
+                scheduledInterest = calculatedInterest;
+                scheduledPrincipal = 0;
+                scheduledTotal = scheduledInterest;
             } else {
-                interest = Math.min(realPaymentForPeriod.rawAmount, calculatedInterest);
-                principal = Math.max(0, realPaymentForPeriod.rawAmount - interest);
+                scheduledInterest = 0;
+                scheduledPrincipal = 0;
+                scheduledTotal = 0;
             }
-            if (override?.extraPrincipal && override.extraPrincipal > 0) {
-                const extra = Math.min(override.extraPrincipal, Math.max(0, outstandingBalance - principal));
-                principal += extra;
-            }
-            totalPayment = principal + interest;
-
         } else {
-            interest = calculatedInterest;
+            scheduledInterest = calculatedInterest;
 
             let basePayment = standardAmortizedPayment;
             if (override?.totalPayment) {
@@ -1299,66 +1329,185 @@ export function generateAmortizationSchedule(
 
             if (hasExplicitBreakdown) {
                 if (override?.principal !== undefined && override?.interest !== undefined) {
-                    principal = override.principal;
-                    interest = override.interest;
-                    totalPayment = principal + interest;
+                    scheduledPrincipal = override.principal;
+                    scheduledInterest = override.interest;
+                    scheduledTotal = scheduledPrincipal + scheduledInterest;
                 } else if (override?.totalPayment !== undefined && override?.principal !== undefined) {
-                    totalPayment = override.totalPayment;
-                    principal = override.principal;
-                    interest = totalPayment - principal;
+                    scheduledTotal = override.totalPayment;
+                    scheduledPrincipal = override.principal;
+                    scheduledInterest = scheduledTotal - scheduledPrincipal;
                 } else if (override?.totalPayment !== undefined && override?.interest !== undefined) {
-                    totalPayment = override.totalPayment;
-                    interest = override.interest;
-                    principal = totalPayment - interest;
+                    scheduledTotal = override.totalPayment;
+                    scheduledInterest = override.interest;
+                    scheduledPrincipal = scheduledTotal - scheduledInterest;
                 } else if (override?.principal !== undefined) {
-                    principal = override.principal;
-                    totalPayment = principal + interest;
+                    scheduledPrincipal = override.principal;
+                    scheduledTotal = scheduledPrincipal + scheduledInterest;
                 } else if (override?.interest !== undefined) {
-                    interest = override.interest;
-                    totalPayment = basePayment;
-                    principal = totalPayment - interest;
+                    scheduledInterest = override.interest;
+                    scheduledTotal = basePayment;
+                    scheduledPrincipal = scheduledTotal - scheduledInterest;
                 } else {
-                    totalPayment = basePayment;
-                    principal = totalPayment - interest;
+                    scheduledTotal = basePayment;
+                    scheduledPrincipal = scheduledTotal - scheduledInterest;
                 }
-            } else if (i === maxDuration || outstandingBalance < (basePayment - interest)) {
-                // This is the final payment to clear the balance.
-                principal = outstandingBalance;
-                totalPayment = principal + interest;
+            } else if (i === maxDuration || outstandingBalance < (basePayment - scheduledInterest)) {
+                scheduledPrincipal = outstandingBalance;
+                scheduledTotal = scheduledPrincipal + scheduledInterest;
                 isFinalScheduledPayment = true;
             } else {
-                totalPayment = basePayment;
-                principal = totalPayment - interest;
+                scheduledTotal = basePayment;
+                scheduledPrincipal = scheduledTotal - scheduledInterest;
             }
 
             if (override?.extraPrincipal && override.extraPrincipal > 0) {
-                const extra = Math.min(override.extraPrincipal, Math.max(0, outstandingBalance - principal));
-                principal += extra;
-                totalPayment = principal + interest;
-                if (outstandingBalance - principal <= 0.005) {
+                const extra = Math.min(override.extraPrincipal, Math.max(0, outstandingBalance - scheduledPrincipal));
+                scheduledPrincipal += extra;
+                scheduledTotal = scheduledPrincipal + scheduledInterest;
+                if (outstandingBalance - scheduledPrincipal <= 0.005) {
                     isFinalScheduledPayment = true;
                 }
             }
+        }
 
-            if (scheduledDate < today) {
-                status = 'Overdue';
+        // Step 2: Aggregate actual recorded payments (preserving explicit P/I breakdowns and never double-counting extraPrincipal).
+        let actualPrincipal = 0;
+        let actualInterest = 0;
+        let actualTotal = 0;
+        if (hasRealPayments) {
+            let remainingInterestBudget = scheduledInterest;
+            for (const p of periodTxs) {
+                const txCurrency = p.currency || account.currency;
+                const toAccCurrency = (val: number) => txCurrency === account.currency ? val : convertCurrency(val, txCurrency, account.currency);
+                const hasTxBreakdown = p.principalAmount !== undefined || p.interestAmount !== undefined;
+                if (hasTxBreakdown) {
+                    const pPart = p.principalAmount !== undefined ? Math.max(0, toAccCurrency(p.principalAmount)) : 0;
+                    const iPart = p.interestAmount !== undefined ? Math.max(0, toAccCurrency(p.interestAmount)) : 0;
+                    actualPrincipal = safeAdd(actualPrincipal, pPart);
+                    actualInterest = safeAdd(actualInterest, iPart);
+                    actualTotal = safeAdd(actualTotal, safeAdd(pPart, iPart));
+                    remainingInterestBudget = Math.max(0, safeSubtract(remainingInterestBudget, iPart));
+                } else {
+                    const raw = Math.abs(toAccCurrency(p.amount));
+                    const iPart = Math.min(raw, remainingInterestBudget);
+                    const pPart = Math.max(0, safeSubtract(raw, iPart));
+                    actualPrincipal = safeAdd(actualPrincipal, pPart);
+                    actualInterest = safeAdd(actualInterest, iPart);
+                    actualTotal = safeAdd(actualTotal, raw);
+                    remainingInterestBudget = Math.max(0, safeSubtract(remainingInterestBudget, iPart));
+                }
             }
         }
 
-        const newOutstandingBalance = outstandingBalance - principal;
+        // Step 3: Determine installment status, remaining obligation, and amortization balance progression.
+        let totalPayment: number;
+        let principal: number;
+        let interest: number;
+        let status: ScheduledPayment['status'];
+        let paidAmount: number | undefined;
+        let remainingAmount: number | undefined;
+        let remainingPrincipal: number | undefined;
+        let remainingInterest: number | undefined;
+        let principalForBalance: number;
+        const transactionId = hasRealPayments ? periodTxs[periodTxs.length - 1].id : undefined;
+        const transactionIds = hasRealPayments ? periodTxs.map(t => t.id) : undefined;
+
+        const FULL_SETTLEMENT_EPS = 0.01;
+
+        if (override?.status === 'Deferred') {
+            if (override.deferralType === 'interest_only') {
+                if (hasRealPayments && actualTotal >= scheduledTotal - FULL_SETTLEMENT_EPS) {
+                    status = 'Paid';
+                    principal = actualPrincipal;
+                    interest = actualInterest;
+                    totalPayment = actualTotal;
+                    paidAmount = roundToTwo(actualTotal);
+                    remainingAmount = 0;
+                    remainingPrincipal = 0;
+                    remainingInterest = 0;
+                    principalForBalance = actualPrincipal;
+                } else if (hasRealPayments && actualTotal > 0.005) {
+                    status = 'Partial';
+                    principal = scheduledPrincipal;
+                    interest = scheduledInterest;
+                    totalPayment = scheduledTotal;
+                    paidAmount = roundToTwo(actualTotal);
+                    const remTotal = Math.max(0, scheduledTotal - actualTotal);
+                    const remInt = Math.max(0, Math.min(remTotal, scheduledInterest - actualInterest));
+                    const remPrin = Math.max(0, remTotal - remInt);
+                    remainingAmount = roundToTwo(remTotal);
+                    remainingInterest = roundToTwo(remInt);
+                    remainingPrincipal = roundToTwo(remPrin);
+                    principalForBalance = actualPrincipal + remPrin;
+                } else {
+                    status = 'Deferred';
+                    principal = scheduledPrincipal;
+                    interest = scheduledInterest;
+                    totalPayment = scheduledTotal;
+                    principalForBalance = 0;
+                }
+            } else {
+                // Full holiday deferral: zero required payment; any voluntary payment reduces principal directly.
+                status = 'Deferred';
+                principal = hasRealPayments ? actualPrincipal : 0;
+                interest = hasRealPayments ? actualInterest : 0;
+                totalPayment = hasRealPayments ? actualTotal : 0;
+                if (hasRealPayments) {
+                    paidAmount = roundToTwo(actualTotal);
+                    remainingAmount = 0;
+                    remainingPrincipal = 0;
+                    remainingInterest = 0;
+                }
+                principalForBalance = hasRealPayments ? actualPrincipal : 0;
+            }
+        } else if (hasRealPayments && actualTotal >= scheduledTotal - FULL_SETTLEMENT_EPS) {
+            // Fully settled (or overpaid): actual payments cover the full scheduled obligation (including any extraPrincipal).
+            status = 'Paid';
+            principal = actualPrincipal;
+            interest = actualInterest;
+            totalPayment = actualTotal;
+            paidAmount = roundToTwo(actualTotal);
+            remainingAmount = 0;
+            remainingPrincipal = 0;
+            remainingInterest = 0;
+            principalForBalance = actualPrincipal;
+        } else if (hasRealPayments && actualTotal > 0.005) {
+            // Partially settled (REVIEW-002): NEVER mark as Paid; preserve both actual paid and remaining obligation.
+            status = 'Partial';
+            principal = scheduledPrincipal;
+            interest = scheduledInterest;
+            totalPayment = scheduledTotal;
+            paidAmount = roundToTwo(actualTotal);
+            const remTotal = Math.max(0, scheduledTotal - actualTotal);
+            const remInt = Math.max(0, Math.min(remTotal, scheduledInterest - actualInterest));
+            const remPrin = Math.max(0, remTotal - remInt);
+            remainingAmount = roundToTwo(remTotal);
+            remainingInterest = roundToTwo(remInt);
+            remainingPrincipal = roundToTwo(remPrin);
+            // Balance after the installment completes = outstandingBalance - (actualPrincipal + remainingPrincipal).
+            principalForBalance = actualPrincipal + remPrin;
+        } else {
+            principal = scheduledPrincipal;
+            interest = scheduledInterest;
+            totalPayment = scheduledTotal;
+            status = scheduledDate < today ? 'Overdue' : 'Upcoming';
+            principalForBalance = scheduledPrincipal;
+        }
+
+        const newOutstandingBalance = outstandingBalance - principalForBalance;
 
         let roundedPrincipal = roundToTwo(principal);
         let roundedInterest = roundToTwo(interest);
         let roundedTotalPayment = roundToTwo(totalPayment);
 
         const hasAnyExtraPrincipal = Object.values(overrides).some(o => (o?.extraPrincipal ?? 0) > 0);
-        if (isFinalScheduledPayment && !realPaymentForPeriod && !hasExplicitBreakdown) {
-            const remainingPrincipal = roundToTwo(principalAmount - roundedPrincipalTotal);
-            roundedPrincipal = Math.max(0, remainingPrincipal);
+        if (isFinalScheduledPayment && !hasRealPayments && !hasExplicitBreakdown) {
+            const remainingPrincipalFinal = roundToTwo(principalAmount - roundedPrincipalTotal);
+            roundedPrincipal = Math.max(0, remainingPrincipalFinal);
             roundedTotalPayment = roundToTwo(roundedPrincipal + roundedInterest);
             if (typeof targetTotalInterest === 'number' && !hasAnyExtraPrincipal && i === duration) {
-                const remainingInterest = roundToTwo(targetTotalInterest - roundedInterestTotal);
-                roundedInterest = Math.max(0, remainingInterest);
+                const remainingInterestFinal = roundToTwo(targetTotalInterest - roundedInterestTotal);
+                roundedInterest = Math.max(0, remainingInterestFinal);
                 roundedTotalPayment = roundToTwo(roundedPrincipal + roundedInterest);
             }
         }
@@ -1370,10 +1519,16 @@ export function generateAmortizationSchedule(
             principal: roundedPrincipal,
             interest: roundedInterest,
             outstandingBalance: roundToTwo(Math.max(0, newOutstandingBalance)),
-            status: override?.status === 'Deferred' ? 'Deferred' : status,
+            status,
             deferralType: override?.deferralType,
             extraPrincipal: override?.extraPrincipal,
             transactionId,
+            ...(transactionIds ? { transactionIds } : {}),
+            ...(paidAmount !== undefined ? { paidAmount } : {}),
+            ...(remainingAmount !== undefined ? { remainingAmount } : {}),
+            ...(remainingPrincipal !== undefined ? { remainingPrincipal } : {}),
+            ...(remainingInterest !== undefined ? { remainingInterest } : {}),
+            ...(hasRealPayments ? { actualPrincipal: roundToTwo(actualPrincipal), actualInterest: roundToTwo(actualInterest) } : {}),
         });
 
         roundedPrincipalTotal += roundedPrincipal;

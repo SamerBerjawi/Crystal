@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import type { Account, Category, Transaction } from '../../types';
-import { flattenCategories, getCreditCardStatementDetails, safeAdd, safeRound } from '../../utils';
+import { convertCurrency, flattenCategories, getCreditCardStatementDetails, safeAdd, safeRound } from '../../utils';
+import { reconcileCreditCardStatements } from '../../utils/creditCardModel';
 import { computeCreditCardAccountMetrics } from '../../utils/accountDetailModel';
 import { cumulativeSpend, isoDay, monthLabel, recentStatementPeriods, splitByLabel, statementPeriodFor, toDatedAmounts, type StatementPeriod } from '../../utils/accountPagesModel';
 import { recurringForAccount } from '../../utils/accountLinks';
@@ -23,15 +24,24 @@ interface StatementRow extends StatementPeriod {
   onTime: boolean | null;
 }
 
-const statementRows = (card: Account, periods: StatementPeriod[], transactions: Transaction[], today: Date): StatementRow[] =>
-  periods.map(period => {
-    const { statementBalance } = getCreditCardStatementDetails(card, period.start, period.end, transactions);
+const statementRows = (card: Account, periods: StatementPeriod[], transactions: Transaction[], today: Date): StatementRow[] => {
+  const reconciled = reconcileCreditCardStatements(card, transactions, today, convertCurrency);
+  return periods.map(period => {
+    const startIso = isoDay(period.start);
+    const endIso = isoDay(period.end);
+    const matched = reconciled?.statements.find(s => s.startIso === startIso && s.endIso === endIso);
+    if (matched) {
+      const charged = matched.statementDebt;
+      const paid = safeRound(safeAdd(matched.amountPaid, matched.creditApplied), 2);
+      const isPast = period.due < today;
+      return { ...period, charged: safeRound(charged, 2), paid, onTime: isPast ? matched.remainingDue <= 0.005 : null };
+    }
+    const { statementBalance, amountPaid } = getCreditCardStatementDetails(card, period.start, period.end, transactions, today);
     const charged = Math.max(0, -statementBalance);
-    // Payments for a statement land between its close and its due date.
-    const paid = getCreditCardStatementDetails(card, new Date(period.end.getFullYear(), period.end.getMonth(), period.end.getDate() + 1), period.due, transactions).amountPaid;
     const isPast = period.due < today;
-    return { ...period, charged: safeRound(charged, 2), paid: safeRound(paid, 2), onTime: isPast ? paid + 0.005 >= charged : null };
+    return { ...period, charged: safeRound(charged, 2), paid: safeRound(amountPaid, 2), onTime: isPast ? amountPaid + 0.005 >= charged : null };
   });
+};
 
 /** The pay-from account on the due date: does it hold enough? */
 const PayFrom: React.FC<{ card: Account; settlement?: Account; due: Date; amount: number; onOpenAccount: (id: string) => void }> = ({ card, settlement, due, amount, onOpenAccount }) => {

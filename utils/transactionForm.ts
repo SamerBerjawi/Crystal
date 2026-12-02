@@ -1,8 +1,11 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { Account, MerchantLocation, MerchantRule, Transaction, TransactionRule } from '../types';
-import { convertCurrency, fuzzySearch, safeRound, toLocalISOString } from '../utils';
+import type { Account, LoanPaymentOverrides, MerchantLocation, MerchantRule, Transaction, TransactionRule } from '../types';
+import { convertCurrency, fuzzySearch, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
 import { normalizeMerchantKey } from './brandfetch';
+import { currencyDigits } from './currencies';
+import { resolveLoanPaymentBreakdown } from './loanMath';
 import { parseLocationString } from './locationDetector';
+import { formatCommittedAmount, normalizeAmountOnBlur, parseCommittedAmount, parseInteractiveAmount } from './monetaryInput';
 import { applyRules, ordinaryRules } from './rules';
 
 export type TxType = 'expense' | 'income' | 'transfer';
@@ -43,6 +46,7 @@ export interface TxForm extends TxLocation {
   principal: string;
   interest: string;
   autoLoanSplit: boolean;
+  loanInstallmentNumber?: number;
   roundUpOn: boolean;
   roundUpBehavior: 'skip' | 'unit';
   roundUpMultiplier: string;
@@ -54,6 +58,7 @@ export interface TxInitial {
   amount?: string;
   principal?: string;
   interest?: string;
+  loanInstallmentNumber?: number;
   description?: string;
   merchant?: string;
   tagIds?: string[];
@@ -74,7 +79,7 @@ export const NO_BRANCH_MERCHANTS = ['Internal Transfer', 'Round Up', 'Manual bal
 
 const EMPTY_LOCATION: TxLocation = { address: '', placeName: '', street: '', city: '', postalCode: '', stateRegion: '', country: '', latitude: undefined, longitude: undefined, locationLabel: '' };
 
-const money = (value: number) => safeRound(Math.abs(value), 2).toFixed(2);
+const money = (value: number, currency: string = 'EUR') => formatCommittedAmount(Math.abs(value), currency);
 
 /** The round-up of a transaction, by its id, or by date and name for records saved before round-ups carried one. */
 export const findRoundUp = (tx: Transaction, transactions: Transaction[]): Transaction | undefined => {
@@ -117,6 +122,7 @@ export const initialTxForm = (
     principal: details?.principal || '',
     interest: details?.interest || '',
     autoLoanSplit: !(details?.principal || details?.interest),
+    loanInstallmentNumber: details?.loanInstallmentNumber,
     roundUpOn: true,
     roundUpBehavior: 'skip',
     roundUpMultiplier: '1',
@@ -133,8 +139,8 @@ export const initialTxForm = (
   };
 
   if (details?.amount) {
-    const value = parseFloat(details.amount);
-    form.amount = !isNaN(value) && value !== 0 ? money(value) : details.amount;
+    const parsed = parseInteractiveAmount(details.amount);
+    form.amount = parsed.valid && parsed.value !== null && parsed.value !== 0 ? money(parsed.value) : details.amount;
   }
   if (!edit) return form.type === 'transfer' && form.fromAccountId === form.toAccountId
     ? { ...form, ...(options.toAccountId ? { fromAccountId: '' } : { toAccountId: '' }) }
@@ -155,18 +161,36 @@ export const initialTxForm = (
 
   const base = { ...form, ...location, date: edit.date, notes: edit.notes || '', tagIds: edit.tagIds || [], assetId: edit.assetId || '', excludeFromBudget: !!edit.excludeFromBudget, categoryEdited: !!edit.category, descriptionEdited: !!edit.description, locationEdited: !!edit.address };
   const extras = { existingRoundUpId: findRoundUp(edit, ctx.transactions)?.id };
-  const split = (tx: Transaction) => ({ principal: String(tx.principalAmount || ''), interest: String(tx.interestAmount || ''), autoLoanSplit: !(tx.principalAmount || tx.interestAmount) });
+  const split = (tx: Transaction, targetCurrency: string = tx.currency || 'EUR') => {
+    const hasSplit = tx.principalAmount !== undefined || tx.interestAmount !== undefined;
+    if (!hasSplit) {
+      return { principal: '', interest: '', autoLoanSplit: true, loanInstallmentNumber: tx.loanInstallmentNumber };
+    }
+    const txCurrency = tx.currency || targetCurrency;
+    const rawPrincipal = tx.principalAmount ?? 0;
+    const rawInterest = tx.interestAmount ?? 0;
+    const principal = txCurrency !== targetCurrency ? convertCurrency(rawPrincipal, txCurrency, targetCurrency) : rawPrincipal;
+    const interest = txCurrency !== targetCurrency ? convertCurrency(rawInterest, txCurrency, targetCurrency) : rawInterest;
+    return {
+      principal: money(principal, targetCurrency),
+      interest: money(interest, targetCurrency),
+      autoLoanSplit: false,
+      loanInstallmentNumber: tx.loanInstallmentNumber,
+    };
+  };
 
   if (edit.transferId) {
     const counterpart = ctx.transactions.find(t => t.transferId === edit.transferId && t.id !== edit.id);
     const expense = edit.type === 'expense' ? edit : counterpart;
     const income = edit.type === 'income' ? edit : counterpart;
+    const fromCurrency = expense?.currency || ctx.accounts.find(a => a.id === expense?.accountId)?.currency || edit.currency || 'EUR';
+    const loanLeg = [income, expense].find(t => t && (t.principalAmount !== undefined || t.interestAmount !== undefined)) ?? income ?? expense;
     return {
       ...base,
       ...extras,
-      ...(income ? split(income) : {}),
+      ...(loanLeg ? split(loanLeg, fromCurrency) : {}),
       type: 'transfer',
-      amount: money(income?.amount ?? edit.amount),
+      amount: money(expense?.amount ?? income?.amount ?? edit.amount, fromCurrency),
       fromAccountId: expense?.accountId || form.fromAccountId,
       toAccountId: income?.accountId || form.toAccountId,
       description: edit.description.replace(/Transfer to .*|Transfer from .*/, 'Account Transfer'),
@@ -178,9 +202,9 @@ export const initialTxForm = (
   return {
     ...base,
     ...extras,
-    ...split(edit),
+    ...split(edit, edit.currency || 'EUR'),
     type: edit.type,
-    amount: money(edit.amount),
+    amount: money(edit.amount, edit.currency || 'EUR'),
     fromAccountId: edit.type === 'income' ? primary : edit.accountId,
     toAccountId: edit.type === 'income' ? edit.accountId : primary,
     description: edit.description,
@@ -252,7 +276,8 @@ export const autofill = (form: TxForm, ctx: Pick<TxFormContext, 'merchantRules' 
     }
   }
 
-  const result = applyRules({ description, merchant, category, amount: parseFloat(amount) || 0, type }, ordinaryRules(ctx.transactionRules));
+  const parsedAmt = parseInteractiveAmount(amount);
+  const result = applyRules({ description, merchant, category, amount: parsedAmt.value ?? 0, type }, ordinaryRules(ctx.transactionRules));
   // A rule only fills the property or vehicle when you haven't picked one.
   if (result.assetId && !form.assetId) patch.assetId = result.assetId;
   if (result.category && !rule?.category && (force.category || !form.categoryEdited || !category)) patch.category = result.category;
@@ -302,24 +327,152 @@ export const loanAccountFor = (form: Pick<TxForm, 'type' | 'fromAccountId' | 'to
   return (form.type === 'transfer' ? [byId(form.fromAccountId), byId(form.toAccountId)] : [byId(form.toAccountId)]).find(isLoan);
 };
 
-/** Interest is a month on the balance, capped at the payment. The rest is principal (AUT-14). */
-export const withAutoLoanSplit = (form: TxForm, accounts: Account[]): TxForm => {
-  const loan = loanAccountFor(form, accounts);
-  if (!loan) return form.principal || form.interest ? { ...form, principal: '', interest: '' } : form;
-  const total = parseFloat(form.amount);
-  if (!form.autoLoanSplit || !loan.interestRate || !(total > 0)) return form;
-  const interest = Math.min(total, parseFloat((Math.abs(loan.balance) * (loan.interestRate / 100 / 12)).toFixed(2)));
-  return { ...form, principal: (total - interest).toFixed(2), interest: interest.toFixed(2) };
+export interface LoanSplitContext {
+  transactions?: Transaction[];
+  loanPaymentOverrides?: LoanPaymentOverrides;
+  editingTransaction?: Transaction | null;
+  referenceDate?: Date;
+}
+
+const formCurrencyFor = (form: Pick<TxForm, 'type' | 'fromAccountId' | 'toAccountId'>, accounts: Account[]): string => {
+  const accountId = form.type === 'income' ? form.toAccountId : form.fromAccountId;
+  return accounts.find(a => a.id === accountId)?.currency ?? 'EUR';
 };
 
-/** Typing one part sets the other, so they always add up to the payment. */
-export const editLoanPart = (form: TxForm, part: 'principal' | 'interest', text: string): TxForm => {
-  const total = parseFloat(form.amount) || 0;
-  const value = Math.max(0, Math.min(total, parseFloat(text) || 0));
-  const other = (total - value).toFixed(2);
+/**
+ * Resolves principal and interest using the authoritative amortization schedule (FIX-001).
+ * Preserves manual edits when `autoLoanSplit` is false, and clears the split when no loan is involved.
+ */
+export const withAutoLoanSplit = (form: TxForm, accounts: Account[], loanCtx?: LoanSplitContext): TxForm => {
+  const loan = loanAccountFor(form, accounts);
+  if (!loan) {
+    return form.principal || form.interest || form.loanInstallmentNumber !== undefined
+      ? { ...form, principal: '', interest: '', loanInstallmentNumber: undefined }
+      : form;
+  }
+  if (!form.autoLoanSplit) return form;
+  const parsedAmount = parseInteractiveAmount(form.amount);
+  const total = parsedAmount.valid ? parsedAmount.value : null;
+  if (total === null || !(total > 0)) return form;
+
+  const hasSchedule = !!(loan.principalAmount && loan.duration && loan.loanStartDate && loan.interestRate !== undefined);
+  // A legacy loan with no schedule and no interest rate requires manual principal/interest entry.
+  if (!hasSchedule && loan.interestRate === undefined) return form;
+
+  const paymentCurrency = formCurrencyFor(form, accounts);
+  const breakdown = resolveLoanPaymentBreakdown({
+    account: loan,
+    transactionDate: form.date,
+    paymentAmount: total,
+    transactions: loanCtx?.transactions ?? [],
+    paymentOverrides: loanCtx?.loanPaymentOverrides?.[loan.id],
+    installmentNumber: form.loanInstallmentNumber,
+    editingTransactionId: loanCtx?.editingTransaction?.id,
+    editingTransferId: loanCtx?.editingTransaction?.transferId,
+    paymentCurrency,
+    referenceDate: loanCtx?.referenceDate,
+  });
+
+  return {
+    ...form,
+    principal: formatCommittedAmount(breakdown.principal, paymentCurrency),
+    interest: formatCommittedAmount(breakdown.interest, paymentCurrency),
+    loanInstallmentNumber: breakdown.installmentNumber,
+  };
+};
+
+/**
+ * Typing one loan part preserves the raw active input string (so `650.`, `650,42`, `.42`, or empty
+ * never get clobbered mid-keystroke) and previews the complementary field when valid (FIX-002).
+ */
+export const editLoanPart = (form: TxForm, part: 'principal' | 'interest', text: string, currency: string = 'EUR'): TxForm => {
+  const base: TxForm = part === 'principal'
+    ? { ...form, autoLoanSplit: false, principal: text }
+    : { ...form, autoLoanSplit: false, interest: text };
+
+  const parsedPart = parseInteractiveAmount(text);
+  const parsedTotal = parseInteractiveAmount(form.amount);
+
+  if (!parsedPart.valid || parsedPart.value === null || parsedPart.value < 0) {
+    return base;
+  }
+  if (!parsedTotal.valid || parsedTotal.value === null || parsedTotal.value <= 0) {
+    return base;
+  }
+
+  const complement = Math.max(0, safeSubtract(parsedTotal.value, parsedPart.value));
+  const formattedOther = formatCommittedAmount(complement, currency);
   return part === 'principal'
-    ? { ...form, autoLoanSplit: false, principal: String(value), interest: other }
-    : { ...form, autoLoanSplit: false, interest: String(value), principal: other };
+    ? { ...base, interest: formattedOther }
+    : { ...base, principal: formattedOther };
+};
+
+/** Normalizes a principal/interest input field on blur without mutating empty strings. */
+export const normalizeLoanPartOnBlur = (form: TxForm, part: 'principal' | 'interest', currency: string = 'EUR'): TxForm => {
+  const normalized = normalizeAmountOnBlur(form[part], currency);
+  if (normalized === form[part]) return form;
+  return part === 'principal' ? { ...form, principal: normalized } : { ...form, interest: normalized };
+};
+
+export type LoanSplitValidation =
+  | { ok: true; total: number; principal: number; interest: number }
+  | { ok: false; error: string };
+
+/**
+ * Validates principal and interest against the intended transaction payment amount (FIX-002).
+ * Never silently replaces the intended payment total with `principal + interest`.
+ */
+export const validateLoanSplit = (form: Pick<TxForm, 'amount' | 'principal' | 'interest'>, currency: string = 'EUR'): LoanSplitValidation => {
+  const digits = currencyDigits(currency);
+  const tolerance = Math.pow(10, -digits) / 2;
+
+  const principalBlank = form.principal.trim() === '';
+  const interestBlank = form.interest.trim() === '';
+  if (principalBlank && interestBlank) {
+    return { ok: false, error: 'Enter the principal and the interest' };
+  }
+
+  const parsedPrincipal = principalBlank
+    ? { ok: true as const, value: 0 }
+    : parseCommittedAmount(form.principal, { allowNegative: false, allowZero: true, currency });
+  if ('error' in parsedPrincipal) {
+    return { ok: false, error: parsedPrincipal.error === 'Amount cannot be negative' ? 'Principal cannot be negative' : 'Enter a valid principal amount' };
+  }
+
+  const parsedInterest = interestBlank
+    ? { ok: true as const, value: 0 }
+    : parseCommittedAmount(form.interest, { allowNegative: false, allowZero: true, currency });
+  if ('error' in parsedInterest) {
+    return { ok: false, error: parsedInterest.error === 'Amount cannot be negative' ? 'Interest cannot be negative' : 'Enter a valid interest amount' };
+  }
+
+  const principal = parsedPrincipal.value;
+  const interest = parsedInterest.value;
+  const partSum = safeRound(safeAdd(principal, interest), digits);
+
+  const amountBlank = form.amount.trim() === '';
+  if (amountBlank) {
+    if (!(partSum > 0)) return { ok: false, error: 'Enter the principal and the interest' };
+    return { ok: true, total: partSum, principal, interest };
+  }
+
+  const parsedAmount = parseCommittedAmount(form.amount, { allowNegative: false, allowZero: false, currency });
+  if ('error' in parsedAmount) {
+    return { ok: false, error: 'Enter a valid payment amount' };
+  }
+  const intendedTotal = parsedAmount.value;
+
+  if (principal > intendedTotal + tolerance) {
+    return { ok: false, error: 'Principal cannot exceed the total payment' };
+  }
+  if (interest > intendedTotal + tolerance) {
+    return { ok: false, error: 'Interest cannot exceed the total payment' };
+  }
+  if (Math.abs(safeSubtract(partSum, intendedTotal)) > tolerance) {
+    return { ok: false, error: 'Principal and interest must add up to the total payment' };
+  }
+
+  return { ok: true, total: intendedTotal, principal, interest };
 };
 
 export const spareAccountFor = (form: Pick<TxForm, 'type' | 'fromAccountId'>, accounts: Account[]) => {
@@ -328,7 +481,8 @@ export const spareAccountFor = (form: Pick<TxForm, 'type' | 'fromAccountId'>, ac
 };
 
 export const roundUpFor = (form: Pick<TxForm, 'amount' | 'roundUpBehavior' | 'roundUpMultiplier'>): number => {
-  const value = parseFloat(form.amount);
+  const parsed = parseInteractiveAmount(form.amount);
+  const value = parsed.valid && parsed.value !== null ? parsed.value : NaN;
   if (isNaN(value) || value <= 0) return 0;
   const remainder = parseFloat((value % 1).toFixed(2));
   const base = remainder === 0 ? (form.roundUpBehavior === 'unit' ? 1 : 0) : 1 - remainder;
@@ -357,8 +511,23 @@ export const planTransactionSave = (form: TxForm, edit: Transaction | null | und
   const assetId = form.assetId || undefined;
   const { accounts, transactions } = ctx;
   const loan = loanAccountFor(form, accounts);
-  const total = loan ? safeRound((parseFloat(form.principal) || 0) + (parseFloat(form.interest) || 0), 2) : safeRound(parseFloat(form.amount) || 0, 2);
-  if (!total) return { ok: false, error: loan ? 'Enter the principal and the interest' : 'Enter an amount' };
+  const paymentCurrency = formCurrencyFor(form, accounts);
+  const paymentDigits = currencyDigits(paymentCurrency);
+
+  let total = 0;
+  let validatedPrincipal = 0;
+  let validatedInterest = 0;
+  if (loan) {
+    const splitCheck = validateLoanSplit(form, paymentCurrency);
+    if ('error' in splitCheck) return { ok: false, error: splitCheck.error };
+    total = splitCheck.total;
+    validatedPrincipal = splitCheck.principal;
+    validatedInterest = splitCheck.interest;
+  } else {
+    const amountCheck = parseCommittedAmount(form.amount, { allowNegative: false, allowZero: false, currency: paymentCurrency });
+    if ('error' in amountCheck) return { ok: false, error: 'Enter an amount' };
+    total = amountCheck.value;
+  }
   if (!description.trim()) return { ok: false, error: 'Add a description' };
 
   const location = locationFields(form);
@@ -366,7 +535,25 @@ export const planTransactionSave = (form: TxForm, edit: Transaction | null | und
   const toDelete: string[] = [];
   const wasTransfer = !!edit?.transferId;
   const isTransfer = type === 'transfer';
-  const loanFields = { principalAmount: safeRound(parseFloat(form.principal) || 0, 2), interestAmount: safeRound(parseFloat(form.interest) || 0, 2) };
+
+  const buildLoanFields = (legCurrency: string, legAbsAmount: number) => {
+    const legDigits = currencyDigits(legCurrency);
+    const installmentMeta = form.loanInstallmentNumber !== undefined ? { loanInstallmentNumber: form.loanInstallmentNumber } : {};
+    if (legCurrency === paymentCurrency) {
+      return {
+        principalAmount: safeRound(validatedPrincipal, legDigits),
+        interestAmount: safeRound(validatedInterest, legDigits),
+        ...installmentMeta,
+      };
+    }
+    const legInterest = Math.min(legAbsAmount, safeRound(convertCurrency(validatedInterest, paymentCurrency, legCurrency), legDigits));
+    const legPrincipal = safeRound(Math.max(0, safeSubtract(legAbsAmount, legInterest)), legDigits);
+    return {
+      principalAmount: legPrincipal,
+      interestAmount: legInterest,
+      ...installmentMeta,
+    };
+  };
 
   if (edit && wasTransfer && !isTransfer) {
     toDelete.push(edit.id);
@@ -382,12 +569,15 @@ export const planTransactionSave = (form: TxForm, edit: Transaction | null | und
     const to = accounts.find(account => account.id === toAccountId);
     if (!from || !to) return { ok: false, error: 'Pick two different accounts' };
     const transferId = edit && wasTransfer ? edit.transferId! : `xfer-${uuidv4()}`;
-    const amount = safeRound(Math.abs(total), 2);
-    const incomeAmount = from.currency !== to.currency ? safeRound(convertCurrency(amount, from.currency, to.currency), 2) : amount;
+    const amount = safeRound(Math.abs(total), currencyDigits(from.currency));
+    const incomeAmount = from.currency !== to.currency ? safeRound(convertCurrency(amount, from.currency, to.currency), currencyDigits(to.currency)) : amount;
     const shared = { date, merchant: merchant || 'Internal Transfer', category: category || 'Transfer', transferId, tagIds, notes, assetId, ...location };
     const expense: TxDraftSave = { ...shared, accountId: fromAccountId, description: description || `Transfer to ${to.name}`, amount: -amount, type: 'expense', currency: from.currency };
     const income: TxDraftSave = { ...shared, accountId: toAccountId, description: description || `Transfer from ${from.name}`, amount: incomeAmount, type: 'income', currency: to.currency };
-    if (loan) Object.assign(expense.accountId === loan.id ? expense : income, loanFields);
+    if (loan) {
+      const loanLeg = expense.accountId === loan.id ? expense : income;
+      Object.assign(loanLeg, buildLoanFields(loanLeg.currency, Math.abs(loanLeg.amount)));
+    }
     if (edit && wasTransfer) {
       expense.id = transactions.find(t => t.transferId === transferId && t.type === 'expense')?.id;
       income.id = transactions.find(t => t.transferId === transferId && t.type === 'income')?.id;
@@ -400,12 +590,12 @@ export const planTransactionSave = (form: TxForm, edit: Transaction | null | und
     const accountId = type === 'income' ? toAccountId : fromAccountId;
     const account = accounts.find(item => item.id === accountId);
     if (!account || !category) return { ok: false, error: 'Pick an account and a category' };
-    const signed = safeRound(Math.abs(total), 2);
+    const signed = safeRound(Math.abs(total), paymentDigits);
     toSave.push({
       accountId, date, description, merchant, amount: type === 'expense' ? -signed : signed, category, type, currency: account.currency, tagIds, notes, assetId, ...location,
       // Only spending is budgeted, so only an expense carries the flag; clearing it removes it.
       excludeFromBudget: type === 'expense' && form.excludeFromBudget ? true : undefined,
-      ...(loan?.id === accountId ? loanFields : {}),
+      ...(loan?.id === accountId ? buildLoanFields(account.currency, signed) : {}),
       id: edit && !wasTransfer ? edit.id : uuidv4(),
     });
   }

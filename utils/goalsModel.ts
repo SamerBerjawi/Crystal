@@ -1,7 +1,7 @@
 import type { Account, Currency, FinancialGoal, GoalCategory, GoalProjectionStatus, RecurrenceFrequency } from '../types';
 import { advanceRecurrenceDate, parseLocalDate, round2, safeAdd } from '../utils';
 import { addDays, iso, parseAmountInput, type Converter } from './scheduleModel';
-import { goalCategoryOf, type ForecastDay } from './forecastModel';
+import { firstGoalContributionDate, goalCategoryOf, type ForecastDay } from './forecastModel';
 
 /*
  * Goals model. A goal is projected from its own saved amount
@@ -34,12 +34,7 @@ export const projectGoal = (g: FinancialGoal, today: Date): GoalProjectionView =
     const frequency = g.frequency || 'monthly';
     const periods = Math.ceil(remaining / contribution);
     const day = g.dueDateOfMonth || 1;
-    const start = g.startDate && g.startDate > todayStr ? parseLocalDate(g.startDate) : today;
-    let d = frequency === 'monthly' || frequency === 'yearly'
-      ? new Date(start.getFullYear(), start.getMonth(), Math.min(day, new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate()))
-      : new Date(start);
-    let guard = 0;
-    while (iso(d) < iso(start) && guard++ < 100) d = advanceRecurrenceDate(d, frequency, 1, day);
+    let d = firstGoalContributionDate(g, today);
     for (let i = 1; i < periods && i < 5000; i++) d = advanceRecurrenceDate(d, frequency, 1, day);
     projectedDate = iso(d);
   }

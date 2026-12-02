@@ -1,6 +1,7 @@
-import type { Account, BillPayment, Currency, FinancialGoal, RecurrenceFrequency, Warrant } from '../types';
+import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, Transaction, Warrant } from '../types';
 import { advanceRecurrenceDate, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
-import { addDays, buildOccurrences, iso, isOpen, makeConverter, owningAccountId, OVERDUE_DAYS, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
+import { asOfAccountBalance, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
+import { addDays, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, validateExplicitTransactionLink, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
 
 /*
  * Forecast model. Projects the selected accounts'
@@ -47,7 +48,8 @@ export interface Assumptions {
 export const NO_ASSUMPTIONS: Assumptions = { incomeChange: 0, marketReturn: 0, inflation: 0 };
 export const hasAssumptions = (a: Assumptions) => a.incomeChange !== 0 || a.marketReturn !== 0 || a.inflation !== 0;
 
-export type EventKind = 'recurring' | 'bill' | 'loan' | 'card' | 'property' | 'goal';
+export type EventKind = 'recurring' | 'bill' | 'loan' | 'card' | 'property' | 'goal' | 'ledger';
+export type OverduePolicy = 'window' | 'all' | 'none';
 
 export interface ForecastEvent {
   key: string;
@@ -87,6 +89,8 @@ export interface Projection {
   startByAccount: Record<string, number>;
   days: ForecastDay[];
   events: ForecastEvent[];
+  /** Open overdue obligations outside the active overdue lookback window, preserved for explicit disclosure (AUD-004). */
+  excludedOverdueOccurrences?: Occurrence[];
 }
 
 const isActiveGoal = (g: FinancialGoal, goalsById: Map<string, FinancialGoal>, activeIds: Set<string>) => {
@@ -101,15 +105,35 @@ const isActiveGoal = (g: FinancialGoal, goalsById: Map<string, FinancialGoal>, a
 
 export const goalCategoryOf = (g: FinancialGoal) => g.goalCategory || (g.transactionType === 'income' ? 'income' : 'savings');
 
-interface GoalMovement { date: string; amount: number; kind: 'contribution' | 'target' }
+export interface GoalMovement { date: string; amount: number; kind: 'contribution' | 'target' }
 
 /**
- * When a goal moves money between today and `end` (E-03, F-10): contributions at the goal's cadence until it is
+ * Shared first contribution date for a goal on or after `today` (AUD-010).
+ * Used by both `goalMovements()` (Forecast) and `projectGoal()` (Goals) so both modules agree on cadence dates.
+ */
+export const firstGoalContributionDate = (g: Pick<FinancialGoal, 'frequency' | 'dueDateOfMonth' | 'startDate'>, today: Date): Date => {
+  const todayStr = iso(today);
+  const frequency: RecurrenceFrequency = g.frequency || 'monthly';
+  const day = g.dueDateOfMonth || 1;
+  const startFrom = g.startDate && g.startDate > todayStr ? parseLocalDate(g.startDate) : today;
+  let next = frequency === 'monthly' || frequency === 'yearly'
+    ? new Date(startFrom.getFullYear(), startFrom.getMonth(), Math.min(day, new Date(startFrom.getFullYear(), startFrom.getMonth() + 1, 0).getDate()))
+    : new Date(startFrom);
+  let guard = 0;
+  while (iso(next) < iso(startFrom) && guard++ < 1000) {
+    next = advanceRecurrenceDate(next, frequency, 1, day);
+  }
+  return next;
+};
+
+/**
+ * When a goal moves money between today and `end` (E-03, F-10, AUD-010): contributions at the goal's cadence until it is
  * reached or its date, then (one-time goals) what is still missing on the date. Amounts in the goal's currency.
  */
 export const goalMovements = (g: FinancialGoal, today: Date, end: Date): GoalMovement[] => {
   const todayStr = iso(today);
   const endStr = iso(end);
+  if (g.completed || g.disabled) return [];
   let remaining = round2(g.amount - (g.currentAmount ?? 0));
   if (remaining <= 0.005) return [];
   const out: GoalMovement[] = [];
@@ -118,12 +142,8 @@ export const goalMovements = (g: FinancialGoal, today: Date, end: Date): GoalMov
   if (contribution > 0) {
     const frequency: RecurrenceFrequency = g.frequency || 'monthly';
     const day = g.dueDateOfMonth || 1;
-    const startFrom = g.startDate && g.startDate > todayStr ? parseLocalDate(g.startDate) : today;
-    let next = new Date(startFrom.getFullYear(), startFrom.getMonth(), Math.min(day, new Date(startFrom.getFullYear(), startFrom.getMonth() + 1, 0).getDate()));
-    if (frequency !== 'monthly' && frequency !== 'yearly') next = new Date(startFrom);
+    let next = firstGoalContributionDate(g, today);
     let guard = 0;
-    while (iso(next) < iso(startFrom) && guard++ < 1000) next = advanceRecurrenceDate(next, frequency, 1, day);
-    guard = 0;
     while (remaining > 0.005 && guard++ < 2000) {
       const date = iso(next);
       if (date > endStr || date > stopStr) break;
@@ -144,18 +164,26 @@ export interface ProjectInput {
   /** Today's balance of each selected account, display currency. */
   startBalances: Record<string, number>;
   occurrences: Occurrence[];
+  /** Confirmed future-dated Ledger transactions (`date > today`), projected once on their effective date (FIX-005). */
+  futureTransactions?: Transaction[];
   goals: FinancialGoal[];
   activeGoalIds: string[];
   today: Date;
   end: Date;
   convert: Converter;
   assumptions?: Assumptions;
+  /** Explicit overdue handling policy: 'window' (default 7d), 'all' (every unresolved overdue), or 'none'. */
+  overduePolicy?: OverduePolicy;
+  overdueLookbackDays?: number;
 }
 
-/** The projection (E-01…E-05, F-08, F-10). */
+/** The projection (E-01…E-05, F-08, F-10, FIX-005, FIX-006). */
 export const projectBalances = (input: ProjectInput): Projection => {
   const { accounts, startBalances, occurrences, goals, today, end, convert } = input;
   const assumptions = input.assumptions ?? NO_ASSUMPTIONS;
+  const overduePolicy = input.overduePolicy ?? 'window';
+  const overdueLookbackDays = input.overdueLookbackDays ?? OVERDUE_DAYS;
+  const accountsById = new Map(accounts.map(a => [a.id, a]));
   const selected = new Set(accounts.map(a => a.id));
   const todayStr = iso(today);
   const endStr = iso(end);
@@ -173,20 +201,136 @@ export const projectBalances = (input: ProjectInput): Projection => {
     return value;
   };
 
-  // Occurrences from the Schedule engine (today onwards, plus open overdue items within 7 days projected onto today,
-  // matching the Upcoming section in Schedule / Calendar).
-  const overdueLookback = iso(addDays(today, -OVERDUE_DAYS));
+  // Confirmed future-dated Ledger transactions (FIX-005, REVIEW-001, Section 2):
+  // Match against open future planned occurrences using a horizon-independent future window (up to endStr + 7d)
+  // so changing the forecast horizon never alters allocations on overlapping dates, and support partial future settlements.
+  const rawFutureTxs = input.futureTransactions ?? [];
+  const futureSplitParents = collectSplitParentIds(rawFutureTxs);
+  const matchMaxDateStr = iso(addDays(end, 7));
+  const futureTxsForMatching = rawFutureTxs.filter(tx => {
+    if (isRestatedForBalance(tx, futureSplitParents) || tx.isReversed) return false;
+    const d = tx.date.slice(0, 10);
+    return d > todayStr && d <= matchMaxDateStr;
+  });
+  const effectiveFutureTxs = futureTxsForMatching.filter(tx => tx.date.slice(0, 10) <= endStr);
+
+  const futureMatchedOccKeys = new Set<string>();
+  const futurePartialReductions = new Map<string, number>();
+  if (futureTxsForMatching.length > 0) {
+    const openFutureOccs = occurrences.filter(o => isOpen(o) && o.date > todayStr && o.date <= matchMaxDateStr);
+    const seriesMap = new Map(openFutureOccs.filter(o => o.series).map(o => [o.sourceId, o.series!]));
+    const { allocations: futureAllocs } = matchPaidDetailed(openFutureOccs, futureTxsForMatching, seriesMap, { accounts });
+    for (const [occKey, alloc] of futureAllocs) {
+      if (alloc.status === 'paid') {
+        futureMatchedOccKeys.add(occKey);
+      } else if (alloc.status === 'partial') {
+        futurePartialReductions.set(occKey, alloc.remainingAmount);
+      }
+    }
+
+    // Group future transfer pairs ONLY when all legs share the same effective date.
+    // Future transfer legs with different effective dates (funds in transit) stay on their own dates (Section 2).
+    const processedTxIds = new Set<string>();
+    const transferGroups = new Map<string, Transaction[]>();
+    for (const tx of effectiveFutureTxs) {
+      if (tx.transferId) {
+        const group = transferGroups.get(tx.transferId) ?? [];
+        group.push(tx);
+        transferGroups.set(tx.transferId, group);
+      }
+    }
+
+    for (const tx of effectiveFutureTxs) {
+      if (processedTxIds.has(tx.id)) continue;
+      const date = tx.date.slice(0, 10);
+      const group = tx.transferId ? (transferGroups.get(tx.transferId) ?? [tx]) : null;
+      const sameDayTransfer = !!group && group.length > 1 && group.every(item => item.date.slice(0, 10) === date);
+
+      if (tx.transferId && sameDayTransfer && group) {
+        group.forEach(item => processedTxIds.add(item.id));
+        const legs: { accountId: string | null; amount: number }[] = [];
+        for (const leg of group) {
+          const acc = accountsById.get(leg.accountId);
+          if (!acc) continue;
+          const nativeEff = effectiveBalanceEffect(leg, acc);
+          legs.push({ accountId: acc.id, amount: round2(convert(nativeEff, acc.currency)) });
+        }
+        const fromLeg = group.find(item => item.type === 'expense') ?? group[0];
+        const toLeg = group.find(item => item.type === 'income');
+        push({
+          key: `ledger|${tx.transferId}`,
+          date,
+          dueDate: date,
+          kind: 'ledger',
+          seriesKey: `ledger:${tx.transferId}`,
+          description: fromLeg.merchant || fromLeg.description,
+          amount: round2(legs.reduce((s, l) => s + l.amount, 0)),
+          legs,
+          native: { amount: fromLeg.amount, currency: fromLeg.currency },
+          accountId: fromLeg.accountId,
+          toAccountId: toLeg?.accountId,
+          overdue: false,
+        });
+      } else {
+        processedTxIds.add(tx.id);
+        const acc = accountsById.get(tx.accountId);
+        if (!acc) continue;
+        const nativeEff = effectiveBalanceEffect(tx, acc);
+        const value = round2(convert(nativeEff, acc.currency));
+        push({
+          key: `ledger|${tx.id}`,
+          date,
+          dueDate: date,
+          kind: 'ledger',
+          seriesKey: tx.transferId ? `ledger:${tx.transferId}:${tx.id}` : `ledger:${tx.id}`,
+          description: tx.merchant || tx.description,
+          amount: value,
+          legs: [{ accountId: acc.id, amount: value }],
+          native: { amount: nativeEff, currency: acc.currency },
+          accountId: acc.id,
+          overdue: false,
+        });
+      }
+    }
+  }
+
+  // Occurrences from the Schedule engine, honoring explicit overdue policy and domain-aware loan/lending legs (FIX-006).
+  const overdueLookback = iso(addDays(today, -overdueLookbackDays));
+  const excludedOverdueOccurrences: Occurrence[] = [];
   for (const o of occurrences) {
     if (!isOpen(o)) continue;
-    if (o.date > endStr || o.date < overdueLookback) continue;
+    if (futureMatchedOccKeys.has(o.key)) continue;
+    if (o.date > endStr) continue;
     const isOverdue = o.date < todayStr;
+    if (isOverdue) {
+      if (overduePolicy === 'none' || (overduePolicy === 'window' && o.date < overdueLookback)) {
+        excludedOverdueOccurrences.push(o);
+        continue;
+      }
+    }
+    const effectiveOccAmount = futurePartialReductions.has(o.key) ? futurePartialReductions.get(o.key)! : o.amount;
+    if (effectiveOccAmount <= 0.005) continue;
     const date = isOverdue ? todayStr : o.date;
-    const base = convert(o.amount, o.currency);
+    const base = convert(effectiveOccAmount, o.currency);
     const legs: { accountId: string | null; amount: number }[] = [];
     const isTransfer = o.type === 'transfer';
     if (isTransfer) {
-      if (o.accountId && selected.has(o.accountId)) legs.push({ accountId: o.accountId, amount: -round2(base) });
-      if (o.toAccountId && selected.has(o.toAccountId)) legs.push({ accountId: o.toAccountId, amount: round2(base) });
+      const fromAcc = o.accountId ? accountsById.get(o.accountId) : undefined;
+      const toAcc = o.toAccountId ? accountsById.get(o.toAccountId) : undefined;
+      const totalDisp = round2(base);
+      const scaleRatio = o.amount > 0.005 ? effectiveOccAmount / o.amount : 1;
+      const effectivePrincipal = o.principalAmount !== undefined ? round2(o.principalAmount * scaleRatio) : undefined;
+      const principalDisp = effectivePrincipal !== undefined ? round2(convert(effectivePrincipal, o.currency)) : totalDisp;
+      if (o.accountId && selected.has(o.accountId)) {
+        // Lending repayments reduce the lending asset only by principal; interest is income on the cash leg.
+        const fromAmount = fromAcc?.type === 'Lending' && effectivePrincipal !== undefined ? -principalDisp : -totalDisp;
+        legs.push({ accountId: o.accountId, amount: fromAmount });
+      }
+      if (o.toAccountId && selected.has(o.toAccountId)) {
+        // Loan/mortgage payments reduce the loan liability only by principal; interest is expense (reduces net worth).
+        const toAmount = toAcc?.type === 'Loan' && effectivePrincipal !== undefined ? principalDisp : totalDisp;
+        legs.push({ accountId: o.toAccountId, amount: toAmount });
+      }
     } else {
       const sign: 1 | -1 = o.flow === 'in' ? 1 : -1;
       const value = round2(scale(base, sign, date) * sign);
@@ -198,7 +342,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
       key: o.key, date, dueDate: o.date, kind, seriesKey: o.source === 'recurring' || o.source === 'bill' || !o.series ? `${kind}:${o.sourceId}` : `${kind}:${owningAccountId(o.series) ?? o.sourceId}`,
       description: o.merchant || o.description,
       amount: round2(legs.reduce((s, l) => s + l.amount, 0)),
-      legs, native: { amount: o.flow === 'in' ? o.amount : -o.amount, currency: o.currency },
+      legs, native: { amount: o.flow === 'in' ? effectiveOccAmount : -effectiveOccAmount, currency: o.currency },
       accountId: o.accountId, toAccountId: o.toAccountId, overdue: isOverdue, occurrence: o,
     });
   }
@@ -270,7 +414,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
     }
     days.push({ date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents });
   }
-  return { start, startByAccount, days, events };
+  return { start, startByAccount, days, events, excludedOverdueOccurrences };
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -578,28 +722,327 @@ export const transferSuggestions = (projection: Projection, accounts: Account[],
   return out.sort((a, b) => a.lowestBalance - b.lowestBalance).slice(0, limit);
 };
 
+export const isOpenPaymentTermStatus = (status: PaymentTermStatus | undefined): boolean =>
+  status === 'pending' || status === 'partial' || status === undefined;
+
+export const isArchivedPaymentTermStatus = (status: PaymentTermStatus | undefined): boolean =>
+  status === 'expired' || status === 'withheld' || status === 'cancelled';
+
+export const billStatusToPaymentTermStatus = (status: BillPaymentStatus): PaymentTermStatus => {
+  switch (status) {
+    case 'paid': return 'paid';
+    case 'partial': return 'partial';
+    case 'withheld': return 'withheld';
+    case 'expired': return 'expired';
+    case 'cancelled': return 'cancelled';
+    case 'unpaid':
+    default:
+      return 'pending';
+  }
+};
+
+export const paymentTermStatusToBillStatus = (status: PaymentTermStatus): BillPaymentStatus => {
+  switch (status) {
+    case 'paid': return 'paid';
+    case 'partial': return 'partial';
+    case 'withheld': return 'withheld';
+    case 'expired': return 'expired';
+    case 'cancelled': return 'cancelled';
+    case 'pending':
+    default:
+      return 'unpaid';
+  }
+};
+
 /**
- * Pending warrant tax instalments as one-off bills, so every forecast counts them. Each instalment uses its own
- * account, else the warrant's tax account, else the first selected account, primary account, checking account, or first account.
+ * Stable warrant tax account ownership (AUD-003): never depends on which accounts are selected
+ * in a Forecast filter. Uses installment account -> warrant tax account -> primary open account -> open Checking -> first account.
  */
-export const warrantTaxBills = (warrants: Warrant[], selected: Account[], accounts: Account[]): BillPayment[] => {
-  const fallbackAccountId = selected[0]?.id
-    || accounts.find(a => a.isPrimary)?.id
+export const resolveWarrantTaxAccountId = (
+  tp: Pick<PaymentTerm, 'accountId'>,
+  warrant: Pick<Warrant, 'taxAccountId'>,
+  accounts: Account[],
+): string => {
+  if (tp.accountId) return tp.accountId;
+  if (warrant.taxAccountId) return warrant.taxAccountId;
+  return accounts.find(a => a.isPrimary && a.status !== 'closed')?.id
     || accounts.find(a => a.type === 'Checking' && a.status !== 'closed')?.id
+    || accounts.find(a => a.status !== 'closed')?.id
     || accounts[0]?.id
     || '';
+};
+
+/**
+ * Pure state transition for saving a derived `warrant-tax-<warrantId>-<termId>` bill (FIX-003).
+ * Preserves terminal resolution statuses (`paid`, `withheld`, `expired`, `cancelled`) and `partial`.
+ */
+export const applyWarrantTaxBillUpdate = (
+  warrants: Warrant[],
+  billData: Omit<BillPayment, 'id'> & { id: string },
+  resolvedDateFallback?: string,
+): Warrant[] => {
+  const billId = billData.id;
+  if (!billId.startsWith('warrant-tax-')) return warrants;
+  const nextStatus = billStatusToPaymentTermStatus(billData.status);
+  const isTerminal = nextStatus === 'paid' || nextStatus === 'withheld' || nextStatus === 'expired' || nextStatus === 'cancelled';
+
+  return warrants.map(w => {
+    const prefix = `warrant-tax-${w.id}-`;
+    if (!billId.startsWith(prefix)) return w;
+    const termId = billId.slice(prefix.length);
+    const nextTaxPayments = (w.taxPayments || []).map(tp => {
+      if (tp.id !== termId) return tp;
+      const resolvedDate = isTerminal
+        ? (billData.resolvedDate || tp.resolvedDate || resolvedDateFallback)
+        : undefined;
+      const paidAmount = nextStatus === 'partial'
+        ? (billData.paidAmount ?? tp.paidAmount ?? 0)
+        : nextStatus === 'paid'
+          ? tp.amount
+          : undefined;
+      return {
+        ...tp,
+        accountId: billData.accountId || tp.accountId,
+        dueDate: billData.dueDate || tp.dueDate,
+        amount: nextStatus === 'partial' ? tp.amount : Math.abs(billData.amount),
+        paidAmount,
+        status: nextStatus,
+        resolvedDate,
+        linkedTransactionId: billData.linkedTransactionId ?? (nextStatus === 'pending' ? undefined : tp.linkedTransactionId),
+      };
+    });
+    return { ...w, taxPayments: nextTaxPayments };
+  });
+};
+
+/**
+ * Open warrant tax instalments (`pending` for full amount, `partial` for remaining balance) AND
+ * transaction-backed `paid` instalments (with `linkedTransactionId`) so live reconciliation can
+ * validate linked transactions when edited or deleted (REVIEW-004).
+ * Manual terminal statuses (`withheld`, `expired`, `cancelled`, or `paid` with no linked tx) never regenerate.
+ */
+export const warrantTaxBills = (warrants: Warrant[], _selected: Account[], accounts: Account[]): BillPayment[] => {
+  const currency = getMainCurrency() as BillPayment['currency'];
   return warrants.flatMap(w =>
     (w.taxPayments || [])
-      .filter(tp => tp.status === 'pending' && tp.amount > 0 && tp.dueDate)
+      .filter(tp => (isOpenPaymentTermStatus(tp.status) || (tp.status === 'paid' && !!tp.linkedTransactionId)) && tp.amount > 0 && tp.dueDate)
+      .flatMap(tp => {
+        const hasTxLink = !!tp.linkedTransactionId;
+        const fullAmount = round2(Math.abs(tp.amount));
+        // When transaction-backed, pass the full amount + linkedTransactionId so `buildOccurrences`
+        // validates the live transaction amount (reopening or reducing cleanly if edited/deleted).
+        const amount = hasTxLink
+          ? fullAmount
+          : tp.status === 'partial'
+            ? round2(Math.max(0, tp.amount - (tp.paidAmount ?? 0)))
+            : fullAmount;
+        if (amount <= 0.005) return [];
+        return [{
+          id: `warrant-tax-${w.id}-${tp.id}`,
+          description: `${w.name || w.isin} tax instalment`,
+          amount: -amount,
+          paidAmount: tp.status === 'partial' ? (tp.paidAmount ?? 0) : undefined,
+          type: 'payment' as const,
+          dueDate: tp.dueDate,
+          status: paymentTermStatusToBillStatus(tp.status ?? 'pending'),
+          resolvedDate: tp.resolvedDate,
+          linkedTransactionId: tp.linkedTransactionId,
+          accountId: resolveWarrantTaxAccountId(tp, w, accounts),
+          currency,
+          warrantId: w.id,
+        }];
+      })
+  );
+};
+
+/**
+ * Keeps transaction-backed Bills and Warrant Tax Payments consistent when Ledger transactions are
+ * edited or deleted (REVIEW-004):
+ * - Deleting a linked transaction clears `linkedTransactionId`, `paidAmount`, `resolvedDate` and reopens `paid`/`partial` obligations.
+ * - Editing a linked transaction validates account, currency, direction, classification, reversal/pending status, and amount:
+ *   - Reduced amount -> transitions `paid` to `partial` with `paidAmount = editedAmount`.
+ *   - Invalid link -> clears link and reopens obligation.
+ * - Manual terminal resolutions (`withheld`, `expired`, `cancelled`) are NEVER modified or reopened.
+ */
+export const reconcileLinkedObligationsOnTxChange = (
+  bills: BillPayment[],
+  warrants: Warrant[],
+  nextTransactions: Transaction[],
+  deletedTxIds: readonly string[],
+  accounts: Account[] = [],
+): { bills: BillPayment[]; warrants: Warrant[]; billsChanged: boolean; warrantsChanged: boolean } => {
+  const deletedSet = new Set(deletedTxIds);
+  const txById = new Map(nextTransactions.map(t => [t.id, t]));
+  const txByTransferId = new Map<string, Transaction[]>();
+  for (const tx of nextTransactions) {
+    if (!tx.transferId) continue;
+    const list = txByTransferId.get(tx.transferId);
+    if (list) list.push(tx);
+    else txByTransferId.set(tx.transferId, [tx]);
+  }
+  const emptyReversed = new Set<string>();
+  const mainCurrency = getMainCurrency() as BillPayment['currency'];
+
+  let billsChanged = false;
+  const nextBills = bills.map(bill => {
+    if (!bill.linkedTransactionId) return bill;
+    if (bill.status === 'withheld' || bill.status === 'expired' || bill.status === 'cancelled') return bill;
+
+    const linkedTx = txById.get(bill.linkedTransactionId);
+    if (!linkedTx || deletedSet.has(bill.linkedTransactionId)) {
+      billsChanged = true;
+      return {
+        ...bill,
+        status: 'unpaid' as BillPaymentStatus,
+        paidAmount: undefined,
+        resolvedDate: undefined,
+        linkedTransactionId: undefined,
+      };
+    }
+
+    const occ = {
+      key: `${bill.id}|${bill.dueDate}`,
+      source: 'bill' as const,
+      sourceId: bill.id,
+      originalDate: bill.dueDate,
+      date: bill.dueDate,
+      amount: Math.abs(bill.amount),
+      currency: bill.currency,
+      type: bill.type,
+      accountId: bill.accountId,
+      toAccountId: bill.toAccountId,
+      bill,
+    };
+    const effectiveAmt = validateExplicitTransactionLink(occ, linkedTx, txByTransferId, emptyReversed);
+    if (effectiveAmt === null) {
+      billsChanged = true;
+      return {
+        ...bill,
+        status: 'unpaid' as BillPaymentStatus,
+        paidAmount: undefined,
+        resolvedDate: undefined,
+        linkedTransactionId: undefined,
+      };
+    }
+    const fullAmt = round2(Math.abs(bill.amount));
+    if (effectiveAmt < fullAmt - 0.01) {
+      const nextPaid = round2(effectiveAmt);
+      if (bill.status !== 'partial' || bill.paidAmount !== nextPaid) {
+        billsChanged = true;
+        return {
+          ...bill,
+          status: 'partial' as BillPaymentStatus,
+          paidAmount: nextPaid,
+          resolvedDate: undefined,
+        };
+      }
+    } else if (bill.status === 'partial') {
+      billsChanged = true;
+      return {
+        ...bill,
+        status: 'paid' as BillPaymentStatus,
+        paidAmount: undefined,
+        resolvedDate: bill.resolvedDate || linkedTx.date.slice(0, 10),
+      };
+    }
+    return bill;
+  });
+
+  let warrantsChanged = false;
+  const nextWarrants = warrants.map(w => {
+    if (!w.taxPayments?.some(tp => tp.linkedTransactionId)) return w;
+    let termModified = false;
+    const nextTaxPayments = (w.taxPayments ?? []).map(tp => {
+      if (!tp.linkedTransactionId) return tp;
+      if (tp.status === 'withheld' || tp.status === 'expired' || tp.status === 'cancelled') return tp;
+
+      const linkedTx = txById.get(tp.linkedTransactionId);
+      if (!linkedTx || deletedSet.has(tp.linkedTransactionId)) {
+        termModified = true;
+        return {
+          ...tp,
+          status: 'pending' as PaymentTermStatus,
+          paidAmount: undefined,
+          resolvedDate: undefined,
+          linkedTransactionId: undefined,
+        };
+      }
+
+      const occ = {
+        key: `warrant-tax-${w.id}-${tp.id}|${tp.dueDate}`,
+        source: 'bill' as const,
+        sourceId: `warrant-tax-${w.id}-${tp.id}`,
+        originalDate: tp.dueDate,
+        date: tp.dueDate,
+        amount: Math.abs(tp.amount),
+        currency: mainCurrency,
+        type: 'payment' as const,
+        accountId: resolveWarrantTaxAccountId(tp, w, accounts) || undefined,
+      };
+      const effectiveAmt = validateExplicitTransactionLink(occ, linkedTx, txByTransferId, emptyReversed);
+      if (effectiveAmt === null) {
+        termModified = true;
+        return {
+          ...tp,
+          status: 'pending' as PaymentTermStatus,
+          paidAmount: undefined,
+          resolvedDate: undefined,
+          linkedTransactionId: undefined,
+        };
+      }
+      const fullAmt = round2(Math.abs(tp.amount));
+      if (effectiveAmt < fullAmt - 0.01) {
+        const nextPaid = round2(effectiveAmt);
+        if (tp.status !== 'partial' || tp.paidAmount !== nextPaid) {
+          termModified = true;
+          return {
+            ...tp,
+            status: 'partial' as PaymentTermStatus,
+            paidAmount: nextPaid,
+            resolvedDate: undefined,
+          };
+        }
+      } else if (tp.status === 'partial') {
+        termModified = true;
+        return {
+          ...tp,
+          status: 'paid' as PaymentTermStatus,
+          paidAmount: fullAmt,
+          resolvedDate: tp.resolvedDate || linkedTx.date.slice(0, 10),
+        };
+      }
+      return tp;
+    });
+    if (termModified) {
+      warrantsChanged = true;
+      return { ...w, taxPayments: nextTaxPayments };
+    }
+    return w;
+  });
+
+  return { bills: nextBills, warrants: nextWarrants, billsChanged, warrantsChanged };
+};
+
+/**
+ * Archived/resolved warrant tax instalments (`expired`, `withheld`, `cancelled`) for Archive inspection & restore (AUD-011).
+ */
+export const archivedWarrantTaxBills = (warrants: Warrant[], accounts: Account[]): BillPayment[] => {
+  const currency = getMainCurrency() as BillPayment['currency'];
+  return warrants.flatMap(w =>
+    (w.taxPayments || [])
+      .filter(tp => isArchivedPaymentTermStatus(tp.status) && tp.amount > 0 && tp.dueDate)
       .map(tp => ({
         id: `warrant-tax-${w.id}-${tp.id}`,
         description: `${w.name || w.isin} tax instalment`,
-        amount: -Math.abs(tp.amount),
+        amount: -round2(Math.abs(tp.amount)),
         type: 'payment' as const,
         dueDate: tp.dueDate,
-        status: 'unpaid' as const,
-        accountId: tp.accountId || w.taxAccountId || fallbackAccountId,
-        currency: getMainCurrency() as BillPayment['currency'],
+        status: paymentTermStatusToBillStatus(tp.status),
+        resolvedDate: tp.resolvedDate,
+        linkedTransactionId: tp.linkedTransactionId,
+        accountId: resolveWarrantTaxAccountId(tp, w, accounts),
+        currency,
+        warrantId: w.id,
       }))
   );
 };
@@ -627,31 +1070,49 @@ export const mergeWarrantTaxBills = (
 
 export type ForecastData = Pick<OccurrenceInput, 'recurring' | 'overrides' | 'bills' | 'accounts' | 'transactions' | 'loanPaymentOverrides'>;
 
+export interface ForecastOptions {
+  overduePolicy?: OverduePolicy;
+  overdueLookbackDays?: number;
+}
+
 /** The one way a forecast is worked out from saved data, so Overview and Forecast can't disagree. */
-export const forecastFromData = (data: ForecastData, selected: Account[], goals: FinancialGoal[], activeGoalIds: string[], today: Date, end: Date, convert: Converter, assumptions?: Assumptions): Projection => {
+export const forecastFromData = (
+  data: ForecastData,
+  selected: Account[],
+  goals: FinancialGoal[],
+  activeGoalIds: string[],
+  today: Date,
+  end: Date,
+  convert: Converter,
+  assumptions?: Assumptions,
+  options?: ForecastOptions,
+): Projection => {
   const todayStr = iso(today);
+  const endStr = iso(end);
+  const allTransactions = data.transactions ?? [];
+  const splitParentIds = collectSplitParentIds(allTransactions);
   const startBalances: Record<string, number> = {};
   for (const account of selected) {
-    let realToday = convert(account.balance, account.currency);
-    for (const tx of data.transactions ?? []) {
-      if (tx.accountId !== account.id) continue;
-      if (tx.isSplitParent || tx.isCombinedParent) continue;
-      if (tx.date.slice(0, 10) > todayStr) {
-        realToday -= convert(tx.amount, tx.currency || account.currency);
-      }
-    }
-    startBalances[account.id] = round2(realToday);
+    const actualNative = asOfAccountBalance(account, allTransactions, todayStr, undefined, splitParentIds);
+    startBalances[account.id] = round2(convert(actualNative, account.currency));
   }
+  // Pass future transactions up to `end + 7d` so horizon boundaries never shift future reconciliation allocations (Section 2).
+  const futureMatchMaxStr = iso(addDays(end, 7));
+  const futureTransactions = confirmedFutureTransactions(allTransactions, todayStr, futureMatchMaxStr, splitParentIds);
+  const overdueDays = options?.overduePolicy === 'all' ? 3650 : (options?.overdueLookbackDays ?? OVERDUE_DAYS);
   return projectBalances({
     accounts: selected,
     startBalances,
-    occurrences: buildOccurrences({ ...data, from: today, to: end, today, overdueDays: OVERDUE_DAYS }),
+    occurrences: buildOccurrences({ ...data, from: today, to: addDays(end, 7), today, overdueDays }),
+    futureTransactions,
     goals,
     activeGoalIds,
     today,
     end,
     convert,
     assumptions,
+    overduePolicy: options?.overduePolicy,
+    overdueLookbackDays: options?.overdueLookbackDays,
   });
 };
 

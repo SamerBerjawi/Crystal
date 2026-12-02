@@ -4,6 +4,7 @@ import type { BillPayment, FinancialGoal, RecurringTransaction, ScheduledItem } 
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import { convertToMain, formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
 import { sortAccountsByType } from '../utils/accountsModel';
+import { buildDailyBalanceDeltas } from '../utils/balanceEngine';
 import EditRecurrenceModal from '../components/EditRecurrenceModal';
 import ForecastDayPanel from '../components/ForecastDayPanel';
 import ForecastHorizonChart, { type ChartLine } from '../components/ForecastHorizonChart';
@@ -126,17 +127,7 @@ const Forecasting: React.FC = () => {
   const chartDays = useMemo(() => {
     if (!showHistory || projection.days.length === 0) return projection.days;
     const todayDay = projection.days[0];
-    const selectedSet = new Set(selectedAccounts.map(a => a.id));
-    const txByDateAndAccount = new Map<string, Map<string, number>>();
-    for (const tx of transactions) {
-      if (tx.isSplitParent || tx.isCombinedParent) continue;
-      if (!selectedSet.has(tx.accountId)) continue;
-      const d = tx.date.slice(0, 10);
-      if (d > todayDay.date) continue;
-      const acctMap = txByDateAndAccount.get(d) || new Map<string, number>();
-      acctMap.set(tx.accountId, (acctMap.get(tx.accountId) || 0) + convertToMain(tx.amount, tx.currency));
-      txByDateAndAccount.set(d, acctMap);
-    }
+    const txByDateAndAccount = buildDailyBalanceDeltas(selectedAccounts, transactions, todayDay.date, convertToMain);
 
     const runningByAccount: Record<string, number> = { ...projection.startByAccount };
     const historyDays: typeof projection.days = [];
@@ -186,10 +177,6 @@ const Forecasting: React.FC = () => {
 
   const requestMove = (event: ForecastEvent, toDate: string) => {
     setPanel(null);
-    if (isDerivedBill(event)) {
-      toast.error('Change this instalment from its warrant');
-      return;
-    }
     if (event.kind === 'bill' && event.occurrence?.bill) {
       const previous = event.occurrence.bill;
       saveBillPayment({ ...previous, dueDate: toDate });
@@ -233,14 +220,12 @@ const Forecasting: React.FC = () => {
 
   const skipEvent = (event: ForecastEvent) => {
     setPanel(null);
-    if (isDerivedBill(event)) {
-      toast.error('Change this instalment from its warrant');
-      return;
-    }
     if (event.kind === 'bill' && event.occurrence?.bill) {
       const previous = event.occurrence.bill;
-      saveBillPayment({ ...previous, status: 'expired' });
-      toast.success(`${event.description} skipped`, { action: { label: 'Undo', onClick: () => saveBillPayment(previous) } });
+      saveBillPayment({ ...previous, status: 'expired', resolvedDate: iso(today) });
+      toast.success(isDerivedBill(event) ? `${event.description} marked as expired` : `${event.description} skipped`, {
+        action: { label: 'Undo', onClick: () => saveBillPayment(previous) },
+      });
       return;
     }
     const occurrence = event.occurrence;
@@ -249,6 +234,17 @@ const Forecasting: React.FC = () => {
       saveRecurringOverride({ ...existing, recurringTransactionId: occurrence.sourceId, originalDate: occurrence.originalDate, isSkipped: true });
       toast.success(`${event.description} skipped`, {
         action: { label: 'Undo', onClick: () => (existing ? saveRecurringOverride(existing) : deleteRecurringOverride(occurrence.sourceId, occurrence.originalDate)) },
+      });
+    }
+  };
+
+  const withholdEvent = (event: ForecastEvent) => {
+    setPanel(null);
+    if (event.kind === 'bill' && event.occurrence?.bill) {
+      const previous = event.occurrence.bill;
+      saveBillPayment({ ...previous, status: 'withheld', resolvedDate: iso(today) });
+      toast.success(`${event.description} marked as withheld from income`, {
+        action: { label: 'Undo', onClick: () => saveBillPayment(previous) },
       });
     }
   };
@@ -788,6 +784,7 @@ const Forecasting: React.FC = () => {
             onEdit={editEvent}
             onMove={requestMove}
             onSkip={skipEvent}
+            onWithhold={withholdEvent}
             onAdd={() => {
               setFormDate(panel.date);
               setPanel(null);

@@ -1,4 +1,5 @@
 import { assetForLoan, loansForAsset } from './accountLinks';
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from './balanceEngine';
 import {
   Account,
   BillPayment,
@@ -114,16 +115,24 @@ export function resolveRealTodayBalance(
 
   const ref = options?.referenceDate ?? new Date();
   const todayStr = toLocalISOString(new Date(ref.getFullYear(), ref.getMonth(), ref.getDate()));
+  const rawTxs = (transactions || []).filter((item): item is Transaction | TxWithMeta => !!item && typeof item === 'object').map(item => ('tx' in item ? item.tx : item));
+  const splitParentIds = collectSplitParentIds(rawTxs);
+  const effectiveRates = options?.rates ?? options?.conversionRates;
+  const accountForEffect = isAccountObj ? (accountOrBalance as Account) : undefined;
   const normalized = normalizeAccountTransactions(transactions || [], targetCurrency, options);
 
   let realBalance: number = startingBalance;
   for (const { tx, dateStr, amountInAccountCurrency } of normalized) {
     if (filterId && tx.accountId !== filterId) continue;
+    if (isRestatedForBalance(tx, splitParentIds)) continue;
     if (dateStr > todayStr) {
-      realBalance = safeSubtract(realBalance, amountInAccountCurrency);
+      const effect = accountForEffect
+        ? effectiveBalanceEffect(tx, accountForEffect, effectiveRates)
+        : amountInAccountCurrency;
+      realBalance = safeSubtract(realBalance, effect);
     }
   }
-  return safeRound(realBalance, 2);
+  return roundForCurrency(realBalance, targetCurrency);
 }
 
 /**
@@ -168,8 +177,8 @@ export function resolveLoanOutstanding(
     const schedule = generateAmortizationSchedule(loan, filteredTxs, overrides);
     const totalScheduledPrincipal = schedule.reduce((s, p) => safeAdd(s, p.principal), 0);
     const totalScheduledInterest = schedule.reduce((s, p) => safeAdd(s, p.interest), 0);
-    paidPrincipal = schedule.reduce((s, p) => (p.status === 'Paid' ? safeAdd(s, p.principal) : s), 0);
-    paidInterest = schedule.reduce((s, p) => (p.status === 'Paid' ? safeAdd(s, p.interest) : s), 0);
+    paidPrincipal = schedule.reduce((s, p) => (p.status === 'Paid' ? safeAdd(s, p.principal) : p.status === 'Partial' ? safeAdd(s, p.actualPrincipal ?? 0) : s), 0);
+    paidInterest = schedule.reduce((s, p) => (p.status === 'Paid' ? safeAdd(s, p.interest) : p.status === 'Partial' ? safeAdd(s, p.actualInterest ?? 0) : s), 0);
     outstandingPrincipal = Math.max(0, safeSubtract(totalScheduledPrincipal, paidPrincipal));
     outstandingInterest = Math.max(0, safeSubtract(totalScheduledInterest, paidInterest));
   } else {
@@ -1564,11 +1573,11 @@ export function computeLoanAccountMetrics(
   const totalScheduledInterest = schedule.reduce((sum, p) => safeAdd(sum, p.interest), 0);
 
   const totalPaidPrincipal = schedule.reduce(
-    (acc, p) => (p.status === 'Paid' ? safeAdd(acc, p.principal) : acc),
+    (acc, p) => (p.status === 'Paid' ? safeAdd(acc, p.principal) : p.status === 'Partial' ? safeAdd(acc, p.actualPrincipal ?? 0) : acc),
     0
   );
   const totalPaidInterest = schedule.reduce(
-    (acc, p) => (p.status === 'Paid' ? safeAdd(acc, p.interest) : acc),
+    (acc, p) => (p.status === 'Paid' ? safeAdd(acc, p.interest) : p.status === 'Partial' ? safeAdd(acc, p.actualInterest ?? 0) : acc),
     0
   );
 

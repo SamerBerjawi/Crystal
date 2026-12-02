@@ -37,17 +37,32 @@ const isSpend = (tx: Json) => tx.type === 'expense' && !tx.transferId && !tx.isS
 
 export const summaryView = (data: Json, now = new Date()) => {
     const { main, toMain, unconverted } = converter(data);
+    const todayIso = isoOf(now);
+    const allTxs = list(data.transactions);
+    const splitParents = new Set(allTxs.filter(t => t.isSplitParent && t.id).map(t => String(t.id)));
+    const isRestatedForBalance = (tx: Json) => Boolean(tx.isCombinedParent) || (Boolean(tx.parentTransactionId) && splitParents.has(String(tx.parentTransactionId)));
+
     const accounts = list(data.accounts).filter(a => a.status !== 'closed' && a.includeInAnalytics !== false);
     let assets = 0, debts = 0;
     const rows = accounts.map(a => {
-        const balance = num(a.balance) ?? 0;
+        let balance = num(a.balance) ?? 0;
+        // Back out strictly future-dated balance-effective transactions so summaryView reflects today's actual balance.
+        for (const tx of allTxs) {
+            if (tx.accountId !== a.id || isRestatedForBalance(tx) || typeof tx.date !== 'string') continue;
+            if (tx.date.slice(0, 10) <= todayIso) continue;
+            let rawAmt = num(tx.amount) ?? 0;
+            if (a.type === 'Loan' && tx.type === 'income' && num(tx.principalAmount) !== null) rawAmt = Math.abs(num(tx.principalAmount)!);
+            else if (a.type === 'Lending' && tx.type === 'expense' && num(tx.principalAmount) !== null) rawAmt = -Math.abs(num(tx.principalAmount)!);
+            balance -= rawAmt;
+        }
         const value = toMain(balance, a.currency);
-        if (DEBT.has(String(a.type))) debts += Math.abs(value); else assets += value;
-        return { id: String(a.id), name: String(a.name ?? ''), type: String(a.type ?? ''), currency: String(a.currency || main), balance: round2(balance), balanceInMain: round2(DEBT.has(String(a.type)) ? -Math.abs(value) : value) };
+        if (DEBT.has(String(a.type))) debts += -value; else assets += value;
+        return { id: String(a.id), name: String(a.name ?? ''), type: String(a.type ?? ''), currency: String(a.currency || main), balance: round2(balance), balanceInMain: round2(value) };
     });
 
     const month = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
-    const spend = list(data.transactions).filter(tx => isSpend(tx) && typeof tx.date === 'string' && tx.date.startsWith(month));
+    const analyticsIds = new Set(accounts.map(a => String(a.id)));
+    const spend = allTxs.filter(tx => isSpend(tx) && !tx.excludeFromBudget && analyticsIds.has(String(tx.accountId)) && typeof tx.date === 'string' && tx.date.startsWith(month) && tx.date.slice(0, 10) <= todayIso);
     const parentOf = (name: string): string => {
         const find = (nodes: Json[], parent: string | null): string | null => {
             for (const node of nodes) {
@@ -142,6 +157,46 @@ export const investmentsView = (data: Json) => {
 
 export const planningView = (data: Json) => {
     const { main, toMain, unconverted } = converter(data);
+    const warrants = list(data.warrants);
+    const warrantIds = new Set(warrants.map(w => String(w.id || '')).filter(Boolean));
+    const savedBills = list(data.billsAndPayments).filter(b => {
+        const bid = String(b.id || '');
+        if (b.warrantId && warrantIds.has(String(b.warrantId))) return false;
+        for (const wid of warrantIds) {
+            if (bid.startsWith(`bill-tax-${wid}-`) || bid.startsWith(`warrant-tax-${wid}-`)) return false;
+        }
+        return true;
+    }).map(b => {
+        const rawAmt = num(b.amount) ?? 0;
+        const paidAmt = b.status === 'partial' && num(b.paidAmount) ? Math.abs(num(b.paidAmount)!) : 0;
+        const remaining = b.status === 'partial' ? Math.max(0, Math.abs(rawAmt) - paidAmt) : Math.abs(rawAmt);
+        return {
+            id: String(b.id),
+            description: String(b.description ?? ''),
+            amount: rawAmt < 0 ? -round2(remaining) : round2(remaining),
+            currency: String(b.currency || main),
+            dueDate: b.dueDate ? String(b.dueDate).slice(0, 10) : null,
+            status: String(b.status ?? ''),
+        };
+    });
+    const warrantTaxRows = warrants.flatMap(w =>
+        list(w.taxPayments)
+            .filter(tp => (tp.status === 'pending' || tp.status === 'partial' || tp.status === undefined) && (num(tp.amount) ?? 0) > 0 && typeof tp.dueDate === 'string')
+            .flatMap(tp => {
+                const full = Math.abs(num(tp.amount) ?? 0);
+                const paid = tp.status === 'partial' ? Math.abs(num(tp.paidAmount) ?? 0) : 0;
+                const remaining = round2(Math.max(0, full - paid));
+                if (remaining <= 0.005) return [];
+                return [{
+                    id: `warrant-tax-${String(w.id)}-${String(tp.id)}`,
+                    description: `${String(w.name || w.isin || 'Warrant')} tax instalment`,
+                    amount: -remaining,
+                    currency: main,
+                    dueDate: String(tp.dueDate).slice(0, 10),
+                    status: tp.status === 'partial' ? 'partial' : 'unpaid',
+                }];
+            })
+    );
     return {
         currency: main,
         goals: list(data.financialGoals).map(g => ({
@@ -151,7 +206,7 @@ export const planningView = (data: Json) => {
             id: String(r.id), description: String(r.merchant || r.description || ''), type: String(r.type ?? ''), amount: num(r.amount) ?? 0, currency: String(r.currency || main),
             amountInMain: round2(toMain(num(r.amount) ?? 0, r.currency)), frequency: String(r.frequency ?? ''), nextDueDate: r.nextDueDate ? String(r.nextDueDate).slice(0, 10) : null, paused: Boolean(r.pausedAt),
         })),
-        bills: list(data.billsAndPayments).map(b => ({ id: String(b.id), description: String(b.description ?? ''), amount: num(b.amount) ?? 0, currency: String(b.currency || main), dueDate: b.dueDate ? String(b.dueDate).slice(0, 10) : null, status: String(b.status ?? '') })),
+        bills: [...savedBills, ...warrantTaxRows],
         unconvertedCurrencies: unconverted(),
     };
 };
@@ -175,8 +230,9 @@ export const spendingByCategoryView = (data: Json, query: { from?: string; to?: 
         };
         return find(list(data.expenseCategories), null) ?? (name || 'Uncategorized');
     };
+    const excludedAccounts = new Set(list(data.accounts).filter(a => a.includeInAnalytics === false).map(a => String(a.id)));
     const sums = new Map<string, { total: number; count: number }>();
-    list(data.transactions).filter(tx => typeof tx.date === 'string' && isSpend(tx) && inRange(tx, from, to)).forEach(tx => {
+    list(data.transactions).filter(tx => typeof tx.date === 'string' && !excludedAccounts.has(String(tx.accountId)) && isSpend(tx) && inRange(tx, from, to)).forEach(tx => {
         const key = topOf(String(tx.category ?? ''));
         const entry = sums.get(key) ?? { total: 0, count: 0 };
         entry.total += Math.abs(toMain(num(tx.amount) ?? 0, tx.currency));
@@ -193,8 +249,9 @@ export const merchantsView = (data: Json, query: { query?: string; from?: string
     const from = validDay(query.from), to = validDay(query.to);
     const needle = (query.query ?? '').trim().toLowerCase();
     const limit = Math.min(100, Math.max(1, Math.floor(query.limit ?? 20)));
+    const excludedAccounts = new Set(list(data.accounts).filter(a => a.includeInAnalytics === false).map(a => String(a.id)));
     const sums = new Map<string, { total: number; count: number; last: string }>();
-    list(data.transactions).filter(tx => typeof tx.date === 'string' && isSpend(tx) && inRange(tx, from, to)).forEach(tx => {
+    list(data.transactions).filter(tx => typeof tx.date === 'string' && !excludedAccounts.has(String(tx.accountId)) && isSpend(tx) && inRange(tx, from, to)).forEach(tx => {
         const name = String(tx.merchant || tx.description || '').trim();
         if (!name || (needle && !name.toLowerCase().includes(needle))) return;
         const entry = sums.get(name) ?? { total: 0, count: 0, last: '' };

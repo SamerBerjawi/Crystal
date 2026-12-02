@@ -70,11 +70,10 @@ const monthKey = (today: Date, months: number) => {
 export const simulatePlan = (debts: DebtInput[], extra: number, strategy: Strategy, today: Date, lumpSum = 0): PlanResult => {
   const live = debts
     .filter(d => d.balance > 0.005 && d.minimum > 0)
-    .map(d => ({ ...d, balance: round2(d.balance), monthly: d.rate / 100 / 12, interestPaid: 0 }));
+    .map(d => ({ ...d, balance: round2(d.balance), postLumpBalance: round2(d.balance), monthly: d.rate / 100 / 12, interestPaid: 0 }));
   const extraPerMonth = strategy === 'minimums' ? 0 : Math.max(0, extra);
   const initialLump = strategy === 'minimums' ? 0 : Math.max(0, lumpSum);
   const budget = live.reduce((sum, d) => sum + d.minimum, 0) + extraPerMonth;
-  const stuck = live.filter(d => d.minimum <= round2(d.balance * d.monthly) + 1e-9 && extraPerMonth === 0).map(d => d.id);
   const balances = [round2(live.reduce((sum, d) => sum + d.balance, 0))];
   const order: PlanOrderStep[] = [];
   let interest = 0;
@@ -94,9 +93,10 @@ export const simulatePlan = (debts: DebtInput[], extra: number, strategy: Strate
         order.push({ id: d.id, name: d.name, month: 0, interestPaid: 0 });
       }
     }
+    live.forEach(d => { d.postLumpBalance = d.balance; });
     if (live.every(d => d.balance <= 0.005)) {
       balances.push(0);
-      return { strategy, months: 0, payoff: monthKey(today, 0), interest: 0, order, balances, stuck };
+      return { strategy, months: 0, payoff: monthKey(today, 0), interest: 0, order, balances, stuck: [] };
     }
   }
 
@@ -140,6 +140,13 @@ export const simulatePlan = (debts: DebtInput[], extra: number, strategy: Strate
   }
 
   const done = live.every(d => d.balance <= 0.005);
+  // A debt is stuck when the plan does not finish and the debt fails to make net progress (its balance
+  // grew or stayed flat under the actual strategy, minimum, extra payment, and rollover budget).
+  const stuck = done
+    ? []
+    : live
+        .filter(d => d.balance > 0.005 && d.balance >= d.postLumpBalance - 0.005)
+        .map(d => d.id);
   return { strategy, months: done ? month : null, payoff: done ? monthKey(today, month) : null, interest, order, balances, stuck };
 };
 

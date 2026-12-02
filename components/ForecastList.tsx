@@ -9,7 +9,7 @@ import { TextInput } from './ui/Fields';
 import { Amount } from './ui/Money';
 
 const PAGE = 60;
-const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal' };
+const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal', ledger: 'Scheduled' };
 
 type ListFilter = 'all' | 'income' | 'expenses' | 'goals' | 'overdue' | 'dips';
 

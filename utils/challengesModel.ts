@@ -138,8 +138,8 @@ export const debtsAndGoals = (accounts: Account[], transactions: Transaction[], 
     if (account.type === 'Loan' && account.principalAmount && account.duration) {
       const schedule = generateAmortizationSchedule(account, analytics.transactions, loanOverrides[account.id] || {});
       const totalCost = schedule.reduce((sum, row) => sum + row.principal + row.interest, 0);
-      paidPrincipal = schedule.reduce((sum, row) => (row.status === 'Paid' ? sum + row.principal : sum), 0);
-      paidInterest = schedule.reduce((sum, row) => (row.status === 'Paid' ? sum + row.interest : sum), 0);
+      paidPrincipal = schedule.reduce((sum, row) => sum + (row.status === 'Paid' ? row.principal : row.status === 'Partial' ? (row.actualPrincipal ?? 0) : 0), 0);
+      paidInterest = schedule.reduce((sum, row) => sum + (row.status === 'Paid' ? row.interest : row.status === 'Partial' ? (row.actualInterest ?? 0) : 0), 0);
       remaining = Math.max(0, totalCost - paidPrincipal - paidInterest);
       total = totalCost;
     } else if (remaining < 1) return;

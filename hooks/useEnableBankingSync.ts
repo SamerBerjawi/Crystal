@@ -14,7 +14,8 @@ import type {
   Transaction,
   User,
 } from '../types';
-import { toLocalDateTimeString } from '../utils';
+import { toLocalDateTimeString, toLocalISOString } from '../utils';
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from '../utils/balanceEngine';
 import { parseApiError } from '../utils/apiError';
 import { mapWithConcurrency } from '../utils/concurrency';
 import { getConsentExpiry, describeConsentExpiry } from '../utils/consentExpiry';
@@ -332,7 +333,7 @@ export function useEnableBankingSync({
           linkedAccountId,
           syncStartDate: existingLinkedAccount?.syncStartDate,
           deletedTransactionIds: existingLinkedAccount?.deletedTransactionIds,
-          lastSyncedAt: toLocalDateTimeString(new Date()),
+          lastSyncedAt: existingLinkedAccount?.lastSyncedAt,
         });
 
         if (shouldUpdateLinkedAccountBalances && linkedAccountId && Number.isFinite(resolvedBalance.amount)) {
@@ -512,12 +513,24 @@ export function useEnableBankingSync({
       }
 
       if (linkedAccountBalanceUpdates.size > 0) {
+        const todayIso = toLocalISOString(new Date());
+        const currentTxs = transactionsRef.current;
+        const splitParents = collectSplitParentIds(currentTxs);
         setAccounts(prev => prev.map(acc => {
           const update = linkedAccountBalanceUpdates.get(acc.id);
           if (!update) return acc;
+          // Preserve confirmed future-dated ledger movements on top of the bank's live balance
+          // so `asOfAccountBalance(acc, transactions, today)` matches the live bank balance.
+          let futureOffset = 0;
+          for (const tx of currentTxs) {
+            if (tx.accountId !== acc.id || isRestatedForBalance(tx, splitParents)) continue;
+            if (tx.date.slice(0, 10) > todayIso) {
+              futureOffset += effectiveBalanceEffect(tx, { type: acc.type, currency: update.currency });
+            }
+          }
           return {
             ...acc,
-            balance: update.balance,
+            balance: roundForCurrency(update.balance + futureOffset, update.currency),
             currency: update.currency,
           };
         }));
