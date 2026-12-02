@@ -187,8 +187,12 @@ export function useEnableBankingSync({
       requiredPsuHeaders: requiredPsuHeaders ?? existingConnection?.requiredPsuHeaders,
       accounts: existingConnection?.accounts || [],
     };
-    let nextConnections: EnableBankingConnection[] = [];
-    setEnableBankingConnections(prev => { nextConnections = existingConnection ? prev.map(conn => (conn.id === connectionId ? baseConnection : conn)) : [...prev, baseConnection]; return nextConnections; });
+    const currentConnections = enableBankingConnectionsRef.current;
+    const nextConnections = existingConnection
+      ? currentConnections.map(conn => (conn.id === connectionId ? baseConnection : conn))
+      : [...currentConnections, baseConnection];
+    enableBankingConnectionsRef.current = nextConnections;
+    setEnableBankingConnections(nextConnections);
     persistPendingConnection(baseConnection);
     fetchWithAuth('/api/enable-banking/pending', {
       method: 'POST',

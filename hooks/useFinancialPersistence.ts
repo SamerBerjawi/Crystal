@@ -1,10 +1,16 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import type { FinancialData } from '../types';
-import { toLocalDateTimeString } from '../utils';
 import { useDebounce } from './useDebounce';
-import { computeArrayDelta, mergeFinancialData, type EntityDelta } from '../utils/threeWayMerge';
+import { computeArrayDelta, type EntityDelta } from '../utils/threeWayMerge';
 import { canUseDevCache, DEV_STORAGE_KEY, LEGACY_DEV_STORAGE_KEY, saveDevCache } from '../utils/browserCache';
+import {
+  buildPostMergeReconciliation,
+  classifySaveFailure,
+  estimateSerializedBytes,
+  hasMaterialFinancialData,
+  resolveConflictWithAuthoritativeFetch,
+} from '../utils/persistenceSync';
 
 /**
  * Reads any locally cached dev/demo snapshot strictly when `(import.meta.env.DEV || isDemoMode) && !isAuthenticated`.
@@ -46,27 +52,24 @@ export {
 /** Largest body a browser will send in a `keepalive` request (64 KiB), minus headroom. */
 const KEEPALIVE_MAX_BYTES = 60_000;
 
-export const hasMaterialData = (data: Partial<FinancialData> | null | undefined) => {
-  if (!data) return false;
+export const hasMaterialData = hasMaterialFinancialData;
 
-  const hasArrays = MATERIAL_DATA_ARRAY_KEYS.some(key => {
-    const value = data[key];
-    return Array.isArray(value) && value.length > 0;
-  });
-
-  if (hasArrays) return true;
-
-  const hasMaterialObjects = MATERIAL_DATA_OBJECT_KEYS.some(key => {
-    const value = data[key];
-    return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0;
-  });
-
-  if (hasMaterialObjects) return true;
-
-  return !!(data.preferences && data.preferences.dashboardLayouts && Object.keys(data.preferences.dashboardLayouts).length > 0);
+type SaveOutcome = {
+  ok: boolean;
+  status?: number;
+  currentUpdatedAt?: string;
+  lastUpdatedAt?: string;
+  isConflict?: boolean;
+  conflictFetchFailed?: boolean;
+  retryable?: boolean;
 };
 
-type SaveOutcome = { ok: boolean; status?: number; currentUpdatedAt?: string; isConflict?: boolean };
+const createRequestId = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
 
 interface UseFinancialPersistenceParams {
   isAuthenticated: boolean;
@@ -103,14 +106,16 @@ export function useFinancialPersistence({
 }: UseFinancialPersistenceParams) {
   const saveInFlightRef = useRef(false);
   const saveAgainRef = useRef(false);
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const [syncStatus, setSyncStatus] = useState<'saved' | 'saving' | 'unsaved'>('saved');
-  const lastSaveFailureRef = useRef<{ ok: boolean; status?: number } | null>(null);
+  const lastSaveFailureRef = useRef<SaveOutcome | null>(null);
+  const pendingRequestIdRef = useRef<{ dirtyVersion: number; requestId: string } | null>(null);
+  const dirtyVersionRef = useRef(0);
   const retryDelayRef = useRef(5000);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dirtySignal, setDirtySignal] = useState(0);
   const debouncedDirtySignal = useDebounce(dirtySignal, 900);
-  const mergedFromOtherDeviceRef = useRef(false);
-  const mergedSlicesRef = useRef<Partial<FinancialData> | null>(null);
+  const pendingBaselineOverridesRef = useRef<Partial<Record<keyof FinancialData, unknown>> | null>(null);
 
   const getDirtyKeys = useCallback(
     (data: FinancialData) => PERSISTED_SLICE_KEYS.filter(key => data[key] !== savedSlicesRef.current[key]),
@@ -119,8 +124,16 @@ export function useFinancialPersistence({
 
   const markSliceDirty = useCallback((_slice?: keyof FinancialData) => {
     if (restoreInProgressRef.current) return;
+    dirtyVersionRef.current += 1;
+    pendingRequestIdRef.current = null;
     setDirtySignal(signal => signal + 1);
   }, [restoreInProgressRef]);
+
+  const runSerialized = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const next = saveQueueRef.current.then(task, task);
+    saveQueueRef.current = next.catch(() => undefined);
+    return next;
+  }, []);
 
   const postData = useCallback(
     async (payload: Record<string, unknown>, options?: { keepalive?: boolean; suppressErrors?: boolean }): Promise<SaveOutcome> => {
@@ -133,16 +146,23 @@ export function useFinancialPersistence({
           keepalive: options?.keepalive,
         });
         if (response.status === 423 && !options?.keepalive) window.location.reload();
-        if (response.ok) return { ok: true, status: response.status };
         const body = await response.json().catch(() => ({} as any));
+        if (response.ok) {
+          return {
+            ok: true,
+            status: response.status,
+            lastUpdatedAt: typeof body?.lastUpdatedAt === 'string' ? body.lastUpdatedAt : undefined,
+          };
+        }
         return {
           ok: false,
           status: response.status,
           currentUpdatedAt: typeof body?.currentUpdatedAt === 'string' ? body.currentUpdatedAt : undefined,
           isConflict: response.status === 409 && /data conflict/i.test(String(body?.message || '')),
+          retryable: classifySaveFailure(response.status).retryable,
         };
       } catch {
-        return { ok: false };
+        return { ok: false, retryable: true };
       }
     }, [authorizedFetch, isAuthenticated, isDemoMode]
   );
@@ -155,10 +175,22 @@ export function useFinancialPersistence({
         id: 'save-status', duration: Infinity,
         description: 'Your latest changes are not saved. Sign in again and repeat them.',
       });
+    } else if (outcome.conflictFetchFailed) {
+      toast.error('Sync paused — changes kept on this device', {
+        id: 'save-status', duration: Infinity,
+        description: outcome.retryable
+          ? "Another device updated your data, and we couldn't reach the server to merge safely. Retrying…"
+          : 'Another device updated your data. Reload or sign in again before syncing.',
+      });
     } else if (outcome.status === 409) {
       toast.error("Your changes couldn't be saved", {
         id: 'save-status', duration: Infinity,
         description: 'Newer data exists on the server. Reload the page to continue with the latest version.',
+      });
+    } else if (!outcome.retryable && outcome.status && outcome.status >= 400 && outcome.status < 500) {
+      toast.error("Your changes couldn't be saved", {
+        id: 'save-status', duration: Infinity,
+        description: 'The server rejected this update. Please review recent edits and try again.',
       });
     } else {
       toast.error('Changes not saved', {
@@ -170,78 +202,220 @@ export function useFinancialPersistence({
     }
   }, []);
 
+  const buildSavePayload = useCallback(
+    (
+      mode: 'partial' | 'full',
+      slices: Partial<FinancialData>,
+      previousUpdatedAt: string | null,
+      options?: { useDeltas?: boolean; allowEmpty?: boolean; requestId?: string },
+    ) => {
+      const now = new Date().toISOString();
+      const useDeltas = options?.useDeltas ?? true;
+      const requestId = options?.requestId;
+      if (mode === 'partial') {
+        const fullSlices: Partial<FinancialData> = { ...slices };
+        const deltas: Record<string, EntityDelta> = {};
+        if (useDeltas) {
+          for (const key of DELTA_ELIGIBLE_KEYS) {
+            if (!(key in fullSlices)) continue;
+            const delta = computeArrayDelta(
+              savedSlicesRef.current[key] as { id: string }[] | undefined,
+              fullSlices[key] as { id: string }[] | undefined,
+            );
+            if (delta) {
+              deltas[key] = delta;
+              delete fullSlices[key];
+            }
+          }
+        }
+        const payload: Record<string, unknown> = {
+          partial: true,
+          data: fullSlices,
+          ...(Object.keys(deltas).length > 0 ? { deltas } : {}),
+          lastUpdatedAt: now,
+          previousUpdatedAt,
+          ...(requestId ? { requestId } : {}),
+        };
+        return { now, payload };
+      }
+      const payload = {
+        ...slices,
+        lastUpdatedAt: now,
+        previousUpdatedAt,
+        ...(options?.allowEmpty ? { allowEmpty: true } : {}),
+        ...(requestId ? { requestId } : {}),
+      };
+      return { now, payload: payload as Record<string, unknown> };
+    },
+    [savedSlicesRef],
+  );
+
+  const applyCommittedSlices = useCallback(
+    (
+      sentSlices: Partial<FinancialData>,
+      result: {
+        committedUpdatedAt: string;
+        conflictMerged: boolean;
+        serverCopy?: Record<string, unknown>;
+        mergedSlices?: Partial<FinancialData>;
+      },
+    ) => {
+      const committedKeys = Object.keys(sentSlices) as (keyof FinancialData)[];
+      if (!result.conflictMerged || !result.serverCopy || !result.mergedSlices) {
+        for (const key of committedKeys) {
+          savedSlicesRef.current[key] = (sentSlices as Record<string, unknown>)[key];
+        }
+        return;
+      }
+
+      const reconciliation = buildPostMergeReconciliation({
+        baseSlices: savedSlicesRef.current,
+        sentSnapshot: sentSlices,
+        latestData: latestDataRef.current,
+        serverCopy: result.serverCopy,
+        mergedSlices: result.mergedSlices,
+        committedUpdatedAt: result.committedUpdatedAt,
+      });
+
+      pendingBaselineOverridesRef.current = reconciliation.dirtyBaselineOverrides;
+      loadAllFinancialData(reconciliation.reconciledSnapshot, { skipNextSave: true });
+      toast.info('Synced with changes from another device');
+    },
+    [latestDataRef, loadAllFinancialData, savedSlicesRef],
+  );
+
+  const executeSaveInternal = useCallback(
+    async (
+      mode: 'partial' | 'full',
+      data: Partial<FinancialData>,
+      options?: { keepalive?: boolean; suppressErrors?: boolean; allowEmpty?: boolean },
+    ): Promise<boolean> => {
+      const currentDirtyVersion = dirtyVersionRef.current;
+      let requestId: string;
+      if (pendingRequestIdRef.current && pendingRequestIdRef.current.dirtyVersion === currentDirtyVersion) {
+        requestId = pendingRequestIdRef.current.requestId;
+      } else {
+        requestId = createRequestId();
+        pendingRequestIdRef.current = { dirtyVersion: currentDirtyVersion, requestId };
+      }
+
+      let { now, payload } = buildSavePayload(mode, data, lastUpdatedAtRef.current, {
+        useDeltas: true,
+        allowEmpty: options?.allowEmpty,
+        requestId,
+      });
+      let outcome = await postData(payload, options);
+
+      if (!outcome.ok && outcome.isConflict && outcome.currentUpdatedAt) {
+        // Full-wipe recovery (`allowEmpty`) is intentional and shouldn't pull old server state back in,
+        // unless GET succeeds only to verify updatedAt. Never overwrite blindly on failed GET.
+        const resolution = await resolveConflictWithAuthoritativeFetch({
+          conflictUpdatedAt: outcome.currentUpdatedAt,
+          baseSlices: savedSlicesRef.current,
+          localSlices: data,
+          fetchServerSnapshot: async () => {
+            const response = await authorizedFetch('/api/data');
+            if (!response.ok) return { ok: false, status: response.status };
+            const parsed = await response.json().catch(() => null);
+            return { ok: true, status: response.status, data: parsed };
+          },
+        });
+
+        if (resolution.status === 'fetch_failed') {
+          const failureOutcome: SaveOutcome = {
+            ok: false,
+            status: resolution.httpStatus ?? 409,
+            currentUpdatedAt: outcome.currentUpdatedAt,
+            isConflict: true,
+            conflictFetchFailed: true,
+            retryable: resolution.retryable,
+          };
+          lastSaveFailureRef.current = failureOutcome;
+          reportSaveFailure(failureOutcome, options?.suppressErrors);
+          return false;
+        }
+
+        const mergedToSend = (mode === 'full' && options?.allowEmpty) ? data : resolution.merged;
+        const mergeRequestId = createRequestId();
+        ({ now, payload } = buildSavePayload(mode, mergedToSend, resolution.authoritativeUpdatedAt, {
+          useDeltas: false,
+          allowEmpty: options?.allowEmpty,
+          requestId: mergeRequestId,
+        }));
+        outcome = await postData(payload, options);
+        if (outcome.ok) {
+          const committedUpdatedAt = outcome.lastUpdatedAt ?? now;
+          lastUpdatedAtRef.current = committedUpdatedAt;
+          lastSaveFailureRef.current = null;
+          pendingRequestIdRef.current = null;
+          reportSaveSuccess();
+          applyCommittedSlices(data, {
+            committedUpdatedAt,
+            conflictMerged: !(mode === 'full' && options?.allowEmpty),
+            serverCopy: resolution.serverCopy,
+            mergedSlices: mergedToSend,
+          });
+          return true;
+        }
+      }
+
+      if (outcome.ok) {
+        const committedUpdatedAt = outcome.lastUpdatedAt ?? now;
+        lastUpdatedAtRef.current = committedUpdatedAt;
+        lastSaveFailureRef.current = null;
+        pendingRequestIdRef.current = null;
+        reportSaveSuccess();
+        applyCommittedSlices(data, { committedUpdatedAt, conflictMerged: false });
+      } else {
+        if (!outcome.retryable) {
+          pendingRequestIdRef.current = null;
+        }
+        lastSaveFailureRef.current = outcome;
+        reportSaveFailure(outcome, options?.suppressErrors);
+      }
+      return outcome.ok;
+    },
+    [
+      applyCommittedSlices,
+      authorizedFetch,
+      buildSavePayload,
+      lastUpdatedAtRef,
+      postData,
+      reportSaveFailure,
+      reportSaveSuccess,
+      savedSlicesRef,
+    ],
+  );
+
   const sendWithConflictRetry = useCallback(
     async (
       mode: 'partial' | 'full',
       data: Partial<FinancialData>,
       options?: { keepalive?: boolean; suppressErrors?: boolean; allowEmpty?: boolean },
     ): Promise<boolean> => {
-      const build = (slices: Partial<FinancialData>, previousUpdatedAt: string | null, useDeltas = true) => {
-        const now = toLocalDateTimeString(new Date());
-        if (mode === 'partial') {
-          const fullSlices: Partial<FinancialData> = { ...slices };
-          const deltas: Record<string, EntityDelta> = {};
-          if (useDeltas) {
-            for (const key of DELTA_ELIGIBLE_KEYS) {
-              if (!(key in fullSlices)) continue;
-              const delta = computeArrayDelta(
-                savedSlicesRef.current[key] as { id: string }[] | undefined,
-                fullSlices[key] as { id: string }[] | undefined,
-              );
-              if (delta) {
-                deltas[key] = delta;
-                delete fullSlices[key];
-              }
-            }
-          }
-          const payload: Record<string, unknown> = {
-            partial: true,
-            data: fullSlices,
-            ...(Object.keys(deltas).length > 0 ? { deltas } : {}),
-            lastUpdatedAt: now,
-            previousUpdatedAt,
-          };
-          return { now, payload };
-        }
-        const payload = { ...slices, lastUpdatedAt: now, previousUpdatedAt, ...(options?.allowEmpty ? { allowEmpty: true } : {}) };
-        return { now, payload: payload as Record<string, unknown> };
-      };
-
-      let { now, payload } = build(data, lastUpdatedAtRef.current, true);
-      let outcome = await postData(payload, options);
-
-      if (!outcome.ok && outcome.isConflict && outcome.currentUpdatedAt) {
-        let merged: Partial<FinancialData> = data;
+      if (options?.keepalive) {
+        return executeSaveInternal(mode, data, options);
+      }
+      return runSerialized(async () => {
+        saveInFlightRef.current = true;
+        setSyncStatus('saving');
         try {
-          const response = await authorizedFetch('/api/data');
-          if (response.ok) {
-            const serverCopy = await response.json() as Record<string, unknown>;
-            const keysToMerge = PERSISTED_SLICE_KEYS.filter(key => key in data);
-            merged = mergeFinancialData(
-              savedSlicesRef.current as Record<string, unknown>,
-              data as Record<string, unknown>,
-              serverCopy,
-              keysToMerge,
-            ) as Partial<FinancialData>;
+          const ok = await executeSaveInternal(mode, data, options);
+          if (ok) {
+            retryDelayRef.current = 5000;
+            if (getDirtyKeys(latestDataRef.current).length === 0) {
+              setSyncStatus('saved');
+            }
+          } else {
+            setSyncStatus('unsaved');
           }
-        } catch { /* fall back to sending this device's slices unchanged */ }
-        ({ now, payload } = build(merged, outcome.currentUpdatedAt, false));
-        outcome = await postData(payload, options);
-        if (outcome.ok) {
-          mergedFromOtherDeviceRef.current = true;
-          mergedSlicesRef.current = merged;
+          return ok;
+        } finally {
+          saveInFlightRef.current = false;
         }
-      }
-
-      if (outcome.ok) {
-        lastUpdatedAtRef.current = now;
-        reportSaveSuccess();
-      } else {
-        lastSaveFailureRef.current = outcome;
-        reportSaveFailure(outcome, options?.suppressErrors);
-      }
-      return outcome.ok;
-    }, [postData, authorizedFetch, reportSaveSuccess, reportSaveFailure, lastUpdatedAtRef, savedSlicesRef]
+      });
+    },
+    [executeSaveInternal, getDirtyKeys, latestDataRef, runSerialized],
   );
 
   const saveData = useCallback(
@@ -266,6 +440,9 @@ export function useFinancialPersistence({
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const succeeded = await savePartialData(data);
         if (succeeded) return true;
+        if (lastSaveFailureRef.current && lastSaveFailureRef.current.retryable === false) {
+          return false;
+        }
         if (attempt < maxAttempts) await new Promise(resolve => setTimeout(resolve, attempt * 1000));
       }
       return false;
@@ -280,18 +457,6 @@ export function useFinancialPersistence({
     return () => clearTimeout(timer);
   }, [dataToSave, isDevEnvironment, isDataLoaded, isDemoMode, isAuthenticated, latestDataRef]);
 
-  const refreshFromServer = useCallback(async (force = false) => {
-    if (!force && getDirtyKeys(latestDataRef.current).length > 0) return;
-    try {
-      const response = await authorizedFetch('/api/data');
-      if (!response.ok) return;
-      const serverData = await response.json() as FinancialData;
-      if (!force && getDirtyKeys(latestDataRef.current).length > 0) return;
-      loadAllFinancialData(serverData);
-      toast.info('Synced with changes from another device');
-    } catch { /* the next successful save will reconcile */ }
-  }, [authorizedFetch, getDirtyKeys, latestDataRef, loadAllFinancialData]);
-
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onOnline = () => setDirtySignal(signal => signal + 1);
@@ -302,11 +467,20 @@ export function useFinancialPersistence({
   useEffect(() => {
     if (!isDataLoaded) return;
     if (baselinePendingRef.current) {
+      const overrides = pendingBaselineOverridesRef.current;
+      pendingBaselineOverridesRef.current = null;
       const baseline: Partial<Record<keyof FinancialData, unknown>> = {};
-      for (const key of PERSISTED_SLICE_KEYS) baseline[key] = dataToSave[key];
+      for (const key of PERSISTED_SLICE_KEYS) {
+        baseline[key] = overrides && key in overrides ? overrides[key] : dataToSave[key];
+      }
       savedSlicesRef.current = baseline;
       baselinePendingRef.current = false;
-      setSyncStatus('saved');
+      if (getDirtyKeys(dataToSave).length > 0) {
+        setSyncStatus('unsaved');
+        setDirtySignal(signal => signal + 1);
+      } else {
+        setSyncStatus('saved');
+      }
       return;
     }
     if (getDirtyKeys(dataToSave).length > 0) {
@@ -330,47 +504,29 @@ export function useFinancialPersistence({
       }
 
       const allowEmpty = allowEmptySaveRef.current;
-      if (!allowEmpty && !hasMaterialData(currentData)) {
+      const isFullSave = allowEmpty || dirtyKeys.length >= PERSISTED_SLICE_KEYS.length;
+      if (isFullSave && !allowEmpty && !hasMaterialData(currentData)) {
         for (const key of dirtyKeys) savedSlicesRef.current[key] = currentData[key];
         setSyncStatus('saved');
         return;
       }
 
-      saveInFlightRef.current = true;
-      setSyncStatus('saving');
       let succeeded = false;
-      try {
-        if (allowEmpty || dirtyKeys.length >= PERSISTED_SLICE_KEYS.length) {
-          succeeded = await saveData(currentData, { allowEmpty });
-        } else {
-          const partialPayload: Partial<FinancialData> = {};
-          for (const key of dirtyKeys) (partialPayload as any)[key] = currentData[key];
-          succeeded = await savePartialData(partialPayload);
-        }
-      } finally {
-        saveInFlightRef.current = false;
+      if (isFullSave) {
+        succeeded = await saveData(currentData, { allowEmpty });
+      } else {
+        const partialPayload: Partial<FinancialData> = {};
+        for (const key of dirtyKeys) (partialPayload as any)[key] = currentData[key];
+        succeeded = await savePartialData(partialPayload);
       }
 
       if (succeeded) {
-        for (const key of dirtyKeys) {
-          savedSlicesRef.current[key] = (mergedSlicesRef.current && key in mergedSlicesRef.current)
-            ? (mergedSlicesRef.current as any)[key]
-            : currentData[key];
-        }
-        mergedSlicesRef.current = null;
         if (allowEmpty) allowEmptySaveRef.current = false;
         retryDelayRef.current = 5000;
-        if (getDirtyKeys(latestDataRef.current).length === 0) {
-          setSyncStatus('saved');
-        }
-        if (mergedFromOtherDeviceRef.current) {
-          mergedFromOtherDeviceRef.current = false;
-          await refreshFromServer(true);
-        }
       } else {
         setSyncStatus('unsaved');
-        const status = lastSaveFailureRef.current?.status;
-        if (status !== 401 && status !== 403 && status !== 409) {
+        const canRetry = lastSaveFailureRef.current?.retryable ?? classifySaveFailure(lastSaveFailureRef.current?.status).retryable;
+        if (canRetry) {
           const delay = retryDelayRef.current;
           retryDelayRef.current = Math.min(delay * 2, 30_000);
           if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
@@ -386,7 +542,7 @@ export function useFinancialPersistence({
     return () => {
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
     };
-  }, [debouncedDirtySignal, isAuthenticated, isDataLoaded, isDemoMode, saveData, savePartialData, getDirtyKeys, refreshFromServer, allowEmptySaveRef, baselinePendingRef, latestDataRef, restoreInProgressRef, savedSlicesRef]);
+  }, [debouncedDirtySignal, isAuthenticated, isDataLoaded, isDemoMode, saveData, savePartialData, getDirtyKeys, allowEmptySaveRef, baselinePendingRef, latestDataRef, restoreInProgressRef, savedSlicesRef]);
 
   useEffect(() => {
     if (!isAuthenticated || isDemoMode || typeof window === 'undefined') return;
@@ -395,28 +551,26 @@ export function useFinancialPersistence({
       const currentData = latestDataRef.current;
       const dirtyKeys = getDirtyKeys(currentData);
       if (dirtyKeys.length === 0) return;
-      if (!allowEmptySaveRef.current && !hasMaterialData(currentData)) return;
+      const isFullSave = allowEmptySaveRef.current || dirtyKeys.length >= PERSISTED_SLICE_KEYS.length;
+      if (isFullSave && !allowEmptySaveRef.current && !hasMaterialData(currentData)) return;
 
-      const partialPayload: Partial<FinancialData> = {};
-      const unloadDeltas: Record<string, EntityDelta> = {};
-      for (const key of dirtyKeys) {
-        if ((DELTA_ELIGIBLE_KEYS as readonly (keyof FinancialData)[]).includes(key)) {
-          const delta = computeArrayDelta(
-            savedSlicesRef.current[key] as { id: string }[] | undefined,
-            currentData[key] as { id: string }[] | undefined,
-          );
-          if (delta) {
-            unloadDeltas[key] = delta;
-            continue;
-          }
-        }
-        (partialPayload as any)[key] = currentData[key];
+      // Prompt rather than silently dropping edits when offline, mid-save, or after a prior save error/conflict.
+      if (
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        saveInFlightRef.current ||
+        lastSaveFailureRef.current !== null
+      ) {
+        event.preventDefault();
+        event.returnValue = '';
+        return;
       }
-      const estimatedBytes = JSON.stringify({ data: partialPayload, deltas: unloadDeltas }).length;
+
+      const fullDirtyPayload: Partial<FinancialData> = {};
+      for (const key of dirtyKeys) (fullDirtyPayload as any)[key] = currentData[key];
+      const { payload } = buildSavePayload('partial', fullDirtyPayload, lastUpdatedAtRef.current, { useDeltas: true });
+      const estimatedBytes = estimateSerializedBytes(payload);
       if (estimatedBytes <= KEEPALIVE_MAX_BYTES) {
-        const fullDirtyPayload: Partial<FinancialData> = {};
-        for (const key of dirtyKeys) (fullDirtyPayload as any)[key] = currentData[key];
-        void savePartialData(fullDirtyPayload, { keepalive: true, suppressErrors: true });
+        void postData(payload, { keepalive: true, suppressErrors: true });
       } else {
         event.preventDefault();
         event.returnValue = '';
@@ -424,7 +578,7 @@ export function useFinancialPersistence({
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isAuthenticated, isDataLoaded, isDemoMode, savePartialData, getDirtyKeys, allowEmptySaveRef, baselinePendingRef, latestDataRef, restoreInProgressRef]);
+  }, [isAuthenticated, isDataLoaded, isDemoMode, buildSavePayload, postData, getDirtyKeys, allowEmptySaveRef, baselinePendingRef, lastUpdatedAtRef, latestDataRef, restoreInProgressRef]);
 
   return {
     syncStatus,
