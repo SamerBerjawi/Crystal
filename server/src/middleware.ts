@@ -5,7 +5,7 @@ import { db } from './database';
 import { AUTH_COOKIE_NAME, JWT_SECRET } from './authConfig';
 
 export interface AuthRequest extends ExpressRequest {
-    user?: { id: number; email: string; sessionId: string };
+    user?: { id: number; email: string; sessionId: string; isLocked?: boolean };
     body: any;
     headers: {
         authorization?: string;
@@ -28,16 +28,21 @@ const parseCookies = (cookieHeader?: string) => {
     cookieHeader.split(';').forEach(part => {
         const [rawName, ...rawValue] = part.trim().split('=');
         if (!rawName) return;
-        values[rawName] = decodeURIComponent(rawValue.join('=') || '');
+        const joined = rawValue.join('=') || '';
+        try {
+            values[rawName] = decodeURIComponent(joined);
+        } catch {
+            values[rawName] = joined;
+        }
     });
 
     return values;
 };
 
-const extractToken = (req: AuthRequest) => {
+export const extractToken = (req: Pick<AuthRequest, 'headers'>) => {
     const authHeader = req.headers['authorization'];
     if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-        return authHeader.split(' ')[1];
+        return authHeader.slice(7).trim() || undefined;
     }
 
     const cookies = parseCookies(req.headers.cookie);
@@ -52,7 +57,7 @@ export const authenticateToken = async (req: AuthRequest, res: ExpressResponse, 
     }
 
     try {
-        const payload = jwt.verify(token, JWT_SECRET) as SessionTokenPayload;
+        const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as SessionTokenPayload;
         if (!payload?.sid || !payload?.id || !payload?.email) {
             return res.status(403).json({ message: 'Invalid session token.' });
         }
@@ -71,8 +76,9 @@ export const authenticateToken = async (req: AuthRequest, res: ExpressResponse, 
             return res.status(403).json({ message: 'Session expired or revoked.' });
         }
 
+        const isLocked = Boolean(sessionResult.rows[0].locked_at);
         // A locked session keeps its sign-in but can't read or change anything (D-107).
-        if (sessionResult.rows[0].locked_at && !isOpenWhileLocked(req.originalUrl)) {
+        if (isLocked && !isOpenWhileLocked(req.originalUrl)) {
             return res.status(423).json({ message: 'Crystal is locked.', isLocked: true });
         }
 
@@ -82,9 +88,9 @@ export const authenticateToken = async (req: AuthRequest, res: ExpressResponse, 
             [payload.sid]
         );
 
-        req.user = { id: payload.id, email: payload.email, sessionId: payload.sid };
+        req.user = { id: payload.id, email: payload.email, sessionId: payload.sid, isLocked };
         next();
-    } catch (err) {
+    } catch {
         return res.status(403).json({ message: 'Invalid session token.' });
     }
 };

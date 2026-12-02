@@ -229,8 +229,14 @@ export const extractPriceCandidates = (doc: Document): SmartPriceCandidate[] => 
 
 /** Reads a price from a saved page and selector, for holdings no price feed covers. */
 export const fetchSmartPrice = async (symbol: string, binding: Pick<SmartPriceBinding, 'url' | 'selector' | 'cookies'>) => {
-  const cookieParam = binding.cookies ? `&cookies=${encodeURIComponent(binding.cookies)}` : '';
-  const response = await fetchWithTimeout(`/api/smart-fetch?url=${encodeURIComponent(binding.url)}${cookieParam}`);
+  const response = await fetchWithTimeout('/api/smart-fetch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: binding.url,
+      ...(binding.cookies ? { cookies: binding.cookies } : {}),
+    }),
+  });
   if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
   const element = new DOMParser().parseFromString(await response.text(), 'text/html').querySelector(binding.selector);
   if (!element) throw new Error(`Saved selector for ${symbol} no longer matches`);

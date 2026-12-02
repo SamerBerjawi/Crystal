@@ -50,23 +50,38 @@ const limiter = createRateLimiter({
     key: req => `${(req as AuthRequest).user?.id || req.ip}`,
 });
 
+const MAX_BENCHMARK_BYTES = 2 * 1024 * 1024;
+
 const load = async (symbol: string, exchange: string, from: string, apiKey: string): Promise<BenchmarkSeries> => {
-    const key = exchange ? `${symbol.toUpperCase()}:${exchange.toUpperCase()}` : symbol.toUpperCase();
-    const hit = cache.get(key);
+    const cacheKey = exchange ? `${symbol.toUpperCase()}:${exchange.toUpperCase()}` : symbol.toUpperCase();
+    const hit = cache.get(cacheKey);
     if (hit && Date.now() - hit.fetchedAt < TTL_MS && hit.requestedFrom <= from) return hit;
-    const running = inflight.get(key);
+    const flightKey = `${cacheKey}:${from}`;
+    const running = inflight.get(flightKey);
     if (running) return running;
     const job = (async () => {
         const params = new URLSearchParams({ symbol: symbol.toUpperCase(), interval: '1day', start_date: from, order: 'ASC', outputsize: '5000', apikey: apiKey });
         params.set('symbol', symbol.toUpperCase());
         if (exchange) params.set('exchange', exchange.toUpperCase());
-        const response = await fetch(`https://api.twelvedata.com/time_series?${params.toString()}`, { signal: AbortSignal.timeout(15000) });
-        const series = { ...parseTimeSeries(await response.json(), symbol.toUpperCase()), fetchedAt: Date.now(), requestedFrom: from };
+        const response = await fetch(`https://api.twelvedata.com/time_series?${params.toString()}`, {
+            signal: AbortSignal.timeout(15000),
+            redirect: 'error',
+        });
+        const text = await response.text();
+        if (Buffer.byteLength(text, 'utf8') > MAX_BENCHMARK_BYTES) {
+            throw new Error('Market data response was too large.');
+        }
+        let parsed: any = null;
+        try { parsed = text ? JSON.parse(text) : null; } catch { /* handled below */ }
+        if (!response.ok && (!parsed || (!parsed.status && !parsed.code))) {
+            throw new Error(`Twelve Data answered with status ${response.status}.`);
+        }
+        const series = { ...parseTimeSeries(parsed, symbol.toUpperCase()), fetchedAt: Date.now(), requestedFrom: from };
         if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value as string);
-        cache.set(key, series);
+        cache.set(cacheKey, series);
         return series;
-    })().finally(() => inflight.delete(key));
-    inflight.set(key, job);
+    })().finally(() => inflight.delete(flightKey));
+    inflight.set(flightKey, job);
     return job;
 };
 

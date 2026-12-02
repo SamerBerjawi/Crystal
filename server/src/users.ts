@@ -53,9 +53,9 @@ router.put('/me', authenticateToken, async (req: AuthRequest, res) => {
 // Change password
 router.post('/me/change-password', authenticateToken, passwordChangeRateLimiter, async (req: AuthRequest, res) => {
     const userId = req.user?.id;
-    const { currentPassword, newPassword } = req.body;
+    const { currentPassword, newPassword } = req.body || {};
 
-    if (!currentPassword || !newPassword) {
+    if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' || !newPassword) {
         return res.status(400).json({ message: 'All fields are required' });
     }
     const invalidPassword = validatePassword(newPassword);
@@ -76,12 +76,13 @@ router.post('/me/change-password', authenticateToken, passwordChangeRateLimiter,
         }
 
         const hashedNewPassword = await bcrypt.hash(newPassword, PASSWORD_HASH_ROUNDS);
-        // One transaction: either the password changes AND every session is revoked, or neither happens.
+        // One transaction: password updates AND every active browser session & API token is revoked together.
         const client = await db.connect();
         try {
             await client.query('BEGIN');
             await client.query(`UPDATE users SET password = $1 WHERE id = $2`, [hashedNewPassword, userId]);
             await client.query(`UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, [userId]);
+            await client.query(`UPDATE api_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, [userId]);
             await client.query('COMMIT');
         } catch (txErr) {
             await client.query('ROLLBACK').catch((rollbackError: unknown) => console.error('Rollback failed:', rollbackError));

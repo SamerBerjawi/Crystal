@@ -2,13 +2,25 @@ import dns from 'dns';
 import http from 'http';
 import https from 'https';
 import net from 'net';
+import { Readable } from 'stream';
 
 /** Raised when a URL targets something the server must never fetch on a user's behalf. */
 export class UrlBlockedError extends Error {}
 export class FetchTooLargeError extends Error {}
 export class FetchTimeoutError extends Error {}
 
-/** True for loopback, private, link-local, CGNAT, multicast, reserved and unspecified addresses. */
+const METADATA_IPS = new Set(['169.254.169.254', '169.254.170.2', '100.100.100.200', 'fd00:ec2::254']);
+const METADATA_HOSTS = new Set(['metadata.google.internal', 'metadata.goog']);
+
+const canonicalHost = (hostname: string): string =>
+    hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+
+const isCloudMetadataTarget = (hostname: string): boolean => {
+    const clean = canonicalHost(hostname);
+    return METADATA_IPS.has(clean) || METADATA_HOSTS.has(clean);
+};
+
+/** True for loopback, private, link-local, CGNAT, multicast, TEST-NET, reserved and unspecified addresses. */
 export const isPrivateIp = (ip: string): boolean => {
     if (net.isIPv4(ip)) {
         const [a, b, c] = ip.split('.').map(Number);
@@ -17,9 +29,12 @@ export const isPrivateIp = (ip: string): boolean => {
             (a === 100 && b >= 64 && b <= 127) ||        // CGNAT 100.64.0.0/10
             (a === 169 && b === 254) ||                  // link-local + cloud metadata
             (a === 172 && b >= 16 && b <= 31) ||
-            (a === 192 && b === 168) ||
             (a === 192 && b === 0 && c === 0) ||         // IETF protocol assignments
+            (a === 192 && b === 0 && c === 2) ||         // TEST-NET-1
+            (a === 192 && b === 168) ||
             (a === 198 && (b === 18 || b === 19)) ||     // benchmarking
+            (a === 198 && b === 51 && c === 100) ||      // TEST-NET-2
+            (a === 203 && b === 0 && c === 113) ||       // TEST-NET-3
             a >= 224                                     // multicast + reserved + broadcast
         );
     }
@@ -31,11 +46,25 @@ export const isPrivateIp = (ip: string): boolean => {
             if (canonical) v6 = canonical;
         } catch { /* keep v6 */ }
         if (v6 === '::' || v6 === '::1') return true;
+        // Deprecated IPv4-compatible IPv6 (::/96 -> e.g. ::127.0.0.1 or ::7f00:1)
+        const v4Compat = v6.match(/^::(\d+\.\d+\.\d+\.\d+)$/);
+        if (v4Compat) return isPrivateIp(v4Compat[1]);
+        const v4CompatHex = v6.match(/^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+        if (v4CompatHex) {
+            const hi = parseInt(v4CompatHex[1], 16), lo = parseInt(v4CompatHex[2], 16);
+            return isPrivateIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+        }
         const mapped = v6.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
         if (mapped) return isPrivateIp(mapped[1]);
         const mappedHex = v6.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
         if (mappedHex) {
             const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16);
+            return isPrivateIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+        }
+        // IPv4-translated addresses (::ffff:0:0/96 -> e.g. ::ffff:0:7f00:1)
+        const translatedHex = v6.match(/^::ffff:0:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+        if (translatedHex) {
+            const hi = parseInt(translatedHex[1], 16), lo = parseInt(translatedHex[2], 16);
             return isPrivateIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
         }
         // 6to4 (2002::/16) embeds an IPv4 address in the next 32 bits
@@ -44,14 +73,53 @@ export const isPrivateIp = (ip: string): boolean => {
             const hi = parseInt(sixToFour[1], 16), lo = parseInt(sixToFour[2], 16);
             if (isPrivateIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`)) return true;
         }
-        // NAT64 (64:ff9b::/96 and 64:ff9b:1::/48), discard (100::/64), documentation (2001:db8::/32)
-        if (/^64:ff9b(?::|$)/.test(v6) || /^100::/.test(v6) || /^2001:db8(?::|$)/.test(v6)) return true;
-        return /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6) || v6.startsWith('ff');   // ULA, link-local, multicast
+        // Teredo (2001::/32 with trailing obfuscated IPv4) & documentation (2001:db8::/32)
+        if (/^2001:(?:0|db8)(?::|$)/.test(v6)) return true;
+        // NAT64 (64:ff9b::/96 and 64:ff9b:1::/48) and discard (100::/64)
+        if (/^64:ff9b(?::|$)/.test(v6) || /^100::/.test(v6)) return true;
+        // ULA (fc00::/7), link-local (fe80::/10), deprecated site-local (fec0::/10), multicast (ff00::/8)
+        return /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6) || /^fe[cdef]/.test(v6) || v6.startsWith('ff');
     }
     return true; // not an IP at all: treat as unsafe
 };
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
+
+/** Sensitive request headers that must NEVER leak across origins or HTTPS->HTTP downgrades. */
+const SENSITIVE_HEADER_NAMES = new Set([
+    'authorization',
+    'proxy-authorization',
+    'cookie',
+    'x-api-key',
+    'x-gotify-key',
+    'x-auth-token',
+    'x-twelve-data-key',
+]);
+
+export const stripSensitiveHeaders = (headers: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+        if (!SENSITIVE_HEADER_NAMES.has(k.toLowerCase())) {
+            out[k] = v;
+        }
+    }
+    return out;
+};
+
+export const hasSensitiveHeaders = (headers: Record<string, string>): boolean =>
+    Object.keys(headers).some(k => SENSITIVE_HEADER_NAMES.has(k.toLowerCase()));
+
+/** Resolves headers allowed on a redirect hop; blocks HTTPS->HTTP downgrades carrying sensitive headers. */
+export const resolveRedirectHeaders = (
+    fromUrl: URL,
+    toUrl: URL,
+    headers: Record<string, string>,
+): Record<string, string> => {
+    if (fromUrl.protocol === 'https:' && toUrl.protocol === 'http:' && hasSensitiveHeaders(headers)) {
+        throw new UrlBlockedError('Refusing insecure HTTPS-to-HTTP redirect with credential headers.');
+    }
+    return toUrl.origin !== fromUrl.origin ? stripSensitiveHeaders(headers) : { ...headers };
+};
 
 /** Validates scheme and (if a literal IP or obviously internal name) host; DNS is checked at connect time. */
 export const parsePublicHttpUrl = (raw: string, allowPrivate = false): URL => {
@@ -59,8 +127,10 @@ export const parsePublicHttpUrl = (raw: string, allowPrivate = false): URL => {
     try { url = new URL(raw); } catch { throw new UrlBlockedError('Invalid URL.'); }
     if (!['http:', 'https:'].includes(url.protocol)) throw new UrlBlockedError('Only http and https URLs are allowed.');
     if (url.username || url.password) throw new UrlBlockedError('URLs with credentials are not allowed.');
-    const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const host = canonicalHost(url.hostname);
     if (!host) throw new UrlBlockedError('That address is not allowed.');
+    // Cloud metadata endpoints stay blocked even when private LAN networking is operator-approved.
+    if (isCloudMetadataTarget(host)) throw new UrlBlockedError('That address is not allowed.');
     // The operator can allow LAN targets (a self-hosted ntfy or Gotify). Everything else stays blocked.
     if (allowPrivate) return url;
     if (host === 'localhost' || BLOCKED_HOST_SUFFIXES.some(s => host.endsWith(s))) {
@@ -70,80 +140,215 @@ export const parsePublicHttpUrl = (raw: string, allowPrivate = false): URL => {
     return url;
 };
 
+type LookupAddress = { address: string; family: number };
 type LookupCallback = (err: NodeJS.ErrnoException | null, address?: any, family?: number) => void;
+export type LookupResolverFn = (hostname: string) => Promise<LookupAddress[]>;
 
-/** DNS lookup that refuses private results. Used as the socket's resolver, so the checked IP is the connected IP. */
-const guardedLookup = (hostname: string, options: any, callback: LookupCallback) => {
-    dns.promises.lookup(hostname, { all: true }).then(
+/** DNS lookup that refuses private/metadata results with an explicit timeout bound. Used as the socket's resolver. */
+export const createGuardedLookup = (
+    opts: { allowPrivate: boolean; dnsTimeoutMs: number; resolver?: LookupResolverFn }
+) => (hostname: string, options: any, callback: LookupCallback) => {
+    const resolveFn = opts.resolver ?? ((h: string) => dns.promises.lookup(h, { all: true }));
+    let settled = false;
+    const finish = (err: NodeJS.ErrnoException | null, addr?: any, fam?: number) => {
+        if (settled) return;
+        settled = true;
+        callback(err, addr, fam);
+    };
+
+    const timer = setTimeout(() => {
+        finish(new FetchTimeoutError('DNS lookup timed out.') as NodeJS.ErrnoException);
+    }, Math.max(50, opts.dnsTimeoutMs));
+
+    resolveFn(hostname).then(
         addresses => {
-            if (!addresses.length || addresses.some(a => isPrivateIp(a.address))) {
-                return callback(new UrlBlockedError('That address is not allowed.') as NodeJS.ErrnoException);
+            clearTimeout(timer);
+            if (!addresses.length) {
+                return finish(new UrlBlockedError('That address is not allowed.') as NodeJS.ErrnoException);
             }
-            if (options && options.all) return callback(null, addresses);
-            callback(null, addresses[0].address, addresses[0].family);
+            if (addresses.some(a => isCloudMetadataTarget(a.address))) {
+                return finish(new UrlBlockedError('That address is not allowed.') as NodeJS.ErrnoException);
+            }
+            if (!opts.allowPrivate && addresses.some(a => isPrivateIp(a.address))) {
+                return finish(new UrlBlockedError('That address is not allowed.') as NodeJS.ErrnoException);
+            }
+            if (options && options.all) return finish(null, addresses);
+            finish(null, addresses[0].address, addresses[0].family);
         },
-        err => callback(err),
+        err => {
+            clearTimeout(timer);
+            finish(err);
+        },
     );
 };
 
 export interface SafeFetchOptions {
     headers?: Record<string, string>;
+    /** Socket idle timeout per attempt (ms). */
     timeoutMs?: number;
+    /** Hard total wall-clock timeout across redirects, DNS, and streaming (defaults to `timeoutMs`). */
+    totalTimeoutMs?: number;
+    /** Bounded DNS resolution timeout (ms). */
+    dnsTimeoutMs?: number;
     maxBytes?: number;
     maxRedirects?: number;
     method?: 'GET' | 'POST';
     /** Request body for POST. */
     body?: string;
-    /** Skip the private-address checks. Only for destinations the server operator has approved. */
+    /** Skip the private-address checks (metadata IPs remain blocked). Only for destinations the server operator approved. */
     allowPrivate?: boolean;
+    /** Cancellation signal respected before connect, during redirects, and while reading. */
+    signal?: AbortSignal;
+    /** Internal test hook for deterministic DNS resolution tests. */
+    _lookupResolver?: LookupResolverFn;
 }
 
 export interface SafeFetchResult { status: number; body: string; finalUrl: string }
 
-const requestOnce = (url: URL, opts: Required<Omit<SafeFetchOptions, 'body'>> & { body?: string }): Promise<{ status: number; location?: string; body: string }> =>
+const createAbortError = (signal?: AbortSignal): Error => {
+    const reason = signal?.reason;
+    if (reason instanceof Error) return reason;
+    const err = new Error('Request aborted.');
+    err.name = 'AbortError';
+    return err;
+};
+
+const requestOnce = (
+    url: URL,
+    opts: {
+        headers: Record<string, string>;
+        idleTimeoutMs: number;
+        totalTimeoutMs: number;
+        dnsTimeoutMs: number;
+        maxBytes: number;
+        method: 'GET' | 'POST';
+        body?: string;
+        allowPrivate: boolean;
+        signal?: AbortSignal;
+        _lookupResolver?: LookupResolverFn;
+    },
+    deadlineMs: number,
+): Promise<{ status: number; location?: string; body: string }> =>
     new Promise((resolve, reject) => {
+        if (opts.signal?.aborted) return reject(createAbortError(opts.signal));
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) return reject(new FetchTimeoutError('Request timed out.'));
+
         const lib = url.protocol === 'https:' ? https : http;
-        const headers = opts.body !== undefined ? { ...opts.headers, 'Content-Length': String(Buffer.byteLength(opts.body)) } : opts.headers;
-        const req = lib.request(url, { method: opts.method, headers, ...(opts.allowPrivate ? {} : { lookup: guardedLookup as any }), timeout: opts.timeoutMs }, res => {
+        const headers = opts.body !== undefined
+            ? { ...opts.headers, 'Content-Length': String(Buffer.byteLength(opts.body)) }
+            : opts.headers;
+        const perHopDnsTimeout = Math.min(opts.dnsTimeoutMs, remainingMs);
+        const lookup = createGuardedLookup({
+            allowPrivate: opts.allowPrivate,
+            dnsTimeoutMs: perHopDnsTimeout,
+            resolver: opts._lookupResolver,
+        });
+
+        let settled = false;
+        let deadlineTimer: NodeJS.Timeout | undefined;
+        let req: http.ClientRequest | undefined;
+
+        const cleanup = () => {
+            if (deadlineTimer) clearTimeout(deadlineTimer);
+            opts.signal?.removeEventListener('abort', onAbort);
+        };
+        const fail = (err: unknown) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+        };
+        const succeed = (value: { status: number; location?: string; body: string }) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(value);
+        };
+        const onAbort = () => {
+            const err = createAbortError(opts.signal);
+            req?.destroy(err);
+            fail(err);
+        };
+        opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+        req = lib.request(url, {
+            method: opts.method,
+            headers,
+            lookup: lookup as any,
+            timeout: Math.min(opts.idleTimeoutMs, remainingMs),
+        }, res => {
             const status = res.statusCode || 0;
             if (status >= 300 && status < 400 && res.headers.location) {
                 res.resume();
-                return resolve({ status, location: String(res.headers.location), body: '' });
+                return succeed({ status, location: String(res.headers.location), body: '' });
             }
             const chunks: Buffer[] = [];
             let size = 0;
             res.on('data', (chunk: Buffer) => {
                 size += chunk.length;
-                if (size > opts.maxBytes) { req.destroy(new FetchTooLargeError('Response too large.')); return; }
+                if (size > opts.maxBytes) {
+                    const err = new FetchTooLargeError('Response too large.');
+                    req?.destroy(err);
+                    fail(err);
+                    return;
+                }
                 chunks.push(chunk);
             });
-            res.on('end', () => resolve({ status, body: Buffer.concat(chunks).toString('utf8') }));
-            res.on('error', reject);
+            res.on('end', () => succeed({ status, body: Buffer.concat(chunks).toString('utf8') }));
+            res.on('error', fail);
         });
-        req.on('timeout', () => req.destroy(new FetchTimeoutError('Request timed out.')));
-        req.on('error', reject);
+
+        deadlineTimer = setTimeout(() => {
+            const err = new FetchTimeoutError('Request exceeded total wall-clock timeout.');
+            req?.destroy(err);
+            fail(err);
+        }, remainingMs);
+
+        req.on('timeout', () => {
+            const err = new FetchTimeoutError('Request timed out.');
+            req?.destroy(err);
+            fail(err);
+        });
+        req.on('error', fail);
         req.end(opts.body);
     });
 
-/** Fetch a public http(s) URL as text: blocks internal targets (incl. via redirects/DNS), bounds time and size. */
+/** Fetch a public http(s) URL as text: blocks internal targets, strips cross-origin credentials on redirects, and enforces strict time/size bounds. */
 export const safeFetchText = async (rawUrl: string, options: SafeFetchOptions = {}): Promise<SafeFetchResult> => {
-    const opts: Required<Omit<SafeFetchOptions, 'body'>> & { body?: string } = {
-        headers: options.headers ?? {},
-        timeoutMs: options.timeoutMs ?? 10_000,
-        maxBytes: options.maxBytes ?? 2 * 1024 * 1024,
-        maxRedirects: options.maxRedirects ?? 3,
-        method: options.method ?? 'GET',
-        body: options.body,
-        allowPrivate: options.allowPrivate ?? false,
-    };
-    let url = parsePublicHttpUrl(rawUrl, opts.allowPrivate);
-    for (let hop = 0; hop <= opts.maxRedirects; hop++) {
-        const res = await requestOnce(url, opts);
+    const idleTimeoutMs = options.timeoutMs ?? 10_000;
+    const totalTimeoutMs = options.totalTimeoutMs ?? idleTimeoutMs;
+    const dnsTimeoutMs = options.dnsTimeoutMs ?? 5_000;
+    const maxBytes = options.maxBytes ?? 2 * 1024 * 1024;
+    const maxRedirects = options.maxRedirects ?? 3;
+    const allowPrivate = options.allowPrivate ?? false;
+
+    let headers: Record<string, string> = { ...(options.headers ?? {}) };
+    let method: 'GET' | 'POST' = options.method ?? 'GET';
+    let body = options.body;
+    let url = parsePublicHttpUrl(rawUrl, allowPrivate);
+    const deadlineMs = Date.now() + totalTimeoutMs;
+
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+        const res = await requestOnce(url, {
+            headers,
+            idleTimeoutMs,
+            totalTimeoutMs,
+            dnsTimeoutMs,
+            maxBytes,
+            method,
+            body,
+            allowPrivate,
+            signal: options.signal,
+            _lookupResolver: options._lookupResolver,
+        }, deadlineMs);
+
         if (res.location) {
-            // A redirect never carries a POST body along, and never leaves a destination the checks have approved.
-            url = parsePublicHttpUrl(new URL(res.location, url).toString(), opts.allowPrivate);
-            opts.method = 'GET';
-            opts.body = undefined;
+            const nextUrl = parsePublicHttpUrl(new URL(res.location, url).toString(), allowPrivate);
+            headers = resolveRedirectHeaders(url, nextUrl, headers);
+            url = nextUrl;
+            method = 'GET';
+            body = undefined;
             continue;
         }
         return { status: res.status, body: res.body, finalUrl: url.toString() };
@@ -157,11 +362,21 @@ export interface SafeStreamOptions {
     body?: string;
     /** Longest the connection may sit idle, in milliseconds. A model that is still downloading or thinking keeps it alive. */
     idleTimeoutMs?: number;
-    /** Skip the private-address checks. Only for destinations the operator, or the sole user of this server, approved. */
+    /** Optional hard wall-clock ceiling (ms) for the entire request/stream. */
+    totalTimeoutMs?: number;
+    /** Bounded DNS resolution timeout (ms). */
+    dnsTimeoutMs?: number;
+    /** Optional maximum response body bytes before aborting the stream with `FetchTooLargeError`. */
+    maxBytes?: number;
+    /** Cancellation signal respected even before response headers arrive. */
+    signal?: AbortSignal;
+    /** Skip the private-address checks (metadata IPs remain blocked). Only for destinations the operator, or the sole user of this server, approved. */
     allowPrivate?: boolean;
+    /** Internal test hook for deterministic DNS resolution tests. */
+    _lookupResolver?: LookupResolverFn;
 }
 
-export interface SafeStreamResult { status: number; headers: http.IncomingHttpHeaders; stream: http.IncomingMessage; abort: () => void }
+export interface SafeStreamResult { status: number; headers: http.IncomingHttpHeaders; stream: Readable; abort: () => void }
 
 /**
  * Starts a request and hands back the response as a stream, without reading it. For answers that arrive over time (a
@@ -170,17 +385,135 @@ export interface SafeStreamResult { status: number; headers: http.IncomingHttpHe
  */
 export const safeRequestStream = (rawUrl: string, options: SafeStreamOptions = {}): Promise<SafeStreamResult> =>
     new Promise((resolve, reject) => {
+        if (options.signal?.aborted) return reject(createAbortError(options.signal));
+        const allowPrivate = options.allowPrivate ?? false;
         let url: URL;
-        try { url = parsePublicHttpUrl(rawUrl, options.allowPrivate ?? false); } catch (error) { return reject(error); }
+        try { url = parsePublicHttpUrl(rawUrl, allowPrivate); } catch (error) { return reject(error); }
         const lib = url.protocol === 'https:' ? https : http;
         const headers = options.body !== undefined ? { ...options.headers, 'Content-Length': String(Buffer.byteLength(options.body)) } : options.headers;
-        const req = lib.request(url, {
+        const lookup = createGuardedLookup({
+            allowPrivate,
+            dnsTimeoutMs: options.dnsTimeoutMs ?? 5_000,
+            resolver: options._lookupResolver,
+        });
+
+        let resolved = false;
+        let totalTimer: NodeJS.Timeout | undefined;
+        let req: http.ClientRequest | undefined;
+        let resStream: http.IncomingMessage | undefined;
+
+        const detachAbort = () => {
+            options.signal?.removeEventListener('abort', onAbort);
+        };
+        const clearTotalTimer = () => {
+            if (totalTimer) {
+                clearTimeout(totalTimer);
+                totalTimer = undefined;
+            }
+        };
+        const onAbort = () => {
+            const err = createAbortError(options.signal);
+            req?.destroy(err);
+            resStream?.destroy(err);
+            clearTotalTimer();
+            detachAbort();
+            if (!resolved) {
+                resolved = true;
+                reject(err);
+            }
+        };
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+
+        req = lib.request(url, {
             method: options.method ?? 'GET',
             headers,
             timeout: options.idleTimeoutMs ?? 120_000,
-            ...(options.allowPrivate ? {} : { lookup: guardedLookup as any }),
-        }, res => resolve({ status: res.statusCode || 0, headers: res.headers, stream: res, abort: () => req.destroy() }));
-        req.on('timeout', () => req.destroy(new FetchTimeoutError('The server stopped answering.')));
-        req.on('error', reject);
+            lookup: lookup as any,
+        }, res => {
+            resStream = res;
+            let exposedStream: Readable = res;
+            if (options.maxBytes !== undefined) {
+                res.pause();
+                let bytes = 0;
+                const cap = options.maxBytes;
+                let wired = false;
+                const limiter = new Readable({
+                    read() {
+                        if (!wired) {
+                            wired = true;
+                            res.on('data', (chunk: Buffer) => {
+                                bytes += chunk.length;
+                                if (bytes > cap) {
+                                    const err = new FetchTooLargeError('Response too large.');
+                                    req?.destroy(err);
+                                    res.destroy(err);
+                                    limiter.destroy(err);
+                                    return;
+                                }
+                                if (!limiter.push(chunk)) res.pause();
+                            });
+                            res.on('end', () => limiter.push(null));
+                            res.on('error', err => limiter.destroy(err));
+                        }
+                        res.resume();
+                    },
+                    destroy(err, cb) {
+                        req?.destroy();
+                        res.destroy();
+                        cb(err);
+                    },
+                });
+                exposedStream = limiter;
+            }
+            const finishStreamCleanup = () => {
+                clearTotalTimer();
+                detachAbort();
+            };
+            exposedStream.once('end', finishStreamCleanup);
+            exposedStream.once('close', finishStreamCleanup);
+            exposedStream.once('error', finishStreamCleanup);
+
+            if (!resolved) {
+                resolved = true;
+                resolve({
+                    status: res.statusCode || 0,
+                    headers: res.headers,
+                    stream: exposedStream,
+                    abort: () => {
+                        clearTotalTimer();
+                        detachAbort();
+                        req?.destroy();
+                        res.destroy();
+                        exposedStream.destroy();
+                    },
+                });
+            }
+        });
+
+        if (options.totalTimeoutMs !== undefined) {
+            totalTimer = setTimeout(() => {
+                const err = new FetchTimeoutError('Request exceeded total wall-clock timeout.');
+                req?.destroy(err);
+                resStream?.destroy(err);
+                detachAbort();
+                if (!resolved) {
+                    resolved = true;
+                    reject(err);
+                }
+            }, Math.max(50, options.totalTimeoutMs));
+        }
+
+        req.on('timeout', () => {
+            const err = new FetchTimeoutError('The server stopped answering.');
+            req?.destroy(err);
+        });
+        req.on('error', err => {
+            clearTotalTimer();
+            detachAbort();
+            if (!resolved) {
+                resolved = true;
+                reject(err);
+            }
+        });
         req.end(options.body);
     });

@@ -2,11 +2,14 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { db } from './database';
-import { authenticateToken, AuthRequest } from './middleware';
+import { authenticateToken, extractToken, AuthRequest } from './middleware';
 import { buildInitialsAvatar } from './avatar';
 import { validateEmail, validateName, validatePassword } from './validation';
-import { isRegistrationEnabled, AUTH_COOKIE_NAME, clearAuthCookie, buildSessionExpiry, issueSessionId, JWT_SECRET, PASSWORD_HASH_ROUNDS, setAuthCookie } from './authConfig';
+import { isRegistrationEnabled, clearAuthCookie, buildSessionExpiry, issueSessionId, JWT_SECRET, PASSWORD_HASH_ROUNDS, setAuthCookie } from './authConfig';
 import { createRateLimiter } from './rateLimit';
+import { loadCredentials, saveCredentials, scrubStoredKeys, stripKeysFromBlob } from './ebCredentials';
+import { clearUserCountCache } from './assistant';
+import { redactSecrets } from './logRedaction';
 
 const router = express.Router();
 
@@ -89,7 +92,15 @@ async function performLogin(userId: number, email: string) {
         lastLogin: lastLogin
     };
 
-    const financialData = dataResult.rows[0] ? dataResult.rows[0].data : {};
+    let financialData = dataResult.rows[0] ? dataResult.rows[0].data : {};
+    if (financialData && JSON.stringify(financialData).includes('"clientCertificate"')) {
+        const { data: scrubbed, found } = stripKeysFromBlob(financialData);
+        if (found && !(await loadCredentials(user.id))) {
+            await saveCredentials(user.id, found.applicationId, found.clientCertificate);
+        }
+        await scrubStoredKeys(user.id);
+        financialData = scrubbed;
+    }
     return { token, sessionExpiresAt, user: mappedUser, financialData };
 }
 
@@ -129,6 +140,7 @@ router.post('/register', registerRateLimiter, async (req, res) => {
         await client.query(dataSql, [newUser.id, '{}']);
 
         await client.query('COMMIT');
+        clearUserCountCache();
 
         const loginData = await performLogin(newUser.id, newUser.email);
         setAuthCookie(res, loginData.token, loginData.sessionExpiresAt);
@@ -175,23 +187,15 @@ router.post('/login', ...loginRateLimiters, async (req, res) => {
 
 router.post('/logout', async (req, res) => {
     try {
-        const rawCookie = req.headers.cookie || '';
-        const sessionCookie = rawCookie
-            .split(';')
-            .map(part => part.trim())
-            .find(part => part.startsWith(`${AUTH_COOKIE_NAME}=`))
-            ?.split('=')
-            .slice(1)
-            .join('=');
-
-        if (sessionCookie) {
-            const payload = jwt.verify(decodeURIComponent(sessionCookie), JWT_SECRET) as { sid?: string };
+        const token = extractToken(req);
+        if (token) {
+            const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as { sid?: string };
             if (payload?.sid) {
                 await db.query(`UPDATE user_sessions SET revoked_at = NOW() WHERE id = $1`, [payload.sid]);
             }
         }
     } catch (err) {
-        console.error('Error during logout:', err);
+        console.error('Error during logout:', redactSecrets(err));
     } finally {
         clearAuthCookie(res);
         res.json({ message: 'Signed out successfully.' });
@@ -200,19 +204,27 @@ router.post('/logout', async (req, res) => {
 
 router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
     const userId = req.user?.id;
-    const sql = `SELECT id,
-                        email,
-                        first_name as "firstName",
-                        last_name as "lastName",
-                        profile_picture_url as "profilePictureUrl",
-                        phone,
-                        address,
-                        default_city as "defaultCity",
-                        role,
-                        is_2fa_enabled as "is2FAEnabled",
-                        status,
-                        last_login as "lastLogin"
-                 FROM users WHERE id = $1`;
+    // Minimize PII while a session is PIN-locked (D-107): return only display identity needed for the lock screen.
+    const sql = req.user?.isLocked
+        ? `SELECT id,
+                  first_name as "firstName",
+                  last_name as "lastName",
+                  profile_picture_url as "profilePictureUrl",
+                  TRUE as "isLocked"
+           FROM users WHERE id = $1`
+        : `SELECT id,
+                  email,
+                  first_name as "firstName",
+                  last_name as "lastName",
+                  profile_picture_url as "profilePictureUrl",
+                  phone,
+                  address,
+                  default_city as "defaultCity",
+                  role,
+                  is_2fa_enabled as "is2FAEnabled",
+                  status,
+                  last_login as "lastLogin"
+           FROM users WHERE id = $1`;
 
     try {
         const result = await db.query(sql, [userId]);
@@ -222,7 +234,7 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
         }
         res.json(user);
     } catch (err) {
-        console.error(err);
+        console.error(redactSecrets(err));
         res.status(500).json({ message: 'Failed to fetch user profile.' });
     }
 });
