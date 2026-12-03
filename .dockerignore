@@ -11,6 +11,7 @@ server/*
 !server/src
 server/src/*
 !server/src/sliceRegistry.ts
+!server/src/warrantBillMatches.ts
 tests
 docs
 .agents
