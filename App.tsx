@@ -345,7 +345,7 @@ const App: React.FC = () => {
 
   const isDevEnvironment = import.meta.env.DEV;
 
-  const loadAllFinancialData = useCallback((data: FinancialData | null, _options?: { skipNextSave?: boolean }) => {
+  const loadAllFinancialData = useCallback((data: FinancialData | null, options?: { skipNextSave?: boolean; preserveLastUpdatedAt?: boolean }) => {
     const dataToLoad = data ?? emptyFinancialData;
     const loadedPrefs = migrateRules({
       ...defaultPreferences,
@@ -364,7 +364,9 @@ const App: React.FC = () => {
       ...reconciledGoals,
     };
 
-    lastUpdatedAtRef.current = dataToLoad.lastUpdatedAt ?? null;
+    if (!options?.preserveLastUpdatedAt) {
+      lastUpdatedAtRef.current = dataToLoad.lastUpdatedAt ?? null;
+    }
     baselinePendingRef.current = true;
 
     startTransition(() => {
@@ -789,7 +791,7 @@ const App: React.FC = () => {
     const dataWithHistory = { ...data, importExportHistory: updatedHistory };
 
     if (data.userProfile) { handleSetUser(data.userProfile); }
-    loadAllFinancialData(dataWithHistory);
+    loadAllFinancialData(dataWithHistory, { preserveLastUpdatedAt: true });
 
     if (isDevEnvironment && !isAuthenticated) {
       void saveDevCache(dataWithHistory, { isDevEnvironment, isDemoMode: true, isAuthenticated: false });
@@ -802,9 +804,10 @@ const App: React.FC = () => {
     }
 
     if (!isDemoMode && isAuthenticated) {
-      saveData(dataWithHistory, { suppressErrors: true })
+      saveData(dataWithHistory, { suppressErrors: true, allowEmpty: true })
         .then(saved => {
           if (!saved) {
+            baselinePendingRef.current = false;
             savedSlicesRef.current = {};
             toast.error('The restored data could not be saved to the server yet. It will be retried.');
           }
@@ -895,7 +898,7 @@ const App: React.FC = () => {
   const handleLock = useCallback(async () => {
     const currentData = latestDataRef.current;
     const dirtyKeys = getDirtyKeys(currentData);
-    if (dirtyKeys.length > 0 && hasMaterialData(currentData)) {
+    if (dirtyKeys.length > 0 && (dirtyKeys.length < PERSISTED_SLICE_KEYS.length || hasMaterialData(currentData))) {
       const partialPayload: Partial<FinancialData> = {};
       for (const key of dirtyKeys) (partialPayload as any)[key] = currentData[key];
       const saved = await savePartialData(partialPayload);
@@ -927,7 +930,7 @@ const App: React.FC = () => {
     if (!isDemoMode && isAuthenticated && isDataLoaded && !baselinePendingRef.current) {
       const currentData = latestDataRef.current;
       const dirtyKeys = getDirtyKeys(currentData);
-      if (dirtyKeys.length > 0 && hasMaterialData(currentData)) {
+      if (dirtyKeys.length > 0 && (dirtyKeys.length < PERSISTED_SLICE_KEYS.length || hasMaterialData(currentData))) {
         const partialPayload: Partial<FinancialData> = {};
         for (const key of dirtyKeys) (partialPayload as any)[key] = currentData[key];
         const saved = await savePartialData(partialPayload);
@@ -1076,7 +1079,7 @@ const App: React.FC = () => {
     if (isDevEnvironment) {
       void clearDevCache();
     }
-    loadAllFinancialData(emptyFinancialData);
+    loadAllFinancialData(emptyFinancialData, { preserveLastUpdatedAt: true });
     if (isDemoMode || !isAuthenticated) {
       toast.success('Data reset');
       return;
@@ -1086,6 +1089,7 @@ const App: React.FC = () => {
       allowEmptySaveRef.current = false;
       toast.success('All data has been reset');
     } else {
+      baselinePendingRef.current = false;
       savedSlicesRef.current = {};
       setDirtySignal(signal => signal + 1);
       toast.error('Your data was cleared here but could not be reset on the server. It will be retried.');

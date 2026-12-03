@@ -81,22 +81,45 @@ const EnableBankingCallback: React.FC<EnableBankingCallbackProps> = ({
     const resolveConnection = async () => {
       resolving.current = true;
       let connection: EnableBankingConnection | undefined;
+      let lookupId: string | null = state;
 
-      if (state) {
-        connection = connections.find(c => c.id === state);
+      if (lookupId) {
+        connection = connections.find(c => c.id === lookupId);
       }
 
-      if (!connection && state) {
-        const pendingConnection = loadPendingConnection(state);
+      if (!connection && lookupId) {
+        const pendingConnection = loadPendingConnection(lookupId);
         if (pendingConnection) {
           connection = pendingConnection;
           setConnections(prev => prev.some(conn => conn.id === pendingConnection.id) ? prev : [...prev, pendingConnection]);
         }
       }
 
+      // Server-issued single-use OAuth state maps back to the client's connectionId.
       if (!connection && state) {
         try {
-          const response = await fetch(`/api/enable-banking/pending/${encodeURIComponent(state)}`, {
+          const stateRes = await fetch(`/api/enable-banking/auth-state/${encodeURIComponent(state)}`, {
+            credentials: 'include',
+          });
+          if (stateRes.ok) {
+            const mapped = await stateRes.json();
+            if (typeof mapped?.connectionId === 'string' && mapped.connectionId) {
+              lookupId = mapped.connectionId;
+              connection = connections.find(c => c.id === lookupId) || loadPendingConnection(lookupId) || undefined;
+              if (connection) {
+                const matched = connection;
+                setConnections(prev => prev.some(conn => conn.id === matched.id) ? prev : [...prev, matched]);
+              }
+            }
+          }
+        } catch {
+          // Fall back to direct lookupId lookup below.
+        }
+      }
+
+      if (!connection && lookupId) {
+        try {
+          const response = await fetch(`/api/enable-banking/pending/${encodeURIComponent(lookupId)}`, {
             credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
@@ -139,6 +162,7 @@ const EnableBankingCallback: React.FC<EnableBankingCallbackProps> = ({
               applicationId: connection.applicationId,
               requiredPsuHeaders: connection.requiredPsuHeaders,
               code,
+              state,
             }),
           });
 

@@ -1,12 +1,13 @@
 import express from 'express';
 import { z } from 'zod';
 import { db } from './database';
-import { encryptSecret, decryptSecret } from './crypto';
+import { encryptSecret, decryptSecretStrict, DecryptionError } from './crypto';
 import { authenticateToken, AuthRequest } from './middleware';
 import { parsePublicHttpUrl, UrlBlockedError } from './urlGuard';
 import { evaluateAlerts, DEFAULT_RULES, type AlertRules } from './alertRules';
 import { CHANNEL_KINDS, channelProblem, privateUrlsAllowed, sendAlert, type ChannelConfig } from './alertChannels';
 import { createRateLimiter } from './rateLimit';
+import { redactSecrets, sanitizeUpstreamErrorMessage } from './logRedaction';
 
 const router = express.Router();
 router.use(authenticateToken);
@@ -56,7 +57,7 @@ export const loadAlertSettings = async (userId: number | string): Promise<AlertS
     if (!row) return { enabled: false, channel: null, rules: { ...DEFAULT_RULES } };
     return {
         enabled: Boolean(row.enabled),
-        channel: row.kind && row.url ? { kind: row.kind, url: row.url, topic: row.topic || undefined, token: (row.encrypted_token ? decryptSecret(row.encrypted_token) : '') || undefined } : null,
+        channel: row.kind && row.url ? { kind: row.kind, url: row.url, topic: row.topic || undefined, token: (row.encrypted_token ? decryptSecretStrict(row.encrypted_token) : '') || undefined } : null,
         rules: mergeRules(row.rules),
     };
 };
@@ -132,8 +133,10 @@ router.post('/test', alertTestRateLimiter, async (req: AuthRequest, res) => {
         await sendAlert(channel, { title: 'Crystal alerts', message: 'This is a test. Alerts will arrive here.', priority: 'default' });
         res.json({ message: 'Test sent' });
     } catch (error: any) {
-        // The destination answered badly or could not be reached. The detail helps the user fix the address.
-        res.status(424).json({ message: `Could not deliver the test. ${error?.message ?? ''}`.trim() });
+        if (error instanceof DecryptionError) {
+            return res.status(424).json({ message: 'Stored alert token could not be decrypted. Re-enter and save your alert settings.' });
+        }
+        res.status(424).json({ message: `Could not deliver the test. ${sanitizeUpstreamErrorMessage(error, '')}`.trim() });
     }
 });
 
@@ -158,7 +161,7 @@ export const runAlertsForUser = async (userId: number, now = new Date()): Promis
             await db.query(`INSERT INTO alert_log (user_id, alert_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [userId, alert.key]);
             delivered += 1;
         } catch (error: any) {
-            console.warn(`Alert delivery failed for user ${userId}: ${error?.message || error}`);
+            console.warn(`Alert delivery failed for user ${userId}: ${redactSecrets(error)}`);
             break;
         }
     }

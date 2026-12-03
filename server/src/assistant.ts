@@ -1,10 +1,11 @@
 import express from 'express';
-import type http from 'http';
+import type { Readable } from 'stream';
 import { z } from 'zod';
 import { db } from './database';
-import { encryptSecret, decryptSecret } from './crypto';
+import { encryptSecret, decryptSecretStrict, DecryptionError } from './crypto';
 import { authenticateToken, AuthRequest } from './middleware';
 import { createRateLimiter } from './rateLimit';
+import { redactSecrets, sanitizeUpstreamErrorMessage } from './logRedaction';
 import { parsePublicHttpUrl, safeRequestStream, UrlBlockedError } from './urlGuard';
 import {
     CATALOG, MODEL_NAME, builtinOrigin, friendlyUpstreamError, modelSupportsTools, normalizeOpenAiBase, privateUrlsAllowed, sanitizeChatRequest,
@@ -37,6 +38,29 @@ const chatLimiter = createRateLimiter({
     key: req => String((req as AuthRequest).user?.id ?? req.ip),
 });
 
+const modelAdminLimiter = createRateLimiter({
+    namespace: 'assistant-models',
+    windowMs: 60_000,
+    maxAttempts: 20,
+    blockMs: 60_000,
+    message: 'Too many model management requests. Wait a minute and try again.',
+    key: req => String((req as AuthRequest).user?.id ?? req.ip),
+});
+
+const connectionTestLimiter = createRateLimiter({
+    namespace: 'assistant-conn-test',
+    windowMs: 60_000,
+    maxAttempts: 20,
+    blockMs: 60_000,
+    message: 'Too many connection test requests. Wait a minute and try again.',
+    key: req => String((req as AuthRequest).user?.id ?? req.ip),
+});
+
+const canManageSharedModels = async (): Promise<boolean> => {
+    if (process.env.ASSISTANT_ALLOW_SHARED_MODEL_ADMIN === 'true') return true;
+    return (await userCount()) <= 1;
+};
+
 let userCountCache: { at: number; count: number } | null = null;
 const userCount = async (): Promise<number> => {
     if (userCountCache && Date.now() - userCountCache.at < 30_000) return userCountCache.count;
@@ -45,13 +69,13 @@ const userCount = async (): Promise<number> => {
     return count;
 };
 
-/** For tests: forget the cached user count. */
+/** For tests and registration handler: forget the cached user count immediately. */
 export const clearUserCountCache = () => { userCountCache = null; };
 
 const loadSettings = async (userId: number): Promise<Settings> => {
     const row = (await db.query(`SELECT provider, base_url, model, encrypted_key FROM assistant_settings WHERE user_id = $1`, [userId])).rows?.[0];
     if (!row) return { provider: 'builtin', baseUrl: null, model: null, apiKey: null };
-    return { provider: row.provider === 'custom' ? 'custom' : 'builtin', baseUrl: row.base_url, model: row.model, apiKey: row.encrypted_key ? decryptSecret(row.encrypted_key) : null };
+    return { provider: row.provider === 'custom' ? 'custom' : 'builtin', baseUrl: row.base_url, model: row.model, apiKey: row.encrypted_key ? decryptSecretStrict(row.encrypted_key) : null };
 };
 
 const resolveTarget = async (userId: number): Promise<Target> => {
@@ -64,7 +88,7 @@ const resolveTarget = async (userId: number): Promise<Target> => {
     return { kind: 'builtin', origin, openaiBase: `${origin}/v1`, apiKey: null, allowPrivate: true, model: settings.model };
 };
 
-const readBody = (stream: http.IncomingMessage, max = 2_000_000): Promise<string> =>
+const readBody = (stream: Readable, max = 2_000_000): Promise<string> =>
     new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -102,7 +126,7 @@ const builtinStatus = async () => {
     }
 };
 
-const sendUpstreamFailure = async (res: express.Response, status: number, stream: http.IncomingMessage) => {
+const sendUpstreamFailure = async (res: express.Response, status: number, stream: Readable) => {
     const text = await readBody(stream, 20_000).catch(() => '');
     const friendly = friendlyUpstreamError(status, text);
     res.status(424).json({ message: friendly.message, errorCode: friendly.code, upstreamStatus: status });
@@ -194,7 +218,10 @@ router.get('/models', async (req: AuthRequest, res) => {
         const models = (Array.isArray(body?.data) ? body.data : []).map((m: any) => ({ name: String(m.id) })).filter((m: { name: string }) => m.name);
         res.json({ models });
     } catch (error: any) {
-        res.status(424).json({ message: error instanceof UrlBlockedError ? error.message : `Could not reach the model server. ${error?.message ?? ''}`.trim() });
+        if (error instanceof DecryptionError) {
+            return res.status(424).json({ message: 'Stored model server key could not be decrypted. Re-enter and save it.' });
+        }
+        res.status(424).json({ message: error instanceof UrlBlockedError ? error.message : `Could not reach the model server. ${sanitizeUpstreamErrorMessage(error, '')}`.trim() });
     }
 });
 
@@ -214,12 +241,15 @@ router.get('/models/info', async (req: AuthRequest, res) => {
 const pulling = new Set<number>();
 
 /** Downloads a model into the built-in engine and relays its progress lines as they arrive. */
-router.post('/models/pull', async (req: AuthRequest, res) => {
+router.post('/models/pull', modelAdminLimiter, async (req: AuthRequest, res) => {
     const userId = req.user!.id;
     const model = String(req.body?.model ?? '').trim();
     if (!MODEL_NAME.test(model)) return res.status(400).json({ message: 'That model name is not valid.' });
     if (pulling.has(userId)) return res.status(409).json({ message: 'A download is already running. Wait for it to finish.' });
     try {
+        if (!(await canManageSharedModels())) {
+            return res.status(403).json({ message: 'Downloading shared built-in models is restricted when multiple users share this server.' });
+        }
         const target = await resolveTarget(userId);
         if (target.kind !== 'builtin') return res.status(400).json({ message: 'Downloads work with the built-in engine only.' });
         pulling.add(userId);
@@ -238,10 +268,13 @@ router.post('/models/pull', async (req: AuthRequest, res) => {
     }
 });
 
-router.delete('/models', async (req: AuthRequest, res) => {
+router.delete('/models', modelAdminLimiter, async (req: AuthRequest, res) => {
     const model = String(req.body?.model ?? '').trim();
     if (!MODEL_NAME.test(model)) return res.status(400).json({ message: 'That model name is not valid.' });
     try {
+        if (!(await canManageSharedModels())) {
+            return res.status(403).json({ message: 'Removing shared built-in models is restricted when multiple users share this server.' });
+        }
         const target = await resolveTarget(req.user!.id);
         if (target.kind !== 'builtin') return res.status(400).json({ message: 'Models are removed from the built-in engine only.' });
         const result = await engineJson(target, '/api/delete', { method: 'DELETE', body: { model } });
@@ -282,8 +315,11 @@ router.post('/chat', chatLimiter, async (req: AuthRequest, res) => {
         upstream.stream.pipe(res);
     } catch (error: any) {
         if (res.headersSent) return res.end();
+        if (error instanceof DecryptionError) {
+            return res.status(424).json({ message: 'Stored model server key could not be decrypted. Re-enter and save it.' });
+        }
         const blocked = error instanceof UrlBlockedError;
-        res.status(424).json({ message: blocked ? error.message : `Could not reach the model server. ${error?.message ?? ''}`.trim() });
+        res.status(424).json({ message: blocked ? error.message : `Could not reach the model server. ${sanitizeUpstreamErrorMessage(error, '')}`.trim() });
     }
 });
 
@@ -324,33 +360,48 @@ router.post('/mcp-servers', async (req: AuthRequest, res) => {
 
 router.patch('/mcp-servers/:id', async (req: AuthRequest, res) => {
     if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ message: 'Not valid.' });
-    const row = (await db.query(`UPDATE assistant_mcp_servers SET enabled = $3 WHERE id = $1 AND user_id = $2 RETURNING *`, [req.params.id, req.user!.id, req.body.enabled])).rows[0];
-    row ? res.json(serverView(row)) : res.status(404).json({ message: 'No such server.' });
+    try {
+        const row = (await db.query(`UPDATE assistant_mcp_servers SET enabled = $3 WHERE id = $1 AND user_id = $2 RETURNING *`, [req.params.id, req.user!.id, req.body.enabled])).rows[0];
+        row ? res.json(serverView(row)) : res.status(404).json({ message: 'No such server.' });
+    } catch (error) {
+        console.error('Failed to update MCP server:', redactSecrets(error));
+        res.status(500).json({ message: 'Could not update the server.' });
+    }
 });
 
 router.delete('/mcp-servers/:id', async (req: AuthRequest, res) => {
-    const result = await db.query(`DELETE FROM assistant_mcp_servers WHERE id = $1 AND user_id = $2`, [req.params.id, req.user!.id]);
-    result.rowCount ? res.json({ message: 'Removed' }) : res.status(404).json({ message: 'No such server.' });
+    try {
+        const result = await db.query(`DELETE FROM assistant_mcp_servers WHERE id = $1 AND user_id = $2`, [req.params.id, req.user!.id]);
+        result.rowCount ? res.json({ message: 'Removed' }) : res.status(404).json({ message: 'No such server.' });
+    } catch (error) {
+        console.error('Failed to delete MCP server:', redactSecrets(error));
+        res.status(500).json({ message: 'Could not remove the server.' });
+    }
 });
 
 const connectRow = async (row: any): Promise<ExternalConnection> => {
     const problem = await mcpUrlProblem(row.url);
     if (problem) throw new Error(problem);
-    return connectExternal({ name: row.name, url: row.url, token: row.encrypted_token ? decryptSecret(row.encrypted_token) : null }, privateUrlsAllowed(await userCount()));
+    return connectExternal({ name: row.name, url: row.url, token: row.encrypted_token ? decryptSecretStrict(row.encrypted_token) : null }, privateUrlsAllowed(await userCount()));
 };
 
 /** Connects once and says which tools Ask Crystal would use, and which it leaves alone. */
-router.post('/mcp-servers/:id/test', async (req: AuthRequest, res) => {
-    const row = (await db.query(`SELECT * FROM assistant_mcp_servers WHERE id = $1 AND user_id = $2`, [req.params.id, req.user!.id])).rows[0];
-    if (!row) return res.status(404).json({ message: 'No such server.' });
+router.post('/mcp-servers/:id/test', connectionTestLimiter, async (req: AuthRequest, res) => {
     try {
+        const row = (await db.query(`SELECT * FROM assistant_mcp_servers WHERE id = $1 AND user_id = $2`, [req.params.id, req.user!.id])).rows[0];
+        if (!row) return res.status(404).json({ message: 'No such server.' });
         const connection = await connectRow(row);
         await connection.close();
         res.json({ exposed: connection.exposed, hidden: connection.hidden });
     } catch (error: any) {
-        res.status(424).json({ message: `Could not use that server. ${error?.message ?? ''}`.trim() });
+        if (error instanceof DecryptionError) {
+            return res.status(424).json({ message: 'Stored server token could not be decrypted. Remove and re-add this server.' });
+        }
+        res.status(424).json({ message: `Could not use that server. ${error instanceof UrlBlockedError ? error.message : sanitizeUpstreamErrorMessage(error, '')}`.trim() });
     }
 });
+
+const MAX_STREAM_SSE_BYTES = 2 * 1024 * 1024;
 
 /** The model call for the agent loop: streamed from the model server, text relayed as it grows. */
 const upstreamChat = (target: Target): ChatFn => async (messages, tools, { signal, onText }) => {
@@ -359,6 +410,8 @@ const upstreamChat = (target: Target): ChatFn => async (messages, tools, { signa
         headers: { 'Content-Type': 'application/json', ...authHeaders(target) },
         body: JSON.stringify({ model: target.model, messages, ...(tools.length ? { tools } : {}), stream: true, temperature: 0.2 }),
         idleTimeoutMs: 600_000,
+        maxBytes: MAX_STREAM_SSE_BYTES,
+        signal,
         allowPrivate: target.allowPrivate,
     });
     const abort = () => upstream.abort();
@@ -377,8 +430,19 @@ const upstreamChat = (target: Target): ChatFn => async (messages, tools, { signa
             return accumulator.result();
         }
         let buffered = '';
+        let totalBytes = 0;
         for await (const chunk of upstream.stream) {
-            buffered += (chunk as Buffer).toString('utf8');
+            const chunkBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += chunkBuf.length;
+            if (totalBytes > MAX_STREAM_SSE_BYTES) {
+                upstream.abort();
+                throw new Error('The model server sent too much data.');
+            }
+            buffered += chunkBuf.toString('utf8');
+            if (buffered.length > 512_000) {
+                upstream.abort();
+                throw new Error('A streamed response line exceeded the safe buffer limit.');
+            }
             const lines = buffered.split('\n');
             buffered = lines.pop() ?? '';
             const before = accumulator.content;
@@ -419,7 +483,7 @@ router.post('/agent', chatLimiter, async (req: AuthRequest, res) => {
         const connected = await Promise.allSettled(rows.map(connectRow));
         connected.forEach((outcome, i) => {
             if (outcome.status === 'fulfilled') externals.push(outcome.value);
-            else send({ type: 'notice', message: `Could not reach "${rows[i].name}", so it was left out. ${outcome.reason?.message ?? ''}`.trim() });
+            else send({ type: 'notice', message: `Could not reach "${rows[i].name}", so it was left out. ${outcome.reason instanceof UrlBlockedError ? outcome.reason.message : sanitizeUpstreamErrorMessage(outcome.reason, '')}`.trim() });
         });
         const currency = String(data?.preferences?.currency || 'EUR').toUpperCase();
         const tools = buildAgentTools({
@@ -446,7 +510,7 @@ router.post('/agent', chatLimiter, async (req: AuthRequest, res) => {
     } catch (error: any) {
         if (!controller.signal.aborted) {
             const blocked = error instanceof UrlBlockedError;
-            send({ type: 'error', message: blocked ? error.message : error?.code ? error.message : `Could not reach the model server. ${error?.message ?? ''}`.trim(), code: error?.code });
+            send({ type: 'error', message: blocked ? error.message : error?.code ? redactSecrets(error.message) : `Could not reach the model server. ${sanitizeUpstreamErrorMessage(error, '')}`.trim(), code: error?.code });
         }
     } finally {
         await Promise.all(externals.map(connection => connection.close()));
@@ -461,7 +525,7 @@ router.post('/agent/result', (req: AuthRequest, res) => {
     res.status(answerFromBrowser(req.user!.id, runId, callId, result ?? null) ? 200 : 404).json({});
 });
 
-router.post('/test', async (req: AuthRequest, res) => {
+router.post('/test', connectionTestLimiter, async (req: AuthRequest, res) => {
     try {
         const target = await resolveTarget(req.user!.id);
         if (!target.model) return res.status(400).json({ message: 'Choose a model first.' });
@@ -470,6 +534,7 @@ router.post('/test', async (req: AuthRequest, res) => {
             headers: { 'Content-Type': 'application/json', ...authHeaders(target) },
             body: JSON.stringify({ model: target.model, messages: [{ role: 'user', content: 'Reply with the single word: ok' }], stream: false, max_tokens: 16, temperature: 0 }),
             idleTimeoutMs: 300_000,
+            maxBytes: MAX_STREAM_SSE_BYTES,
             allowPrivate: target.allowPrivate,
         });
         if (upstream.status >= 400) return sendUpstreamFailure(res, upstream.status, upstream.stream);
@@ -481,7 +546,10 @@ router.post('/test', async (req: AuthRequest, res) => {
         }
         res.json({ ok: true, reply: String(body?.choices?.[0]?.message?.content ?? '').slice(0, 200), supportsTools });
     } catch (error: any) {
-        res.status(424).json({ message: error instanceof UrlBlockedError ? error.message : `Could not reach the model server. ${error?.message ?? ''}`.trim() });
+        if (error instanceof DecryptionError) {
+            return res.status(424).json({ message: 'Stored model server key could not be decrypted. Re-enter and save it.' });
+        }
+        res.status(424).json({ message: error instanceof UrlBlockedError ? error.message : `Could not reach the model server. ${sanitizeUpstreamErrorMessage(error, '')}`.trim() });
     }
 });
 

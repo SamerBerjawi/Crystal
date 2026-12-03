@@ -10,7 +10,7 @@ const run = (args: string[]) => spawnSync('npx', ['--prefix', ROOT, 'tsx', path.
   encoding: 'utf8',
   env: {
     PATH: process.env.PATH, HOME: process.env.HOME,
-    DATABASE_HOST: '127.0.0.1', DATABASE_PORT: '54329', DATABASE_USER: 'crystal', DATABASE_PASSWORD: 'crystal_qa_pw', DATABASE_NAME: 'crystal',
+    DATABASE_HOST: '127.0.0.1', DATABASE_PORT: process.env.QA_PG_PORT || '54329', DATABASE_USER: 'crystal', DATABASE_PASSWORD: 'crystal_qa_pw', DATABASE_NAME: 'crystal',
     JWT_SECRET: 'cli-test-secret-not-used-for-signing', NODE_ENV: 'development',
   },
 });

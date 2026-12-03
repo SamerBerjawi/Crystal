@@ -8,8 +8,11 @@ import { derivePsuId, sanitizeAuthMethod, sanitizeCredentials } from './ebAuthOp
 import { EnableBankingError, RATE_LIMIT_RETRY_SECONDS, buildPsuHeaders, parseErrorCode, parseRetryAfter, publicMessageFor, requiresReauthorization, sanitizeRequiredPsuHeaders } from './ebErrors';
 import { redirectNotAllowedMessage, resolveRedirectUrl, sanitizeCallbackUrl } from './ebRedirect';
 import { deleteCredentials, loadCredentials, loadSavedRedirectUrl, saveCredentials, saveRedirectUrl, stripKeyFromConnection } from './ebCredentials';
+import { createRateLimiter } from './rateLimit';
+import { redactSecrets } from './logRedaction';
 
 const ENABLE_BANKING_API = process.env.ENABLE_BANKING_API || 'https://api.enablebanking.com';
+const MAX_EB_RESPONSE_BYTES = 5 * 1024 * 1024;
 
 /** Maps any thrown error to a client-safe message (never upstream bodies or internal error text). */
 const toPublicMessage = (error: any, fallback: string): string => {
@@ -80,6 +83,7 @@ class EnableBankingClient {
     const url = `${ENABLE_BANKING_API}${path}`;
     const response = await fetch(url, {
       signal: AbortSignal.timeout(20_000),
+      redirect: 'error',
       ...init,
       headers: {
         'Content-Type': 'application/json',
@@ -91,7 +95,7 @@ class EnableBankingClient {
 
     if (!response.ok) {
       const text = await response.text();
-      console.error(`Enable Banking request to ${path.split('?')[0]} failed (${response.status}): ${text.slice(0, 500)}`);
+      console.error(`Enable Banking request to ${path.split('?')[0]} failed (${response.status}): ${redactSecrets(text.slice(0, 500))}`);
       const code = parseErrorCode(text);
       const retryAfterSeconds = response.status === 429 ? (parseRetryAfter(response.headers.get('retry-after')) ?? RATE_LIMIT_RETRY_SECONDS) : undefined;
       throw new EnableBankingError(response.status, publicMessageFor(response.status, code, retryAfterSeconds), code, retryAfterSeconds);
@@ -102,6 +106,9 @@ class EnableBankingClient {
     }
 
     const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_EB_RESPONSE_BYTES) {
+      throw new EnableBankingError(502, 'The bank response was unexpectedly large.');
+    }
     return (text ? JSON.parse(text) : {}) as T;
   }
 
@@ -226,6 +233,16 @@ class EnableBankingClient {
 }
 
 const router = express.Router();
+
+const ebRateLimiter = createRateLimiter({
+  namespace: 'enable-banking',
+  windowMs: 60 * 1000,
+  maxAttempts: 120,
+  blockMs: 60 * 1000,
+  message: 'Too many bank requests. Please wait a minute and try again.',
+  key: req => `${(req as AuthRequest).user?.id || req.ip}`,
+});
+router.use(ebRateLimiter);
 
 /** PSU context headers for a bank request, shaped by the bank's `required_psu_headers` when the client sends them. */
 const psuHeadersFor = (req: express.Request) => buildPsuHeaders(req, sanitizeRequiredPsuHeaders(req.body?.requiredPsuHeaders));
@@ -365,9 +382,9 @@ router.post('/accounts/:accountId/details', authenticateToken, async (req: AuthR
 
 router.post('/authorize', authenticateToken, async (req: AuthRequest, res) => {
   try {
-    const { countryCode, aspspName, aspspId, state, psuType, maximumConsentValidity, language } = req.body;
-    const authMethod = sanitizeAuthMethod(req.body.authMethod);
-    const credentials = sanitizeCredentials(req.body.credentials, authMethod);
+    const { countryCode, aspspName, aspspId, state: clientConnectionRef, psuType, maximumConsentValidity, language } = req.body || {};
+    const authMethod = sanitizeAuthMethod(req.body?.authMethod);
+    const credentials = sanitizeCredentials(req.body?.credentials, authMethod);
     const creds = await resolveCredentials(req);
     if (!creds || !creds.applicationId || !countryCode || (!aspspName && !aspspId)) {
       return res.status(400).json({ message: creds ? 'countryCode and aspspId/aspspName are required' : MISSING_CREDENTIALS });
@@ -377,12 +394,17 @@ router.post('/authorize', authenticateToken, async (req: AuthRequest, res) => {
     if (!redirectUrl) {
       return res.status(400).json({ message: 'Could not determine a valid callback URL. Set ENABLE_BANKING_REDIRECT_URL on the server.' });
     }
+    const authState = crypto.randomBytes(24).toString('base64url');
+    const connectionId = typeof clientConnectionRef === 'string' && clientConnectionRef.trim()
+      ? clientConnectionRef.trim().slice(0, 128)
+      : null;
+
     const data = await client.startAuthorization({
       aspspId,
       aspspName,
       countryCode,
       redirectUrl,
-      state,
+      state: authState,
       psuType,
       maximumConsentValidity: typeof maximumConsentValidity === 'number' ? maximumConsentValidity : undefined,
       language: typeof language === 'string' ? language : undefined,
@@ -390,10 +412,16 @@ router.post('/authorize', authenticateToken, async (req: AuthRequest, res) => {
       credentials,
       psuId: derivePsuId(creds.userId),
     });
+    await db.query(`DELETE FROM enable_banking_auth_states WHERE user_id = $1 AND expires_at < NOW()`, [creds.userId]);
+    await db.query(
+      `INSERT INTO enable_banking_auth_states (state, user_id, connection_id, expires_at)
+       VALUES ($1, $2, $3, NOW() + INTERVAL '20 minutes')`,
+      [authState, creds.userId, connectionId]
+    );
     if (creds.isNew) await saveCredentials(creds.userId, creds.applicationId, creds.clientCertificate);
-    res.json({ authorizationUrl: data.url, authorizationId: data.authorization_id, redirectUrl });
+    res.json({ authorizationUrl: data.url, authorizationId: data.authorization_id, redirectUrl, state: authState });
   } catch (error: any) {
-    console.error('Failed to start authorization', error);
+    console.error('Failed to start authorization', redactSecrets(error));
     const sentRedirectUrl = (await callbackUrlFor(req)).url;
     if (error instanceof EnableBankingError && error.code === 'REDIRECT_URI_NOT_ALLOWED' && sentRedirectUrl) {
       return res.status(424).json({
@@ -408,18 +436,53 @@ router.post('/authorize', authenticateToken, async (req: AuthRequest, res) => {
   }
 });
 
+router.get('/auth-state/:state', authenticateToken, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.user?.id;
+    const rawState = String(req.params.state || '').trim();
+    if (!userId || !rawState) {
+      return res.status(400).json({ message: 'state is required' });
+    }
+    const result = await db.query(
+      `SELECT connection_id FROM enable_banking_auth_states
+       WHERE state = $1 AND user_id = $2 AND used_at IS NULL AND expires_at > NOW()`,
+      [rawState, userId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ message: 'Authorization state not found or expired' });
+    }
+    res.json({ connectionId: result.rows[0].connection_id });
+  } catch (error: any) {
+    console.error('Failed to resolve auth state', redactSecrets(error));
+    res.status(500).json({ message: 'Unable to resolve authorization state' });
+  }
+});
+
 router.post('/session', authenticateToken, async (req: AuthRequest, res) => {
   try {
-    const { code } = req.body;
+    const { code, state } = req.body || {};
     const creds = await resolveCredentials(req);
-    if (!creds || !creds.applicationId || !code) {
+    if (!creds || !creds.applicationId || typeof code !== 'string' || !code.trim()) {
       return res.status(400).json({ message: creds ? 'code is required' : MISSING_CREDENTIALS });
     }
+    if (typeof state !== 'string' || !state.trim()) {
+      return res.status(400).json({ message: 'Authorization state is required.' });
+    }
+    const consumed = await db.query(
+      `UPDATE enable_banking_auth_states
+       SET used_at = NOW()
+       WHERE state = $1 AND user_id = $2 AND used_at IS NULL AND expires_at > NOW()
+       RETURNING connection_id`,
+      [state.trim(), creds.userId]
+    );
+    if (consumed.rowCount === 0) {
+      return res.status(403).json({ message: 'Authorization state is invalid, expired, or already used. Start connecting your bank again.' });
+    }
     const client = new EnableBankingClient(creds.applicationId, creds.clientCertificate, psuHeadersFor(req));
-    const session = await client.createSession(code);
+    const session = await client.createSession(code.trim());
     res.json(session);
   } catch (error: any) {
-    console.error('Failed to create session', error);
+    console.error('Failed to create session', redactSecrets(error));
     sendUpstreamError(res, error, 'Unable to create session');
   }
 });

@@ -108,11 +108,11 @@ const WarrantPriceModal: React.FC<WarrantPriceModalProps> = ({ onClose, onSave, 
     }, [bulkData, mode]);
 
     const fetchSmartPage = async (url: string, cookies?: string) => {
-        const params = new URLSearchParams({ url });
-        if (cookies) {
-            params.set('cookies', cookies);
-        }
-        const response = await fetchWithTimeout(`/api/smart-fetch?${params.toString()}`);
+        const response = await fetchWithTimeout('/api/smart-fetch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url, ...(cookies ? { cookies } : {}) }),
+        });
         if (!response.ok) {
             let detail = '';
             try {

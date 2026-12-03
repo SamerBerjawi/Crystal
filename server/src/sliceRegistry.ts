@@ -89,11 +89,15 @@ export const MATERIAL_DATA_ARRAY_KEYS = [
 export type MaterialDataArrayKey = typeof MATERIAL_DATA_ARRAY_KEYS[number];
 
 /**
- * Objects that indicate the presence of real financial data.
+ * Object slices whose non-empty presence indicates real user financial data.
+ * Default-populated metadata objects (`preferences`, `userStats`) are intentionally excluded
+ * so an empty `emptyFinancialData` snapshot cannot bypass empty-payload overwrite protection.
  */
 export const MATERIAL_DATA_OBJECT_KEYS = [
-  ...OBJECT_SLICE_KEYS,
-] as const;
+  'loanPaymentOverrides',
+  'manualWarrantPrices',
+  'priceHistory',
+] as const satisfies readonly ObjectSliceKey[];
 
 export type MaterialDataObjectKey = typeof MATERIAL_DATA_OBJECT_KEYS[number];
 

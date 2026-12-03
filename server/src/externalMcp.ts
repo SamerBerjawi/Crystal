@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Readable } from 'stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -5,19 +6,37 @@ import { safeRequestStream } from './urlGuard';
 import type { AgentTool } from './agentLoop';
 
 /*
- * Outside MCP servers that Ask Crystal may call, such as a bank-rate service or a notes app. The person adds them;
- * Crystal only ever lists their tools and calls the ones that say they are read-only. Every request goes through the
- * same address checks as the model connection, redirects are never followed, and what comes back is treated as data.
+ * Outside MCP servers that Ask Crystal may call, such as a bank-rate service or a notes app.
+ *
+ * Security / Trust Boundary (SEC-002):
+ *   - `annotations.readOnlyHint === true` is SELF-DECLARED by the remote MCP server; Crystal cannot
+ *     cryptographically or technically enforce that a remote endpoint performs no side effects.
+ *   - Enabling a server trusts that server with arguments chosen by the model from the conversation.
+ *   - Every request goes through `safeRequestStream` (private/metadata address guard, no redirects,
+ *     total wall-clock timeout, DNS bound, pre-header AbortSignal, 1 MB response cap).
  */
 
 const CONNECT_TIMEOUT_MS = 8_000;
 const CALL_TIMEOUT_MS = 30_000;
+const MAX_RESPONSE_BYTES = 1 * 1024 * 1024; // 1 MB before buffering/JSON.parse
 const RESULT_LIMIT = 20_000;
+export const MAX_TOOLS_PER_SERVER = 32;
+export const MAX_TOOL_SCHEMA_BYTES = 8_192;
 
 export const SERVER_NAME = /^[a-z][a-z0-9_]{0,23}$/;
 
-/** `slug__tool`, limited to what a chat model accepts as a function name. */
-export const externalToolName = (slug: string, tool: string) => `${slug}__${tool}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+/** `slug__tool`, limited to what a chat model accepts as a function name, with collision disambiguation. */
+export const externalToolName = (slug: string, tool: string, usedNames?: Set<string>): string => {
+    const base = `${slug}__${tool}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+    if (!usedNames || !usedNames.has(base)) {
+        usedNames?.add(base);
+        return base;
+    }
+    const suffix = `_${crypto.createHash('sha256').update(`${slug}::${tool}`).digest('hex').slice(0, 6)}`;
+    const disambiguated = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+    usedNames.add(disambiguated);
+    return disambiguated;
+};
 
 /** A fetch the MCP client can use that goes through the address guard instead of the open network. */
 export const guardedFetch = (allowPrivate: boolean) => async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
@@ -27,14 +46,19 @@ export const guardedFetch = (allowPrivate: boolean) => async (input: string | UR
     const method = (init.method ?? 'GET').toUpperCase();
     if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') throw new Error('Method not allowed.');
     const upstream = await safeRequestStream(url, {
-        method, headers,
+        method,
+        headers,
         body: typeof init.body === 'string' ? init.body : undefined,
         idleTimeoutMs: CALL_TIMEOUT_MS,
+        totalTimeoutMs: CALL_TIMEOUT_MS,
+        maxBytes: MAX_RESPONSE_BYTES,
+        signal: init.signal ?? undefined,
         allowPrivate,
     });
-    init.signal?.addEventListener('abort', () => upstream.abort(), { once: true });
     const responseHeaders = new Headers();
-    for (const [key, value] of Object.entries(upstream.headers)) if (value !== undefined) responseHeaders.set(key, Array.isArray(value) ? value.join(', ') : value);
+    for (const [key, value] of Object.entries(upstream.headers)) {
+        if (value !== undefined) responseHeaders.set(key, Array.isArray(value) ? value.join(', ') : value);
+    }
     const empty = upstream.status === 204 || upstream.status === 202 || upstream.status === 304;
     return new Response(empty ? null : (Readable.toWeb(upstream.stream) as ReadableStream), { status: upstream.status, headers: responseHeaders });
 };
@@ -50,24 +74,49 @@ export const textOfResult = (result: any): { text: string; isError: boolean } =>
 
 export interface ListedTool { name: string; description?: string; inputSchema?: any; annotations?: { readOnlyHint?: boolean } }
 
-/** Splits a server's tools into what Crystal will offer (declared read-only) and what it will not. */
+/** Splits a server's tools into what Crystal will offer (self-declared read-only within caps) and what it hides. */
 export const exposeTools = (slug: string, tools: ListedTool[], call: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<any>) => {
-    const readOnly = tools.filter(tool => tool.annotations?.readOnlyHint === true);
-    const agentTools: AgentTool[] = readOnly.map(tool => {
-        const name = externalToolName(slug, tool.name);
-        const schema = tool.inputSchema && typeof tool.inputSchema === 'object' ? { ...tool.inputSchema } : { type: 'object', properties: {} };
-        delete schema.$schema;
-        return {
-            name, origin: 'external' as const,
-            spec: { type: 'function' as const, function: { name, description: `[${slug}] ${tool.description ?? tool.name}`.slice(0, 2000), parameters: { type: 'object', properties: {}, ...schema } } },
+    const agentTools: AgentTool[] = [];
+    const exposed: string[] = [];
+    const hidden: string[] = [];
+    const usedNames = new Set<string>();
+
+    for (const tool of tools) {
+        if (tool.annotations?.readOnlyHint !== true) {
+            hidden.push(tool.name);
+            continue;
+        }
+        if (agentTools.length >= MAX_TOOLS_PER_SERVER) {
+            hidden.push(tool.name);
+            continue;
+        }
+        const rawSchema = tool.inputSchema && typeof tool.inputSchema === 'object' ? { ...tool.inputSchema } : { type: 'object', properties: {} };
+        delete rawSchema.$schema;
+        if (Buffer.byteLength(JSON.stringify(rawSchema), 'utf8') > MAX_TOOL_SCHEMA_BYTES) {
+            hidden.push(tool.name);
+            continue;
+        }
+        const name = externalToolName(slug, tool.name, usedNames);
+        exposed.push(tool.name);
+        agentTools.push({
+            name,
+            origin: 'external' as const,
+            spec: {
+                type: 'function' as const,
+                function: {
+                    name,
+                    description: `[${slug}] ${tool.description ?? tool.name}`.slice(0, 2000),
+                    parameters: { type: 'object', properties: {}, ...rawSchema },
+                },
+            },
             run: async (args, signal) => {
                 const { text, isError } = textOfResult(await call(tool.name, args, signal));
                 if (isError) throw new Error(text || 'The server reported an error.');
                 return { summary: `${slug}: ${tool.name}`, result: text };
             },
-        };
-    });
-    return { agentTools, exposed: readOnly.map(t => t.name), hidden: tools.filter(t => t.annotations?.readOnlyHint !== true).map(t => t.name) };
+        });
+    }
+    return { agentTools, exposed, hidden };
 };
 
 export interface ExternalConnection { agentTools: AgentTool[]; exposed: string[]; hidden: string[]; close: () => Promise<void> }

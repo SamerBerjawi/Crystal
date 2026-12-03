@@ -5,4 +5,14 @@ dist
 .gitignore
 .vscode
 .dockerignore
+.env
+.env.*
+server/*
+!server/src
+server/src/*
+!server/src/sliceRegistry.ts
+tests
+docs
+.agents
+.claude
 *.log

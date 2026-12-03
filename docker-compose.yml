@@ -4,6 +4,8 @@ services:
   db:
     image: postgres:15-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-crystal}
       POSTGRES_USER: ${POSTGRES_USER:-crystal_user}
@@ -22,6 +24,10 @@ services:
     image: ghcr.io/samerberjawi/crystal:backend-latest
     pull_policy: always
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     depends_on:
       db:
         condition: service_healthy
@@ -80,6 +86,14 @@ services:
     image: ghcr.io/samerberjawi/crystal:frontend-latest
     pull_policy: always
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     depends_on:
       backend:
         condition: service_healthy

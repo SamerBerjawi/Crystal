@@ -11,11 +11,18 @@
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export const getItemKey = (v: unknown): string | null => {
   if (!isPlainObject(v)) return null;
-  // Composite key: Warrants / warrantHoldings (isin + grantDate)
+  // RuleRunBackup entries carry `timestamp` + `transactions` and may omit `id`; match by batchId/id/timestamp.
+  if (typeof v.timestamp === 'string' && Array.isArray(v.transactions)) {
+    return `backup::${String(v.batchId || v.id || v.timestamp)}`;
+  }
+  // Authoritative unique entity ID takes precedence over mutable composite fields so distinct records never collide.
+  if (typeof v.id === 'string' && v.id.length > 0) return v.id;
+  // Composite key fallbacks for legacy or id-less entries:
+  // Warrants / warrantHoldings (isin + grantDate)
   if (typeof v.isin === 'string' && typeof v.grantDate === 'string') {
     return `warrant::${v.isin}::${v.grantDate}`;
   }
-  // Composite key: Budgets ((categoryId || categoryName || category) + period)
+  // Budgets ((categoryId || categoryName || category) + period)
   if (
     typeof v.period === 'string' &&
     (typeof v.categoryId === 'string' || typeof v.categoryName === 'string' || typeof v.category === 'string')
@@ -23,28 +30,48 @@ export const getItemKey = (v: unknown): string | null => {
     const categoryKey = String(v.categoryId || v.categoryName || v.category);
     return `budget::${categoryKey}::${v.period}`;
   }
-  // Composite key: Category / Regex categorization rules (pattern + category)
+  // Category / Regex categorization rules (pattern + category)
   if (typeof v.pattern === 'string' && typeof v.category === 'string') {
     return `rule::${v.pattern}::${v.category}`;
   }
-  // Composite key: Recurring transaction occurrence overrides (recurringTransactionId + originalDate)
+  // Recurring transaction occurrence overrides (recurringTransactionId + originalDate)
   if (typeof v.recurringTransactionId === 'string' && typeof v.originalDate === 'string') {
     return `${v.recurringTransactionId}::${v.originalDate}`;
   }
-  // Composite key: Price history entries (date + numeric price, no entity id/symbol)
+  // Price history entries (date + numeric price, no entity id/symbol)
   if (typeof v.date === 'string' && typeof v.price === 'number' && typeof v.id !== 'string' && typeof v.symbol !== 'string') {
     return v.date;
   }
-  // Composite key: RuleRunBackup entries in ruleExecutionHistory (batchId || id || timestamp)
-  if (typeof v.timestamp === 'string' && Array.isArray(v.transactions)) {
-    return `backup::${String(v.batchId || v.id || v.timestamp)}`;
-  }
-  if (typeof v.id === 'string' && v.id.length > 0) return v.id;
   return null;
 };
 const hasMergeKey = (v: unknown): v is Record<string, unknown> => getItemKey(v) !== null;
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every(item => typeof item === 'string');
-const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** Canonical structural equality independent of object key order (safe across Postgres JSONB key reordering). */
+export const deepEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true;
+  if (a == null || b == null || typeof a !== typeof b) return false;
+  if (typeof a !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA).filter(k => recA[k] !== undefined);
+  const keysB = Object.keys(recB).filter(k => recB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
+    if (!deepEqual(recA[key], recB[key])) return false;
+  }
+  return true;
+};
+
+const same = deepEqual;
 
 export function threeWayMerge(base: unknown, mine: unknown, theirs: unknown): unknown {
   if (same(mine, base)) return theirs;      // nothing changed here
@@ -143,11 +170,12 @@ function mergeByKey(base: Record<string, unknown>[], mine: Record<string, unknow
     const key = keyOf(theirItem);
     const baseItem = baseByKey.get(key);
     const myItem = mineByKey.get(key);
-    if (baseItem && !myItem) continue;                                  // I deleted it
+    // Delete wins only if the surviving side left the item untouched; if theirs edited it, preserve their edit.
+    if (baseItem && !myItem && same(theirItem, baseItem)) continue;
     if (myItem && !same(myItem, baseItem)) {                            // I added or edited it
       result.push(baseItem ? threeWayMerge(baseItem, myItem, theirItem) as Record<string, unknown> : myItem);
     } else {
-      result.push(theirItem);                                           // untouched here
+      result.push(theirItem);                                           // untouched here (or edited there while deleted here)
     }
   }
 
@@ -239,8 +267,8 @@ export function applyArrayDelta<T extends { id: string }>(
     }
   }
 
-  for (const item of upserts) {
-    if (item && typeof item.id === 'string' && !appliedIds.has(item.id) && !deletedSet.has(item.id)) {
+  for (const item of upsertById.values()) {
+    if (!appliedIds.has(item.id) && !deletedSet.has(item.id)) {
       result.push(item);
       appliedIds.add(item.id);
     }

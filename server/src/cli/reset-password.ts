@@ -40,6 +40,7 @@ const main = async (): Promise<number> => {
         await client.query('BEGIN');
         await client.query('UPDATE users SET password = $1 WHERE id = $2', [hashed, userId]);
         await client.query('UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
+        await client.query('UPDATE api_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
         await client.query('COMMIT');
     } catch (error) {
         await client.query('ROLLBACK').catch(() => {});

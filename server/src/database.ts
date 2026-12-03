@@ -39,7 +39,7 @@ export { db };
 
 export const initializeDatabase = async () => {
     try {
-        if (!process.env.DATABASE_HOST && !process.env.DATABASE_URL) {
+        if (process.env.NODE_ENV !== 'production' && !process.env.DATABASE_HOST && !process.env.DATABASE_URL) {
             console.warn('No DATABASE_HOST or DATABASE_URL provided — skipping database table initialization.');
             return;
         }
@@ -70,9 +70,25 @@ export const initializeDatabase = async () => {
             CREATE TABLE IF NOT EXISTS financial_data (
                 user_id INTEGER PRIMARY KEY,
                 data JSONB,
+                last_request_id VARCHAR(128),
                 FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             )
         `);
+        await db.query(`ALTER TABLE financial_data ADD COLUMN IF NOT EXISTS last_request_id VARCHAR(128)`);
+
+        // Server-issued single-use OAuth state nonces for Enable Banking callbacks (SEC-006).
+        await db.query(`
+            CREATE TABLE IF NOT EXISTS enable_banking_auth_states (
+                state VARCHAR(128) PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                connection_id VARCHAR(128),
+                expires_at TIMESTAMPTZ NOT NULL,
+                used_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        `);
+        await db.query(`CREATE INDEX IF NOT EXISTS idx_eb_auth_states_expires ON enable_banking_auth_states(expires_at)`);
 
         // Per-user Enable Banking settings. `redirect_url` is the callback URL registered in Enable Banking; the
         // ENABLE_BANKING_REDIRECT_URL environment variable still wins when it is set.
