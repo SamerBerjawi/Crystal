@@ -1,3 +1,4 @@
+import { deepEqual, getItemKey } from './threeWayMerge';
 import { Account, Budget, Category, FinancialData, RecurringTransaction, Transaction } from '../types';
 import { parseLocalDate } from '../utils';
 
@@ -117,12 +118,20 @@ export const applyRestore = (current: FinancialData, incoming: Partial<Financial
     const next: any = incoming[key];
     const existing: any = current[key];
     const shouldReplace = (strategy[key] || 'merge') === 'replace';
-    if (Array.isArray(next) && Array.isArray(existing)) {
+    if (Array.isArray(next)) {
       if (shouldReplace) {
         merged[key] = next;
       } else {
-        const known = new Set(existing.map((item: any) => item.id).filter(Boolean));
-        merged[key] = [...existing, ...next.filter((item: any) => !known.has(item.id))];
+        const rows: unknown[] = Array.isArray(existing) ? [...existing] : [];
+        const identity = (item: unknown) => typeof item === 'string' ? item : getItemKey(item);
+        const known = new Set(rows.map(identity));
+        for (const item of next) {
+          const id = identity(item);
+          if (id === null ? rows.some(row => deepEqual(row, item)) : known.has(id)) continue;
+          rows.push(item);
+          known.add(id);
+        }
+        merged[key] = rows;
       }
     } else if (typeof next === 'object' && next !== null) {
       merged[key] = shouldReplace ? next : { ...existing, ...next };
