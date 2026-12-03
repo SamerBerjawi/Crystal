@@ -59,12 +59,15 @@ export const withBranches = (rule: MerchantRule, branches: MerchantLocation[]): 
 const isMerchantTransaction = (tx: Transaction, logoKey: string, merchantName: string) =>
   normalizeMerchantKey(tx.merchant || '') === logoKey || (!!tx.merchant && tx.merchant.toLowerCase().trim() === merchantName.toLowerCase().trim());
 
+const lacksLocation = (tx: Transaction) => ![tx.address, tx.placeName, tx.street, tx.city, tx.postalCode, tx.state, tx.country,
+  tx.latitude, tx.longitude, tx.locationLabel].some(value => value !== undefined && value !== null && value !== '');
+
 export const merchantTransactionCount = (transactions: Transaction[], logoKey: string, merchantName: string) =>
-  transactions.filter(tx => isMerchantTransaction(tx, logoKey, merchantName)).length;
+  transactions.filter(tx => lacksLocation(tx) && isMerchantTransaction(tx, logoKey, merchantName)).length;
 
 /** Stamps the primary branch on every transaction of the merchant. Fields it doesn't have stay as they were. */
 export const transactionsAtBranch = (transactions: Transaction[], logoKey: string, merchantName: string, branch: MerchantLocation): Transaction[] =>
-  transactions.filter(tx => isMerchantTransaction(tx, logoKey, merchantName)).map(tx => ({
+  transactions.filter(tx => lacksLocation(tx) && isMerchantTransaction(tx, logoKey, merchantName)).map(tx => ({
     ...tx,
     address: branch.address || tx.address,
     placeName: branch.placeName || tx.placeName,
