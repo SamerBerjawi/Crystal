@@ -13,9 +13,11 @@ interface RuleTarget {
 
 export function evaluateRuleCondition(tx: RuleTarget, condition: TransactionRuleCondition): boolean {
   if (condition.field === 'amount') {
-    const txAmount = Math.abs(tx.amount || 0);
-    const condAmount = parseFloat(condition.value);
-    if (isNaN(txAmount) || isNaN(condAmount)) return false;
+    const txAmount = Math.abs(tx.amount ?? NaN);
+    const decimal = condition.value.trim().replace(',', '.');
+    if (!/^\d+(?:\.\d+)?$/.test(decimal)) return false;
+    const condAmount = Number(decimal);
+    if (!Number.isFinite(txAmount) || !Number.isFinite(condAmount)) return false;
     if (condition.operator === 'equals') return txAmount === condAmount;
     if (condition.operator === 'greater_than') return txAmount > condAmount;
     if (condition.operator === 'less_than') return txAmount < condAmount;

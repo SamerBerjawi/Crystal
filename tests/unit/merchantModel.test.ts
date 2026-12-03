@@ -39,14 +39,14 @@ test('withBranches copies the primary onto the rule and clears it when none are 
   assert.equal(cleared.address, undefined);
 });
 
-test('transactionsAtBranch only touches this merchant and keeps fields the branch lacks', () => {
-  const list = [tx('a', 'Delhaize', { postalCode: '1000', latitude: 9 }), tx('b', 'Colruyt')];
+test('transactionsAtBranch only fills unlocated records of this merchant', () => {
+  const list = [tx('a', 'Delhaize', { postalCode: '1000', latitude: 9 }), tx('b', 'Colruyt'), tx('c', 'Delhaize')];
   const updated = transactionsAtBranch(list, 'delhaize', 'Delhaize', branch('one', { city: 'Ghent', label: 'Sablon' }));
   assert.equal(updated.length, 1);
-  assert.equal(updated[0].id, 'a');
+  assert.equal(updated[0].id, 'c');
   assert.equal(updated[0].city, 'Ghent');
-  assert.equal(updated[0].postalCode, '1000');
-  assert.equal(updated[0].latitude, 9);
+  assert.equal(list[0].postalCode, '1000');
+  assert.equal(list[0].latitude, 9);
   assert.equal(updated[0].locationLabel, 'Sablon');
 });
 

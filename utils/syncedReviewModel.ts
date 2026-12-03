@@ -1,5 +1,6 @@
 import type { Account, Transaction } from '../types';
-import { safeAdd, safeRound } from '../utils';
+import { currencyDigits } from "./currencies";
+import { convertCurrency, safeAdd, safeRound } from '../utils';
 import { isUncategorised } from './overviewSummary';
 
 export interface SyncedAccountGroup {
@@ -31,7 +32,7 @@ export function isUnreviewedSync(tx: Transaction): boolean {
  * Groups all unreviewed synced transactions by account, newest transactions first,
  * preserving each account's currency and uncategorised count for one-pass review.
  */
-export function groupUnreviewedByAccount(transactions: Transaction[], accounts: Account[]): SyncedReviewSummary {
+export function groupUnreviewedByAccount(transactions: Transaction[], accounts: Account[], rates?: Record<string, number>): SyncedReviewSummary {
   const accountMap = new Map(accounts.map(acc => [acc.id, acc]));
   const byAccount = new Map<string, Transaction[]>();
 
@@ -51,7 +52,8 @@ export function groupUnreviewedByAccount(transactions: Transaction[], accounts: 
       (a, b) => b.date.localeCompare(a.date) || (b.syncedAt ?? '').localeCompare(a.syncedAt ?? '') || a.id.localeCompare(b.id),
     );
     const acc = accountMap.get(accountId);
-    const netAmount = safeRound(sorted.reduce((sum, tx) => safeAdd(sum, tx.amount), 0), 2);
+    const currency = acc?.currency || sorted[0].currency || 'EUR';
+    const netAmount = safeRound(sorted.reduce((sum, tx) => safeAdd(sum, convertCurrency(tx.amount, tx.currency || currency, currency, rates)), 0), currencyDigits(currency));
     const uncat = sorted.filter(isUncategorised).length;
 
     totalCount += sorted.length;
@@ -60,7 +62,7 @@ export function groupUnreviewedByAccount(transactions: Transaction[], accounts: 
       accountId,
       accountName: acc?.name || 'Synced Account',
       bankName: acc?.financialInstitution,
-      currency: acc?.currency || sorted[0]?.currency || 'EUR',
+      currency,
       account: acc,
       transactions: sorted,
       netAmount,
