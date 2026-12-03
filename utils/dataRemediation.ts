@@ -1,17 +1,17 @@
+import warrantMatching from '../server/src/warrantBillMatches';
 import type {
   Account,
   BillPayment,
   FinancialData,
   LoanPaymentOverrides,
   PaymentTerm,
-  PaymentTermStatus,
   RecurringTransaction,
   Transaction,
   Warrant,
 } from '../types';
-import { convertCurrency, generateAmortizationSchedule, round2, safeAdd, safeSubtract, toLocalISOString } from '../utils';
+import { normalizeCurrency, convertCurrency, generateAmortizationSchedule, round2, safeAdd, safeSubtract, toLocalISOString } from '../utils';
 import { reconcileCreditCardStatements } from './creditCardModel';
-import { billStatusToPaymentTermStatus, isOpenPaymentTermStatus } from './forecastModel';
+import { billStatusToPaymentTermStatus, isOpenPaymentTermStatus, resolveWarrantTaxAccountId } from './forecastModel';
 
 /**
  * Safe Data Remediation & Financial Health Diagnostics (Phase 5).
@@ -86,72 +86,12 @@ export interface SafeRemediationResult {
   report: RemediationReport;
 }
 
-const isLegacyWarrantBillFor = (bill: BillPayment, warrantIds: ReadonlySet<string>): string | null => {
-  if (bill.warrantId && warrantIds.has(bill.warrantId)) return bill.warrantId;
-  for (const wid of warrantIds) {
-    if (bill.id.startsWith(`bill-tax-${wid}-`) || bill.id.startsWith(`warrant-tax-${wid}-`)) {
-      return wid;
-    }
-  }
-  return null;
-};
-
-const TERMINAL_BILL_STATUSES = new Set<BillPayment['status']>(['expired', 'withheld', 'cancelled', 'paid']);
-
-const findMatchingWarrantTerm = (bill: BillPayment, warrant: Warrant): PaymentTerm | undefined => {
-  const terms = warrant.taxPayments ?? [];
-  return terms.find(tp =>
-    bill.id === `warrant-tax-${warrant.id}-${tp.id}` ||
-    bill.id === `bill-tax-${warrant.id}-${tp.id}` ||
-    (bill.dueDate === tp.dueDate && Math.abs(Math.abs(bill.amount) - Math.abs(tp.amount)) < 0.05),
-  );
-};
-
-/**
- * True when a legacy saved warrant bill carries resolution evidence (terminal status, partial settlement,
- * linked transaction, or resolved date) that is NOT yet safely preserved on the warrant's own PaymentTerm.
- * Such bills MUST NOT be automatically removed by unconfirmed deterministic remediation (REVIEW-003).
- */
-const billCarriesUnpreservedEvidence = (
-  bill: BillPayment,
-  term: PaymentTerm | undefined,
-  validTxIds: ReadonlySet<string>,
-): boolean => {
-  const hasMeaningfulStatus = TERMINAL_BILL_STATUSES.has(bill.status) || bill.status === 'partial';
-  const hasValidTxLink = !!bill.linkedTransactionId && validTxIds.has(bill.linkedTransactionId);
-
-  if (!term) {
-    return hasMeaningfulStatus || hasValidTxLink || !!bill.resolvedDate;
-  }
-
-  const termStatus: PaymentTermStatus = term.status ?? 'pending';
-  const billAsTermStatus = billStatusToPaymentTermStatus(bill.status);
-
-  if (TERMINAL_BILL_STATUSES.has(bill.status) && termStatus !== billAsTermStatus) {
-    return true;
-  }
-  if (bill.status === 'partial') {
-    const billPaid = Math.abs(bill.paidAmount ?? 0);
-    const termPaid = Math.abs(term.paidAmount ?? 0);
-    if (termStatus === 'pending' || (termStatus === 'partial' && billPaid > termPaid + 0.005)) {
-      return true;
-    }
-  }
-  if (hasValidTxLink && term.linkedTransactionId !== bill.linkedTransactionId) {
-    return true;
-  }
-  if (bill.resolvedDate && isOpenPaymentTermStatus(termStatus) && !term.resolvedDate) {
-    return true;
-  }
-  return false;
-};
-
 /**
  * Inspects a user's FinancialData snapshot in read-only dry-run mode and produces a
  * classified diagnostic report of all financial integrity issues.
  */
 export function diagnoseFinancialData(
-  data: Pick<FinancialData, 'accounts' | 'transactions' | 'recurringTransactions' | 'billsAndPayments' | 'warrants' | 'loanPaymentOverrides'>,
+  data: Pick<FinancialData, 'accounts' | 'transactions' | 'recurringTransactions' | 'billsAndPayments' | 'warrants' | 'loanPaymentOverrides'> & Partial<Pick<FinancialData, 'preferences'>>,
   referenceDate: Date = new Date(),
 ): RemediationReport {
   const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
@@ -167,31 +107,36 @@ export function diagnoseFinancialData(
 
   const txIds = new Set(transactions.map(t => t.id));
   const recurringIds = new Set(recurring.map(r => r.id));
-  const warrantIds = new Set(warrants.map(w => w.id));
-  const warrantById = new Map(warrants.map(w => [w.id, w]));
-
-  // 1 & 2. Legacy saved warrant-derived bills vs authoritative warrant.taxPayments (REVIEW-003).
-  // NEVER classify a legacy bill as deterministically removable when it carries terminal/partial status
-  // or transaction evidence not yet reflected on warrant.taxPayments.
+  const matches = warrantMatching.warrantBillMatches<BillPayment, PaymentTerm, Warrant>(bills, warrants,
+    normalizeCurrency(data.preferences?.currency), resolveWarrantTaxAccountId({}, {}, accounts));
   const matchedMismatchTermKeys = new Set<string>();
-  const evidenceLegacyBillsByTerm = new Map<string, BillPayment>();
 
-  for (const bill of bills) {
-    const wid = isLegacyWarrantBillFor(bill, warrantIds);
-    if (!wid) continue;
-    const warrant = warrantById.get(wid);
-    const term = warrant ? findMatchingWarrantTerm(bill, warrant) : undefined;
-
-    if (billCarriesUnpreservedEvidence(bill, term, txIds)) {
-      if (warrant && term) {
+  for (const [bill, { warrant, term }] of matches) {
+    const wid = warrant?.id ?? bill.warrantId ?? bill.id;
+    const status = billStatusToPaymentTermStatus(bill.status);
+    const sameStatus = status === (term?.status ?? 'pending');
+    const equivalent = term && sameStatus &&
+      (bill.paidAmount === undefined || term.paidAmount === bill.paidAmount) &&
+      (!bill.linkedTransactionId || bill.linkedTransactionId === term.linkedTransactionId) &&
+      (!bill.resolvedDate || bill.resolvedDate === term.resolvedDate) &&
+      (!bill.accountId || term.accountId === bill.accountId);
+    if (!equivalent) {
+      // Only fill missing evidence. Conflicting histories require a human decision.
+      const canTransfer = term && (sameStatus || (term.status ?? 'pending') === 'pending') &&
+        (!term.paidAmount || term.paidAmount === bill.paidAmount) &&
+        (!term.resolvedDate || term.resolvedDate === bill.resolvedDate) &&
+        (!term.linkedTransactionId || term.linkedTransactionId === bill.linkedTransactionId) &&
+        (!bill.linkedTransactionId || txIds.has(bill.linkedTransactionId)) &&
+        (bill.paidAmount === undefined || (status === 'partial' && bill.paidAmount >= 0 && bill.paidAmount <= term.amount) ||
+          (status === 'paid' && bill.paidAmount === term.amount));
+      if (warrant && term && canTransfer) {
         const key = `${warrant.id}:${term.id}`;
         matchedMismatchTermKeys.add(key);
-        evidenceLegacyBillsByTerm.set(key, bill);
         const statusDesc = bill.status === 'partial' && bill.paidAmount
           ? `partial (${round2(bill.paidAmount)} paid)`
           : bill.status;
         findings.push({
-          id: `legacy-warrant-status:${warrant.id}:${term.id}`,
+          id: `legacy-warrant-status:${JSON.stringify([warrant.id, term.id, bill.id])}`,
           kind: 'legacy_expired_warrant_bill_mismatch',
           classification: 'requires_confirmation',
           title: `Warrant tax "${term.label}" differs from legacy bill (${bill.status})`,
@@ -205,7 +150,7 @@ export function diagnoseFinancialData(
           kind: 'legacy_expired_warrant_bill_mismatch',
           classification: 'manual_review',
           title: `Legacy warrant bill "${bill.description}" carries unmatched "${bill.status}" status`,
-          detail: `Legacy bill ${bill.id} for warrant ${wid} has status "${bill.status}" with no matching tax installment. Preserved for manual review.`,
+          detail: `Legacy bill ${bill.id} for warrant ${wid} has status "${bill.status}" without a unique compatible installment and resolution history. Preserved for manual review.`,
           entityIds: [wid, bill.id],
           proposedRepair: 'Review warrant tax installments before deleting this historical record.',
         });
@@ -243,7 +188,7 @@ export function diagnoseFinancialData(
 
   // 3. Orphaned bill -> transaction links (deterministic repair).
   for (const bill of bills) {
-    if (bill.linkedTransactionId && !txIds.has(bill.linkedTransactionId)) {
+    if (!matches.has(bill) && bill.linkedTransactionId && !txIds.has(bill.linkedTransactionId)) {
       findings.push({
         id: `orphan-bill-tx:${bill.id}`,
         kind: 'orphaned_bill_transaction_link',
@@ -419,7 +364,16 @@ export function diagnoseFinancialData(
     manual_review: 0,
     informational: 0,
   };
-  for (const f of findings) counts[f.classification] += 1;
+  // Imported documents can repeat entity IDs. A confirmation token must never address two repairs.
+  const idCounts = new Map<string, number>();
+  for (const f of findings) idCounts.set(f.id, (idCounts.get(f.id) ?? 0) + 1);
+  findings.forEach((f, index) => {
+    if (idCounts.get(f.id)! > 1) {
+      f.id = `ambiguous:${index}:${f.id}`;
+      f.classification = 'manual_review';
+    }
+    counts[f.classification] += 1;
+  });
 
   return { referenceDate: todayIso, findings, counts };
 }
@@ -471,7 +425,6 @@ export function applySafeRemediations(
         if (!legacyBill) continue;
         const validTxIds = new Set((data.transactions ?? []).map(t => t.id));
         const nextStatus = billStatusToPaymentTermStatus(legacyBill.status);
-        const isTerminal = nextStatus === 'paid' || nextStatus === 'withheld' || nextStatus === 'expired' || nextStatus === 'cancelled';
         const validLinkedTxId = legacyBill.linkedTransactionId && validTxIds.has(legacyBill.linkedTransactionId)
           ? legacyBill.linkedTransactionId
           : undefined;
@@ -492,9 +445,7 @@ export function applySafeRemediations(
                 ...tp,
                 status: nextStatus,
                 ...(nextPaidAmount !== undefined ? { paidAmount: nextPaidAmount } : { paidAmount: undefined }),
-                resolvedDate: isTerminal
-                  ? (legacyBill.resolvedDate || tp.resolvedDate || toLocalISOString(referenceDate))
-                  : tp.resolvedDate,
+                resolvedDate: legacyBill.resolvedDate ?? tp.resolvedDate,
                 linkedTransactionId: validLinkedTxId ?? tp.linkedTransactionId,
                 accountId: tp.accountId || legacyBill.accountId,
               };

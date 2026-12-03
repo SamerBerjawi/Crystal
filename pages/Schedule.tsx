@@ -162,17 +162,9 @@ const SchedulePage: React.FC = () => {
   const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + convert(item.amount, item.currency), 0), [overdue]);
 
   const expiredBills = useMemo(() => {
-    const warrantIds = new Set(warrants.map(w => w.id));
-    const savedArchived = billsAndPayments.filter(bill => {
-      if (bill.status !== 'expired' && bill.status !== 'withheld' && bill.status !== 'cancelled') return false;
-      if (bill.warrantId && warrantIds.has(bill.warrantId)) return false;
-      for (const wid of warrantIds) {
-        if (bill.id.startsWith(`bill-tax-${wid}-`) || bill.id.startsWith(`warrant-tax-${wid}-`)) return false;
-      }
-      return true;
-    });
+    const savedArchived = allBills.filter(bill => bill.status === 'expired' || bill.status === 'withheld' || bill.status === 'cancelled');
     return [...savedArchived, ...archivedWarrantTaxBills(warrants, accounts)].sort((a, b) => (a.dueDate > b.dueDate ? -1 : 1));
-  }, [billsAndPayments, warrants, accounts]);
+  }, [allBills, warrants, accounts]);
   const oldBills = useMemo(() => oldUnpaidBills(allBills, today), [allBills, today]);
 
   const openForm = (mode: 'recurring' | 'one-time', date?: string) => {

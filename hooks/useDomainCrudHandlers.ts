@@ -52,6 +52,7 @@ interface UseDomainCrudHandlersParams {
   recurringTransactions: RecurringTransaction[];
   setRecurringTransactions: React.Dispatch<React.SetStateAction<RecurringTransaction[]>>;
   setRecurringTransactionOverrides: React.Dispatch<React.SetStateAction<RecurringTransactionOverride[]>>;
+  loanPaymentOverrides: LoanPaymentOverrides;
   setLoanPaymentOverrides: React.Dispatch<React.SetStateAction<LoanPaymentOverrides>>;
   setFinancialGoals: React.Dispatch<React.SetStateAction<FinancialGoal[]>>;
   setGoalOrderState: React.Dispatch<React.SetStateAction<string[]>>;
@@ -100,6 +101,7 @@ export function useDomainCrudHandlers({
   recurringTransactions,
   setRecurringTransactions,
   setRecurringTransactionOverrides,
+  loanPaymentOverrides,
   setLoanPaymentOverrides,
   setFinancialGoals,
   setGoalOrderState,
@@ -338,7 +340,7 @@ export function useDomainCrudHandlers({
       finalTxArray.slice().forEach(tx => {
         if (!isNewRecord(tx)) return;
         if (tx.transferId?.startsWith('spare-')) return;
-        if (tx.type !== 'expense') return;
+        if (tx.type !== 'expense' || tx.isPending) return;
 
         const linkedSpareChangeAccount = currentAccounts.find(a =>
           a.type === 'Investment' &&
@@ -411,7 +413,7 @@ export function useDomainCrudHandlers({
       warrantsRef.current,
       nextTransactions,
       transactionIdsToDelete,
-      currentAccounts,
+      currentAccounts, new Date(), loanPaymentOverrides,
     );
     if (linkedReconciled.billsChanged) {
       billsAndPaymentsRef.current = linkedReconciled.bills;
@@ -421,7 +423,7 @@ export function useDomainCrudHandlers({
       warrantsRef.current = linkedReconciled.warrants;
       setWarrants(linkedReconciled.warrants);
     }
-  }, [setAccounts, setBillsAndPayments, setEnableBankingConnections, setTransactions, setWarrants]);
+  }, [loanPaymentOverrides, setAccounts, setBillsAndPayments, setEnableBankingConnections, setTransactions, setWarrants]);
 
   const handleDeleteTransactions = useCallback((transactionIds: string[], options?: { resyncable?: boolean }) => {
     if (transactionIds.length === 0) return;
@@ -620,38 +622,25 @@ export function useDomainCrudHandlers({
   }, [setTasks]);
 
   const handleSaveWarrant = useCallback((warrantData: Omit<Warrant, 'id'> & { id?: string }) => {
-    let warrantId = warrantData.id;
     if (warrantData.id) {
       setWarrants(prev => prev.map(w => w.id === warrantData.id ? { ...w, ...warrantData } as Warrant : w));
     } else {
-      warrantId = `warr-${uuidv4()}`;
+      const warrantId = `warr-${uuidv4()}`;
       setWarrants(prev => [...prev, { ...warrantData, id: warrantId } as Warrant]);
       if (warrantData.isin && !accountsRef.current.some(acc => acc.type === 'Investment' && acc.symbol?.toUpperCase() === warrantData.isin.toUpperCase())) {
         handleSaveAccount({ name: warrantData.name || 'Warrant', type: 'Investment', subType: 'Warrant', symbol: warrantData.isin.toUpperCase(), balance: 0, currency: 'EUR' });
       }
     }
 
-    if (warrantId) {
-      setBillsAndPayments(prev =>
-        prev.filter(
-          b => b.warrantId !== warrantId && !b.id.startsWith(`bill-tax-${warrantId}-`) && !b.id.startsWith(`warrant-tax-${warrantId}-`)
-        )
-      );
-    }
-  }, [handleSaveAccount, setBillsAndPayments, setWarrants]);
+  }, [handleSaveAccount, setWarrants]);
 
   const handleDeleteWarrant = useCallback((warrantId: string) => {
     const warrantToDelete = warrantsRef.current.find(w => w.id === warrantId);
     setWarrants(prev => prev.filter(w => w.id !== warrantId));
-    setBillsAndPayments(prev =>
-      prev.filter(
-        b => b.warrantId !== warrantId && !b.id.startsWith(`bill-tax-${warrantId}-`) && !b.id.startsWith(`warrant-tax-${warrantId}-`)
-      )
-    );
     if (warrantToDelete) {
       setManualWarrantPrices(prev => { const updated = { ...prev }; delete updated[warrantToDelete.isin]; return updated; });
     }
-  }, [setBillsAndPayments, setManualWarrantPrices, setWarrants]);
+  }, [setManualWarrantPrices, setWarrants]);
 
   const handleManualWarrantPrice = useCallback((isin: string, priceOrEntries: number | null | { date: string, price: number }[], date?: string) => {
     if (Array.isArray(priceOrEntries)) {
@@ -695,7 +684,7 @@ export function useDomainCrudHandlers({
   }, [setTags, setTransactions, transactionsViewFilters]);
 
   const handleSaveBillPayment = useCallback((billData: Omit<BillPayment, 'id'> & { id?: string }) => {
-    if (billData.id?.startsWith('warrant-tax-')) {
+    if (billData.id?.startsWith('warrant-tax-') && !billsAndPaymentsRef.current.some(b => b.id === billData.id)) {
       const billId = billData.id;
       const todayIso = toLocalISOString(new Date());
       setWarrants(prev => applyWarrantTaxBillUpdate(prev, { ...billData, id: billId }, todayIso));
@@ -706,7 +695,7 @@ export function useDomainCrudHandlers({
   }, [setBillsAndPayments, setWarrants]);
 
   const handleDeleteBillPayment = useCallback((billId: string) => {
-    if (billId.startsWith('warrant-tax-')) {
+    if (billId.startsWith('warrant-tax-') && !billsAndPaymentsRef.current.some(b => b.id === billId)) {
       setWarrants(prev =>
         prev.map(w => {
           if (!billId.startsWith(`warrant-tax-${w.id}-`)) return w;
@@ -721,7 +710,7 @@ export function useDomainCrudHandlers({
   }, [setBillsAndPayments, setWarrants]);
 
   const handleMarkBillAsPaid = useCallback((billId: string, paymentAccountId: string, paymentDate: string) => {
-    if (billId.startsWith('warrant-tax-')) {
+    if (billId.startsWith('warrant-tax-') && !billsAndPaymentsRef.current.some(b => b.id === billId)) {
       const matchedWarrant = warrantsRef.current.find(w => billId.startsWith(`warrant-tax-${w.id}-`));
       if (!matchedWarrant) return;
       const termId = billId.slice(`warrant-tax-${matchedWarrant.id}-`.length);

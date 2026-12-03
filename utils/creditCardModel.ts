@@ -278,13 +278,13 @@ export function reconcileCreditCardStatements(
   referenceDate: Date = new Date(),
   convert: (amount: number, from: string, to: string) => number = (amount) => amount,
   accounts?: Account[],
+  settlementThrough = toLocalISOString(referenceDate),
 ): CreditCardReconciliationResult | null {
   if (card.type !== 'Credit Card' || !card.statementStartDate || !card.paymentDate) {
     return null;
   }
 
   const todayLocal = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
-  const todayIso = toLocalISOString(todayLocal);
   const keyPeriods = calculateStatementPeriodsForDate(card.statementStartDate, card.paymentDate, todayLocal, card.id);
   const accountsById = accounts ? new Map(accounts.map(a => [a.id, a])) : undefined;
 
@@ -346,7 +346,7 @@ export function reconcileCreditCardStatements(
     const classification = classifyCreditCardSettlementTransaction(tx, card, txByTransferId, accountsById);
     if (classification === 'payment') {
       // Future-dated settlements must NOT settle current actual obligations prematurely.
-      if (dateIso > todayIso) continue;
+      if (dateIso > settlementThrough) continue;
       if (dateIso < windowStartIso) {
         preWindowNet = safeAdd(preWindowNet, amountInCardCurrency);
       } else {
@@ -355,7 +355,7 @@ export function reconcileCreditCardStatements(
       continue;
     }
     if (classification === 'reversal') {
-      if (dateIso > todayIso) continue;
+      if (dateIso > settlementThrough) continue;
       if (dateIso < windowStartIso) {
         preWindowNet = safeAdd(preWindowNet, amountInCardCurrency);
       } else {
@@ -592,6 +592,7 @@ export function collectCreditCardAllocations(
   allTransactions: Transaction[],
   referenceDate: Date = new Date(),
   convert: (amount: number, from: string, to: string) => number = (amount) => amount,
+  settlementThrough = toLocalISOString(referenceDate),
 ): {
   allocatedTxIds: Set<string>;
   allocatedTransferIds: Set<string>;
@@ -602,7 +603,7 @@ export function collectCreditCardAllocations(
     if (acc.type !== 'Credit Card' || typeof acc.statementStartDate !== 'number' || typeof acc.paymentDate !== 'number') {
       continue;
     }
-    const rec = reconcileCreditCardStatements(acc, allTransactions, referenceDate, convert, accounts);
+    const rec = reconcileCreditCardStatements(acc, allTransactions, referenceDate, convert, accounts, settlementThrough);
     if (!rec) continue;
     rec.allocatedTxIds.forEach(id => allocatedTxIds.add(id));
     rec.allocatedTransferIds.forEach(id => allocatedTransferIds.add(id));

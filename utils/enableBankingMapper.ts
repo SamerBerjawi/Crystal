@@ -289,9 +289,9 @@ export function resolveEnableBankingBalance(balances: any): { amount: number; cu
 
   const priorityOrder = [
     ['CLBD', 'closingBooked'],
+    ['ITBD', 'interimBooked'],
     ['XPCD', 'expected'],
     ['ITAV', 'interimAvailable'],
-    ['ITBD', 'interimBooked'],
     ['FWAV', 'forwardAvailable'],
     ['OPBD', 'openingBooked'],
   ];
@@ -317,7 +317,7 @@ export function resolveEnableBankingBalance(balances: any): { amount: number; cu
   return {
     amount: Number.isFinite(parsedAmount) ? parsedAmount : 0,
     currency: typeof currency === 'string' ? currency : undefined,
-    balanceType: getType(prioritizedBalance) || undefined,
+    balanceType: amountRaw != null && String(amountRaw).trim() && Number.isFinite(parsedAmount) ? getType(prioritizedBalance) || undefined : undefined,
   };
 }
 
