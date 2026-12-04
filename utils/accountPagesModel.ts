@@ -330,10 +330,10 @@ export function hubGroupOf(account: Pick<Account, 'type' | 'otherSubType'>): Hub
 
 /** A valued asset's worth on a day: the last valuation by then, else the price paid once bought, else nothing before it. */
 export function valuedAssetAt(account: Pick<Account, 'balance' | 'priceHistory' | 'purchaseDate' | 'purchasePrice'>, isoDate: string): number {
-  const known = (account.priceHistory || []).filter(item => item.date <= isoDate).sort((a, b) => a.date.localeCompare(b.date)).at(-1);
-  if (known) return known.price;
   if (account.purchaseDate && isoDate < account.purchaseDate) return 0;
-  if (account.purchasePrice && (!account.priceHistory || account.priceHistory.length === 0 || account.priceHistory.every(item => item.date > isoDate))) return account.purchasePrice;
+  const known = (account.priceHistory || []).filter(item => item.date <= isoDate && (!account.purchaseDate || item.date >= account.purchaseDate)).sort((a, b) => a.date.localeCompare(b.date)).at(-1);
+  if (known) return known.price;
+  if (account.purchasePrice) return account.purchasePrice;
   return account.balance;
 }
 
@@ -363,6 +363,10 @@ export function netWorthHistory(
     let assets = 0;
     let debts = 0;
     items.forEach((item, itemIndex) => {
+      const end = index === keys.length - 1 ? isoDay(today) : isoDay(new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0));
+      const { openingDate, purchaseDate, closureDetails, status } = item.account;
+      if ((openingDate && end < openingDate) || (purchaseDate && end < purchaseDate) ||
+          (closureDetails && end >= closureDetails.date) || (status === 'closed' && !closureDetails && index === keys.length - 1)) return;
       const value = toMain(series[itemIndex][index] ?? 0, item.account);
       if (value >= 0) assets = safeAdd(assets, value);
       else debts = safeAdd(debts, -value);

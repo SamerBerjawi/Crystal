@@ -1,3 +1,5 @@
+import { useLocalDay } from '../hooks/useLocalDay';
+import { actualAnalyticsTransactions } from '../utils/balanceEngine';
 import React, { useMemo, useState } from 'react';
 import PageHeader from '../components/PageHeader';
 import TripMap from '../components/TripMap';
@@ -380,10 +382,11 @@ const Trips: React.FC = () => {
   const settings: TripSettings = preferences.trips ?? {};
   const currency = getMainCurrency();
 
+  const today = useLocalDay();
   const scopedTransactions = useMemo(() => {
     const ids = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
-    return ids.size === 0 ? transactions : transactions.filter(tx => ids.has(tx.accountId));
-  }, [transactions, accounts]);
+    return actualAnalyticsTransactions(transactions, today).filter(tx => !accounts.length || ids.has(tx.accountId));
+  }, [transactions, accounts, today]);
 
   const detected = useMemo(() => detectHomeCountry(scopedTransactions), [scopedTransactions]);
   const trips = useMemo(() => detectTrips(scopedTransactions, settings.homeCountry, settings), [scopedTransactions, settings]);

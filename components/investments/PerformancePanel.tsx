@@ -35,6 +35,7 @@ const PerformancePanel: React.FC<{ performance: Performance; currency: string; a
               : portfolio.reliable
                 ? `Money-weighted, over ${span(portfolio.days)} of trading. It counts when each amount went in.`
                 : `Only ${span(portfolio.days)} of history, so a yearly rate would mislead. Treat it as a rough guide.`}
+            {portfolio.coverage !== null && ` Returns cover ${pct(portfolio.coverage)} of the estimated portfolio value.`}
             {portfolio.excluded > 0 && ` ${portfolio.excluded} ${portfolio.excluded === 1 ? 'holding is' : 'holdings are'} left out for want of a price.`}
           </p>
         </section>
@@ -46,8 +47,8 @@ const PerformancePanel: React.FC<{ performance: Performance; currency: string; a
         <section className={CARD}>
           <h2 className="type-label text-muted">Your money and its growth</h2>
           <p className="type-figure-lg mt-1 text-ink"><Amount value={contributions.net} currency={currency} /></p>
-          <p className="type-caption mt-1 text-muted">put in, net of what you took out. It grew by <Amount value={contributions.growth} currency={currency} tone="flow" className="type-caption" /> to <Amount value={contributions.value} currency={currency} className="type-caption" />.</p>
-          {ownShare !== null && (
+          <p className="type-caption mt-1 text-muted">put in, net of what you took out. {contributions.grants > 0 && <>Grants added <Amount value={contributions.grants} currency={currency} />. </>}It grew by <Amount value={contributions.growth} currency={currency} tone="flow" className="type-caption" /> to <Amount value={contributions.value} currency={currency} className="type-caption" />.</p>
+          {ownShare !== null && contributions.grants === 0 && (
             <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-inset" role="img" aria-label={`${Math.round(ownShare * 100)}% your money, ${Math.round((1 - ownShare) * 100)}% growth`}>
               <span className="bg-primary" style={{ width: `${ownShare * 100}%` }} />
               <span className={contributions.growth >= 0 ? 'bg-money-in' : 'bg-money-out'} style={{ width: `${(1 - ownShare) * 100}%` }} />

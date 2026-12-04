@@ -73,7 +73,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
     quantity: transactionToEdit ? String(transactionToEdit.quantity) : '',
     price: transactionToEdit ? String(transactionToEdit.price) : '',
     date: transactionToEdit?.date ?? today,
-    currency: (transactionToEdit?.currency ?? configs[startSymbol]?.currency ?? 'EUR') as Currency,
+    currency: (transactionToEdit ? transactionToEdit.currency ?? 'EUR' : configs[startSymbol]?.currency ?? 'EUR') as Currency,
     exchange: configs[startSymbol]?.exchange ?? '',
     createCash: !isEditingTrade,
     cashAccountId: openCashAccounts[0]?.id ?? cashAccounts[0]?.id ?? '',
@@ -140,6 +140,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
 
   const num = (v: string) => { const n = parseAmountInput(v); return Number.isFinite(n) ? n : 0; };
   const total = num(draft.quantity) * num(draft.price);
+  const grantCurrency = warrantToEdit?.grantCurrency ?? (warrantToEdit ? configs[warrantToEdit.isin]?.currency ?? 'EUR' : getMainCurrency());
   const grantTotal = num(draft.grantQuantity) * num(draft.grantPrice);
   const taxAmount = draft.taxType === 'percentage' ? (grantTotal * num(draft.taxValue)) / 100 : num(draft.taxValue);
   const taxLeft = taxAmount - taxPayments.reduce((sum, payment) => sum + payment.amount, 0);
@@ -217,7 +218,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
       accountId: tp.accountId || resolvedTaxAccountId,
     }));
     save({
-      id: warrantToEdit?.id, isin, name: draft.grantName.trim() || isin, grantDate: draft.grantDate, quantity: num(draft.grantQuantity), grantPrice: num(draft.grantPrice),
+      id: warrantToEdit?.id, isin, name: draft.grantName.trim() || isin, grantDate: draft.grantDate, quantity: num(draft.grantQuantity), grantPrice: num(draft.grantPrice), grantCurrency,
       taxType: draft.taxType, taxValue: num(draft.taxValue), taxAmount, taxAccountId: resolvedTaxAccountId, taxPayments: resolvedTaxPayments,
     }, undefined, undefined, true);
   };
@@ -245,7 +246,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
         footer={close => (
           <div className="flex items-center justify-between gap-3">
             <span className="type-caption min-w-0 text-muted">
-              {draft.mode === 'trade' ? (total > 0 ? `Total ${formatCurrency(total, draft.currency)}` : '') : grantTotal > 0 ? `Total ${formatCurrency(grantTotal, getMainCurrency())}` : ''}
+              {draft.mode === 'trade' ? (total > 0 ? `Total ${formatCurrency(total, draft.currency)}` : '') : grantTotal > 0 ? `Total ${formatCurrency(grantTotal, grantCurrency)}` : ''}
             </span>
             <div className="flex shrink-0 gap-2">
               <Button variant="ghost" onPress={close}>Cancel</Button>
@@ -364,7 +365,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
               <TextInput label="Name" value={draft.grantName} onChange={grantName => update({ grantName })} />
               <div className="grid grid-cols-2 gap-3">
                 <TextInput label="Quantity" inputMode="decimal" value={draft.grantQuantity} onChange={grantQuantity => update({ grantQuantity })} />
-                <AmountInput label="Grant price" currency={getMainCurrency()} value={draft.grantPrice} onChange={grantPrice => update({ grantPrice })} />
+                <AmountInput label="Grant price" currency={grantCurrency} value={draft.grantPrice} onChange={grantPrice => update({ grantPrice })} />
               </div>
               <DateInput label="Grant date" value={draft.grantDate} onChange={grantDate => update({ grantDate })} />
               <div>

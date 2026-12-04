@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { Currency, Invoice, InvoiceItem, InvoiceStatus, InvoiceType, Transaction } from '../types';
-import { parseLocalDate } from '../utils';
+import { parseLocalDate, safeAdd } from '../utils';
 
 export const INVOICE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'paid', 'overdue'];
 export const QUOTE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'accepted', 'rejected'];
@@ -227,3 +227,18 @@ export const findLinkedTransaction = (doc: Invoice, transactions: Transaction[])
   return transactions.find(tx => tx.linkedInvoiceId === doc.id);
 };
 
+
+/** Document status is user-entered. Settlement describes the linked ledger evidence today. */
+export function invoiceLedgerStatus(doc: Invoice, transactions: Transaction[], actualIds: Set<string>): string {
+  const links = transactions.filter(tx => tx.linkedInvoiceId === doc.id ||
+    (tx.id === doc.linkedTransactionId && !tx.linkedInvoiceId));
+  if (!links.length) return doc.linkedTransactionId ? 'Linked payment missing' : '';
+  const booked = links.filter(tx => actualIds.has(tx.id));
+  if (!booked.length) return 'No booked payment';
+  if (booked.some(tx => tx.currency !== doc.currency)) return 'Check payment currency';
+  const sign = doc.direction === 'sent' ? 1 : -1;
+  const amount = booked.reduce((sum, tx) => safeAdd(sum, sign * tx.amount), 0);
+  if (amount <= 0) return 'No net payment';
+  if (amount < doc.total) return 'Partially settled';
+  return amount > doc.total ? 'Overpaid' : 'Settled in ledger';
+}

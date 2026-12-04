@@ -232,7 +232,7 @@ const IncomeReport: React.FC<{ report: Report }> = ({ report }) => {
   const isPrivate = useContext(PrivacyContext);
   const { total, sources, months } = report.incomeReport;
   if (total <= 0) return <Empty>No money came in during this period.</Empty>;
-  const kept = report.income - report.totalSpend;
+  const kept = report.income - report.netSpending;
   return (
     <>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 min-[900px]:grid-cols-3">
@@ -348,9 +348,10 @@ const BreakdownReport: React.FC<{ report: Report; groupBy: GroupBy; onGroupBy: (
 };
 
 /** On phones a Sankey can't fit its labels, so the money in and out reads as a structured waterfall (`D-034`). */
-const PhoneCashflow: React.FC<{ report: Report }> = ({ report }) => {
+type CashFlow = ReturnType<typeof import('../utils/reportsModel').reportCashFlow>;
+const PhoneCashflow: React.FC<{ report: CashFlow }> = ({ report }) => {
   const getCat = useCategoryDetailsLookup();
-  const net = report.income - report.totalSpend;
+  const net = report.net;
   const isSurplus = net >= 0;
 
   return (
@@ -496,7 +497,7 @@ const SummaryReport: React.FC<{ report: Report; setCurrentPage?: (page: Page) =>
   const needsVal = needsItem?.value ?? 0;
   const wantsVal = wantsItem?.value ?? 0;
   const othersVal = othersItem?.value ?? 0;
-  const netSavings = report.income - report.totalSpend;
+  const netSavings = report.income - report.netSpending;
   const isSurplus = netSavings >= 0;
 
   // Periods & Velocity pacing
@@ -1348,7 +1349,7 @@ const ForecastReport: React.FC<{ report: Report }> = ({ report }) => {
 interface ReportPanelProps {
   id: ReportId;
   report: Report;
-  cashflowTransactions: Transaction[];
+  cashflow: CashFlow;
   filters?: ReportFilters;
   groupBy: GroupBy;
   onGroupBy: (group: GroupBy) => void;
@@ -1357,7 +1358,7 @@ interface ReportPanelProps {
 }
 
 /** The body of one report, below its "What it says" sentence (D-027). */
-const ReportPanel: React.FC<ReportPanelProps> = ({ id, report, cashflowTransactions, filters, groupBy, onGroupBy, isPhone, setCurrentPage }) => {
+const ReportPanel: React.FC<ReportPanelProps> = ({ id, report, cashflow, filters, groupBy, onGroupBy, isPhone, setCurrentPage }) => {
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const accounts = useAccountSelector(acc => acc);
   const bridgeAccountIds = useMemo(() => {
@@ -1402,7 +1403,7 @@ const ReportPanel: React.FC<ReportPanelProps> = ({ id, report, cashflowTransacti
     case 'breakdown':
       return <BreakdownReport report={report} groupBy={groupBy} onGroupBy={onGroupBy} setCurrentPage={setCurrentPage} />;
     case 'cashflow':
-      return isPhone ? <PhoneCashflow report={report} /> : <CashflowSankey transactions={cashflowTransactions} incomeCategories={incomeCategories} expenseCategories={expenseCategories} />;
+      return isPhone ? <PhoneCashflow report={cashflow} /> : <CashflowSankey transactions={cashflow.movements} includeTransfers incomeCategories={incomeCategories} expenseCategories={expenseCategories} />;
     case 'budget':
       return <BudgetReport report={report} />;
     case 'recurring':

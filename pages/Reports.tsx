@@ -1,10 +1,14 @@
+import { isLiquidAccount } from '../utils/accountsModel';
+import { useLocalDay } from '../hooks/useLocalDay';
+import { actualAnalyticsTransactions, economicLoanTransactions } from '../utils/balanceEngine';
+import { budgetAccountIds } from '../utils/budgetModel';
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Page } from '../types';
 import { toLocalISOString, getMainCurrency, formatCurrency, parseLocalDate } from '../utils';
 import { formatShortDate } from '../utils/dateFormat';
 import { sortAccountsByType } from '../utils/accountsModel';
-import { automaticReports, buildReport, dailySpend, expensesIn, exportReportCsv, inScope, MAX_SAVED_VIEWS, NO_FILTERS, reportTiles, type GroupBy, type ReportFilters, type ReportId, type SavedReportView } from '../utils/reportsModel';
+import { automaticReports, buildReport, reportCashFlow, dailySpend, expensesIn, exportReportCsv, inScope, MAX_SAVED_VIEWS, NO_FILTERS, reportTiles, type GroupBy, type ReportFilters, type ReportId, type SavedReportView } from '../utils/reportsModel';
 import { warnIgnored } from '../utils/logging';
 import { useAccountSelector, usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext } from '../contexts/FinancialDataContext';
@@ -232,7 +236,7 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const isPhone = useIsMobile();
   const showAdjustments = preferences.showBalanceAdjustments ?? true;
-  const today = toLocalISOString(new Date());
+  const today = useLocalDay();
   const automatic = useMemo(() => automaticReports(today, preferences.financialYearStartMonth), [today, preferences.financialYearStartMonth]);
   const savedViews: SavedReportView[] = preferences.savedReportViews ?? [];
 
@@ -264,30 +268,32 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
     [accounts]
   );
   const scopedTransactions = useMemo(
-    () => transactions.filter(tx => filters.accountId !== 'all' || analyticsAccountIds.size === 0 || analyticsAccountIds.has(tx.accountId)),
-    [transactions, filters.accountId, analyticsAccountIds]
+    () => actualAnalyticsTransactions(transactions, today).filter(tx => filters.accountId !== 'all' || accounts.length === 0 || analyticsAccountIds.has(tx.accountId)),
+    [transactions, today, filters.accountId, accounts.length, analyticsAccountIds]
   );
 
+  const economicRows = useMemo(
+    () => economicLoanTransactions(actualAnalyticsTransactions(transactions, today), accounts)
+      .filter(tx => filters.accountId !== 'all' || accounts.length === 0 || analyticsAccountIds.has(tx.accountId)),
+    [transactions, today, accounts, filters.accountId, analyticsAccountIds]
+  );
+
+  const reportingCurrency = getMainCurrency();
   const report = useMemo(
-    () => buildReport(scopedTransactions, budgets, filters, showAdjustments, groupBy, today, allCategories),
-    [scopedTransactions, budgets, filters, showAdjustments, groupBy, today, allCategories]
+    () => buildReport(economicRows, budgets, filters, showAdjustments, groupBy, today, allCategories, budgetAccountIds(accounts)),
+    [economicRows, budgets, filters, showAdjustments, groupBy, today, allCategories, accounts, reportingCurrency, preferences.conversionRates]
   );
-  const tiles = useMemo(() => reportTiles(report), [report]);
-  const cashflowTransactions = useMemo(
-    () => scopedTransactions.filter(tx =>
-      !tx.isSplitParent &&
-      !tx.isCombinedParent &&
-      tx.date >= filters.startDate &&
-      tx.date <= filters.endDate &&
-      (showAdjustments || !tx.isBalanceAdjustment) &&
-      inScope(tx, filters, allCategories)
-    ),
-    [scopedTransactions, filters, showAdjustments, allCategories]
-  );
+  const cashflow = useMemo(() => reportCashFlow(scopedTransactions, new Set(accounts.filter(isLiquidAccount).map(a => a.id)), filters, allCategories),
+    [scopedTransactions, accounts, filters, allCategories, reportingCurrency, preferences.conversionRates]);
+  const tiles = useMemo(() => ({
+    ...reportTiles(report),
+    cashflow: { value: formatCurrency(cashflow.net, reportingCurrency),
+      says: `${formatCurrency(cashflow.income, reportingCurrency)} entered cash accounts and ${formatCurrency(cashflow.totalSpend, reportingCurrency)} left.` },
+  }), [report, cashflow, reportingCurrency]);
 
   const library = useMemo(() => {
     const summarise = (scope: ReportFilters) => {
-      const rows = expensesIn(scopedTransactions, scope, showAdjustments, scope.startDate, scope.endDate, allCategories);
+      const rows = expensesIn(economicRows, scope, showAdjustments, scope.startDate, scope.endDate, allCategories);
       const trend = dailySpend(rows, scope.startDate, scope.endDate);
       return { amount: trend.reduce((sum, point) => sum + point.value, 0), trend };
     };
@@ -295,7 +301,7 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
       automatic: automatic.map(item => ({ ...item, ...summarise({ ...item, ...NO_FILTERS }) })),
       saved: savedViews.map(view => ({ view, ...summarise(view) })),
     };
-  }, [automatic, savedViews, scopedTransactions, showAdjustments, allCategories]);
+  }, [automatic, savedViews, economicRows, showAdjustments, allCategories]);
 
   const handleExportCsv = () => {
     const csv = exportReportCsv(report, filters);
@@ -603,7 +609,7 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
             <ReportPanel
               id={activeId}
               report={report}
-              cashflowTransactions={cashflowTransactions}
+              cashflow={cashflow}
               filters={filters}
               groupBy={groupBy}
               onGroupBy={setGroupBy}

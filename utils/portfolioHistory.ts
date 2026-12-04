@@ -37,7 +37,7 @@ const byDay = (a: { date: string }, b: { date: string }) => dayOf(a.date).locale
  */
 export function buildPortfolioHistory(args: PortfolioHistoryArgs): { date: string; price: number }[] {
     const {
-        holdings, warrants, investmentTransactions, allSegments, priceHistoryFor, prices,
+        holdings, warrants, investmentTransactions, allSegments, priceHistoryFor,
         nonSymbolAccounts, transactionsByAccount, toEur, currentValuation, today,
     } = args;
     const currencyOf = args.currencyOf ?? (() => 'EUR' as Account['currency']);
@@ -45,11 +45,10 @@ export function buildPortfolioHistory(args: PortfolioHistoryArgs): { date: strin
     const matchingSymbols = new Set(holdings.map(h => h.symbol));
     const dateSet = new Set<string>();
 
-    holdings.forEach(h => priceHistoryFor(h.symbol).forEach(e => dateSet.add(dayOf(e.date))));
-    warrants.forEach(w => {
-        priceHistoryFor(w.isin).forEach(e => dateSet.add(dayOf(e.date)));
-        if (w.grantDate) dateSet.add(dayOf(w.grantDate));
-    });
+    const symbols = new Set([...matchingSymbols, ...warrants.map(w => w.isin)]);
+    const logs = new Map([...symbols].map(symbol => [symbol, priceHistoryFor(symbol)]));
+    for (const log of logs.values()) for (const e of log) dateSet.add(dayOf(e.date));
+    warrants.forEach(w => { if (w.grantDate) dateSet.add(dayOf(w.grantDate)); });
     investmentTransactions.forEach(tx => {
         if (allSegments || matchingSymbols.has(tx.symbol)) dateSet.add(dayOf(tx.date));
     });
@@ -58,61 +57,47 @@ export function buildPortfolioHistory(args: PortfolioHistoryArgs): { date: strin
         (transactionsByAccount[acc.id] || []).forEach(tx => { if (tx?.date) dateSet.add(dayOf(tx.date)); });
     });
 
-    if (dateSet.size === 0) {
+    const allDates = Array.from(dateSet).filter(date => date && date <= today).sort();
+    if (allDates.length === 0) {
         return currentValuation > 0 ? [{ date: today, price: Number(currentValuation.toFixed(2)) }] : [];
     }
 
-    const allDates = Array.from(dateSet).sort();
-
+    const events = [
+        ...investmentTransactions.filter(tx => symbols.has(tx.symbol)).map(tx => ({
+            ...tx, currency: tx.currency ?? 'EUR',
+        })),
+        ...warrants.map(w => ({ symbol: w.isin, date: w.grantDate, quantity: w.quantity,
+            type: 'buy', price: w.grantPrice, currency: w.grantCurrency ?? currencyOf(w.isin) })),
+    ].sort((a, b) => byDay(a, b) || Number(b.type === 'buy') - Number(a.type === 'buy'));
+    const traded = new Set(events.map(event => event.symbol));
+    const quantities = new Map(holdings.map(h => [h.symbol, traded.has(h.symbol) ? 0 : h.quantity]));
+    const lastTrades = new Map<string, { price: number; currency: string }>();
+    const quoteIndexes = new Map<string, number>();
+    let eventIndex = 0;
     const history = allDates.map(date => {
         let total = 0;
-
-        holdings.forEach(h => {
-            if (h.type === 'Warrant') return;
-            const log = priceHistoryFor(h.symbol);
-            const past = log.filter(e => dayOf(e.date) <= date);
-            const symbolTxs = investmentTransactions.filter(t => t.symbol === h.symbol);
-            const txsUpToDate = symbolTxs.filter(t => dayOf(t.date) <= date).sort(byDay);
-
-            let priceOnDate = h.currentPrice;
-            if (past.length > 0) priceOnDate = past[past.length - 1].price;
-            else if (txsUpToDate.length > 0) priceOnDate = txsUpToDate[txsUpToDate.length - 1].price;
-            else if (log.length > 0) priceOnDate = log[0].price;
-
-            let qtyOnDate = h.quantity;
-            if (symbolTxs.length > 0) {
-                qtyOnDate = txsUpToDate.reduce((q, tx) => {
-                    const amount = Number(tx.quantity) || 0;
-                    return tx.type?.toLowerCase() === 'buy' ? q + amount : Math.max(0, q - amount);
-                }, 0);
-            }
-            if (qtyOnDate <= 0.000001) return;
-            total += toEur(qtyOnDate * priceOnDate, currencyOf(h.symbol));
-        });
-
-        // Grants by ISIN, so units sold up to this date come off once however many grants there are (DEF-05).
-        new Set(warrants.map(w => w.isin)).forEach(isin => {
-            const granted = warrants
-                // A grant is worth nothing to the portfolio before it was granted.
-                .filter(w => w.isin === isin && !(w.grantDate && dayOf(w.grantDate) > date))
-                .reduce((sum, w) => sum + (Number(w.quantity) || 0), 0);
-            const sold = investmentTransactions
-                .filter(t => t.symbol === isin && t.type?.toLowerCase() === 'sell' && dayOf(t.date) <= date)
-                .reduce((sum, t) => sum + (Number(t.quantity) || 0), 0);
-            const held = Math.max(0, granted - sold);
-            if (held <= 0) return;
-            const log = priceHistoryFor(isin);
-            const first = warrants.find(w => w.isin === isin)!;
-            const past = log.filter(e => dayOf(e.date) <= date);
-            const fallback = first.grantPrice > 0 ? first.grantPrice : (prices[isin] && prices[isin]! > 0 ? prices[isin]! : (log[0]?.price ?? 0));
-            total += toEur(held * (past.length > 0 ? past[past.length - 1].price : fallback), currencyOf(isin));
-        });
+        while (eventIndex < events.length && dayOf(events[eventIndex].date) <= date) {
+            const event = events[eventIndex++];
+            const held = quantities.get(event.symbol) ?? 0;
+            if (event.type === 'sell' && event.quantity > held + 1e-9) continue;
+            quantities.set(event.symbol, event.type === 'buy' ? held + event.quantity : Math.max(0, held - event.quantity));
+            lastTrades.set(event.symbol, event);
+        }
+        for (const [symbol, quantity] of quantities) {
+            const log = logs.get(symbol) ?? [];
+            let index = quoteIndexes.get(symbol) ?? -1;
+            while (index + 1 < log.length && dayOf(log[index + 1].date) <= date) index++;
+            quoteIndexes.set(symbol, index);
+            const price = index >= 0 ? { price: log[index].price, currency: currencyOf(symbol) } : lastTrades.get(symbol);
+            if (price && quantity > 0) total += toEur(quantity * price.price, price.currency);
+        }
 
         nonSymbolAccounts.forEach(acc => {
+            if ((acc.openingDate && date < acc.openingDate) || (acc.closureDetails && date >= acc.closureDetails.date)) return;
             if (acc.priceHistory && acc.priceHistory.length > 0) {
                 const sorted = [...acc.priceHistory].sort(byDay);
                 const past = sorted.filter(e => dayOf(e.date) <= date);
-                const p = past.length > 0 ? past[past.length - 1].price : sorted[0].price;
+                const p = past.length > 0 ? past[past.length - 1].price : 0;
                 total += toEur(p, acc.currency);
                 return;
             }
@@ -122,7 +107,7 @@ export function buildPortfolioHistory(args: PortfolioHistoryArgs): { date: strin
                 return;
             }
             // Transaction amounts are signed (expenses are negative): undo the ones that happen after `date`.
-            const futureNet = accTxs.filter(t => dayOf(t.date) > date).reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+            const futureNet = accTxs.filter(t => dayOf(t.date) > date && dayOf(t.date) <= today).reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
             total += toEur(Math.max(0, acc.balance - futureNet), acc.currency);
         });
 

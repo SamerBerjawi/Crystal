@@ -67,7 +67,7 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, trades, g
       ...trades.map(trade => ({ trade, buy: trade.type?.toLowerCase() === 'buy' })).map(({ trade, buy }) => ({
         date: parseLocalDate(trade.date.slice(0, 10)),
         title: `${buy ? 'Bought' : 'Sold'} ${trade.quantity.toLocaleString()}`,
-        description: `at ${formatCurrency(trade.price, trade.currency ?? currency)}, ${fullDate(trade.date)}`,
+        description: `at ${formatCurrency(trade.price, trade.currency ?? 'EUR')}, ${fullDate(trade.date)}`,
         color: buy ? 'var(--money-in)' : 'var(--amber)',
         onClick: () => onEditTrade(trade),
       })),
@@ -88,8 +88,8 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, trades, g
   }, [trades, grants]);
 
   const activity = useMemo(() => [
-    ...trades.map(trade => ({ id: trade.id, date: trade.date, label: trade.type?.toLowerCase() === 'buy' ? 'Buy' : 'Sell', quantity: trade.quantity, price: trade.price, tradeCurrency: trade.currency ?? currency, onEdit: () => onEditTrade(trade) })),
-    ...grants.map(grant => ({ id: grant.id, date: grant.grantDate, label: 'Grant', quantity: grant.quantity, price: grant.grantPrice, tradeCurrency: currency, onEdit: () => onEditGrant(grant) })),
+    ...trades.map(trade => ({ id: trade.id, date: trade.date, label: trade.type?.toLowerCase() === 'buy' ? 'Buy' : 'Sell', quantity: trade.quantity, price: trade.price, tradeCurrency: trade.currency ?? 'EUR', onEdit: () => onEditTrade(trade) })),
+    ...grants.map(grant => ({ id: grant.id, date: grant.grantDate, label: 'Grant', quantity: grant.quantity, price: grant.grantPrice, tradeCurrency: grant.grantCurrency ?? currency, onEdit: () => onEditGrant(grant) })),
   ].sort((a, b) => (a.date < b.date ? 1 : -1)), [trades, grants, currency, onEditTrade, onEditGrant]);
 
   const descendingLog = useMemo(() => [...priceLog].reverse(), [priceLog]);

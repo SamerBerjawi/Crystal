@@ -1,3 +1,4 @@
+import { actualAnalyticsTransactions, economicLoanTransactions } from './balanceEngine';
 import type { Account, LifeEvent, Transaction } from '../types';
 import { lifeEventsInYear } from './lifeEvents';
 import { convertCurrency, convertToMain, getMainCurrency, parseLocalDate, safeAdd, safeSubtract, round2 } from '../utils';
@@ -108,8 +109,12 @@ export const buildWrapped = (
   today: Date = new Date(),
   lifeEvents: LifeEvent[] = [],
 ): Wrapped => {
+  const cutoff = isoOf(today);
+  const included = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
+  const actuals = economicLoanTransactions(actualAnalyticsTransactions(transactions, cutoff), accounts)
+    .filter(tx => !accounts.length || included.has(tx.accountId));
   const prefix = `${year}-`;
-  const rows = transactions.filter(tx => isCounted(tx) && tx.date.startsWith(prefix));
+  const rows = actuals.filter(tx => isCounted(tx) && tx.date.startsWith(prefix));
   const expenses = rows.filter(tx => tx.type === 'expense');
   const incomes = rows.filter(tx => tx.type === 'income');
 
@@ -160,14 +165,14 @@ export const buildWrapped = (
     netWorth = { start, end, change: round2(safeSubtract(end, start)), changePct: start > 0 ? (end - start) / start : undefined };
   }
 
-  const readings = mileage.filter(log => log.date.startsWith(prefix)).sort((a, b) => a.date.localeCompare(b.date));
+  const readings = mileage.filter(log => log.date.startsWith(prefix) && log.date <= cutoff).sort((a, b) => a.date.localeCompare(b.date));
   const before = mileage.filter(log => log.date < `${prefix}01-01`).sort((a, b) => b.date.localeCompare(a.date))[0];
   const first = before ?? readings[0];
   const last = readings[readings.length - 1];
   const kilometres = first && last && last.reading > first.reading ? last.reading - first.reading : undefined;
 
   const prevPrefix = `${year - 1}-`;
-  const prevRows = transactions.filter(tx => isCounted(tx) && tx.date.startsWith(prevPrefix));
+  const prevRows = actuals.filter(tx => isCounted(tx) && tx.date.startsWith(prevPrefix) && (year !== today.getFullYear() || tx.date.slice(5, 10) <= cutoff.slice(5)));
   let prevYear: Wrapped['prevYear'];
   if (prevRows.length > 0) {
     const prevIncome = round2(prevRows.filter(tx => tx.type === 'income').reduce((s, tx) => safeAdd(s, amountOf(tx)), 0));
@@ -184,7 +189,7 @@ export const buildWrapped = (
     };
   }
 
-  const yearTrips = detectTrips(transactions).filter(
+  const yearTrips = detectTrips(actuals).filter(
     t => t.start.startsWith(prefix) || t.end.startsWith(prefix),
   );
   const trips: Wrapped['trips'] = yearTrips.length > 0
@@ -215,7 +220,7 @@ export const buildWrapped = (
     noSpendDays,
     netWorth,
     kilometres,
-    lifeEvents: lifeEventsInYear(lifeEvents, year),
+    lifeEvents: lifeEventsInYear(lifeEvents.filter(e => e.date <= cutoff), year),
     prevYear,
     trips,
   };

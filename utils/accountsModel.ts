@@ -1,3 +1,4 @@
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
 import { getMainCurrency } from '../utils';
 import { ASSET_TYPES, DEBT_TYPES, LIQUID_ACCOUNT_TYPES } from '../constants';
 import { Account, AccountType, Currency, LoanPaymentOverrides, Transaction } from '../types';
@@ -213,9 +214,10 @@ export const computeAccount90dSparkline = (
   }
 
   const changeByDate: Record<string, number> = {};
+  const splitParents = collectSplitParentIds(ownTxs);
   for (const tx of ownTxs) {
-    if (tx.date > todayStr) continue; // already excluded from today's balance
-    const native = convertCurrency(tx.amount, tx.currency || account.currency, account.currency, rates);
+    if (isRestatedForBalance(tx, splitParents) || tx.date > todayStr) continue; // already excluded from today's balance
+    const native = effectiveBalanceEffect(tx, account, rates);
     changeByDate[tx.date] = safeAdd(changeByDate[tx.date] || 0, native);
   }
 
@@ -341,11 +343,12 @@ export const computeCashSegmentNetFlow = (
   const cutoffStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   cutoffStart.setDate(cutoffStart.getDate() - (days - 1));
 
+  const splitParents = collectSplitParentIds(allTransactions);
   const cashIds = new Set(cashAccounts.map((a) => a.id));
   return allTransactions
     .filter((t) => {
-      // Same exclusions as the expense burn next to it: transfers and balance adjustments.
-      if (!cashIds.has(t.accountId) || t.transferId || t.isBalanceAdjustment) return false;
+      // Each cash leg moves on its own booking date. Paired internal legs cancel in scope.
+      if (isRestatedForBalance(t, splitParents) || !cashIds.has(t.accountId) || t.isMarketAdjustment || t.isBalanceAdjustment) return false;
       const txDate = parseLocalDate(t.date);
       return txDate >= cutoffStart && txDate <= todayEnd;
     })

@@ -1,10 +1,12 @@
+import { useLocalDay } from '../hooks/useLocalDay';
+import { actualAnalyticsTransactions } from '../utils/balanceEngine';
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Account, Currency, Invoice, InvoiceStatus, InvoiceType } from '../types';
-import { convertToMain, formatCurrency, parseLocalDate, toLocalISOString, getMainCurrency } from '../utils';
+import { convertToMain, formatCurrency, parseLocalDate, getMainCurrency } from '../utils';
 import {
   buildInvoicePaymentTransaction,
-  canRecordInvoiceInLedger,
+  canRecordInvoiceInLedger, invoiceLedgerStatus,
   effectiveStatus,
   INVOICE_STATUSES,
   invoiceFromQuote,
@@ -37,7 +39,7 @@ const AGING_COLORS: Record<string, string> = { current: 'var(--chart-3)', days30
 
 const shortDate = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
-const DocumentRow: React.FC<{ doc: Invoice; today: string; isPhone: boolean; menu: MenuAction[]; onOpen: () => void }> = ({ doc, today, isPhone, menu, onOpen }) => {
+const DocumentRow: React.FC<{ ledgerStatus: string; doc: Invoice; today: string; isPhone: boolean; menu: MenuAction[]; onOpen: () => void }> = ({ ledgerStatus, doc, today, isPhone, menu, onOpen }) => {
   const status = effectiveStatus(doc, today);
   const due = doc.dueDate ? `Due ${shortDate(doc.dueDate)}` : shortDate(doc.date);
   const actions = <Menu title={doc.number} trigger={<IconButton icon="more-horizontal" label={`Actions for ${doc.number}`} tooltipPlacement="left" />} items={menu} />;
@@ -46,7 +48,7 @@ const DocumentRow: React.FC<{ doc: Invoice; today: string; isPhone: boolean; men
       <BrandMark name={doc.entityName} />
       <span className="min-w-0">
         <span className="type-body-strong block truncate text-ink">{doc.entityName}</span>
-        <span className="type-caption block truncate text-muted">{doc.number}{doc.direction === 'received' ? ', bill to pay' : ''}{doc.linkedTransactionId ? ' · In ledger' : ''}</span>
+        <span className="type-caption block truncate text-muted">{doc.number}{doc.direction === 'received' ? ', bill to pay' : ''}{ledgerStatus && ` · ${ledgerStatus}`}</span>
       </span>
     </span>
   );
@@ -177,10 +179,14 @@ const InvoicePaymentDialog: React.FC<InvoicePaymentDialogProps> = ({
 const InvoicesPage: React.FC = () => {
   const { invoices, saveInvoice, deleteInvoice } = useInvoicesContext();
   const accounts = useAccountSelector(acc => acc);
-  const { saveTransaction } = useTransactionsContext();
+  const { transactions, saveTransaction } = useTransactionsContext();
   const rates = usePreferencesSelector(p => p.conversionRates);
   const isPhone = useIsMobile();
-  const today = toLocalISOString(new Date());
+  const today = useLocalDay();
+  const ledgerStatuses = useMemo(() => {
+    const actualIds = new Set(actualAnalyticsTransactions(transactions, today).map(tx => tx.id));
+    return new Map(invoices.map(doc => [doc.id, invoiceLedgerStatus(doc, transactions, actualIds)]));
+  }, [invoices, transactions, today]);
   const [type, setType] = useState<InvoiceType>('invoice');
   const [status, setStatus] = useState<InvoiceStatus | 'all'>('all');
   const [search, setSearch] = useState('');
@@ -214,6 +220,10 @@ const InvoicesPage: React.FC = () => {
     if (!payingInvoice) return;
     const targetAccount = accounts.find(a => a.id === accountId);
 
+    if (recordInLedger && ledgerStatuses.get(payingInvoice.id)) {
+      toast.error('Review the linked payment before recording another.');
+      return;
+    }
     if (recordInLedger) {
       if (!accountId) {
         toast.error('Select an account to record this transaction');
@@ -262,7 +272,7 @@ const InvoicesPage: React.FC = () => {
     ...(doc.type === 'invoice' && doc.status !== 'paid'
       ? [{ id: 'mark-paid', label: 'Mark as paid', icon: 'checkmark-circle-02', onAction: () => setPayingInvoice(doc) }]
       : []),
-    ...(canRecordInvoiceInLedger(doc)
+    ...(canRecordInvoiceInLedger(doc) && !ledgerStatuses.get(doc.id)
       ? [{ id: 'record-ledger', label: 'Record in ledger', icon: 'checkmark-circle-02', onAction: () => setPayingInvoice(doc) }]
       : []),
     ...(doc.type === 'quote' && doc.status !== 'accepted'
@@ -328,7 +338,7 @@ const InvoicesPage: React.FC = () => {
               <p className="type-body py-10 text-center text-muted">Nothing matches this view.</p>
             ) : isPhone ? (
               <ul className="mt-2 divide-y divide-line">
-                {documents.slice(0, shown).map(doc => <DocumentRow key={doc.id} doc={doc} today={today} isPhone menu={menuFor(doc)} onOpen={() => setEditor({ type: doc.type, invoice: doc })} />)}
+                {documents.slice(0, shown).map(doc => <DocumentRow ledgerStatus={ledgerStatuses.get(doc.id) ?? ''} key={doc.id} doc={doc} today={today} isPhone menu={menuFor(doc)} onOpen={() => setEditor({ type: doc.type, invoice: doc })} />)}
               </ul>
             ) : (
               <div className="mt-3 overflow-x-auto">
@@ -343,7 +353,7 @@ const InvoicesPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {documents.slice(0, shown).map(doc => <DocumentRow key={doc.id} doc={doc} today={today} isPhone={false} menu={menuFor(doc)} onOpen={() => setEditor({ type: doc.type, invoice: doc })} />)}
+                    {documents.slice(0, shown).map(doc => <DocumentRow ledgerStatus={ledgerStatuses.get(doc.id) ?? ''} key={doc.id} doc={doc} today={today} isPhone={false} menu={menuFor(doc)} onOpen={() => setEditor({ type: doc.type, invoice: doc })} />)}
                   </tbody>
                 </table>
               </div>
