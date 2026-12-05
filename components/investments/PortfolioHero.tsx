@@ -77,6 +77,7 @@ const PortfolioHero: React.FC<PortfolioHeroProps> = ({ points, currency, value, 
 
   return (
     <section aria-label="Portfolio value" className={cn('min-w-0 rounded-[var(--radius-xl)] surface-card flex flex-col p-6 max-md:p-5', className)}>
+      {hasChart && <p className="type-caption text-muted">Historical values use recorded quotes or trade prices and current exchange rates. Holdings without a dated price may be missing.</p>}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="type-label text-muted">{shown ? longDay(shown.date) : 'Portfolio value'}</p>

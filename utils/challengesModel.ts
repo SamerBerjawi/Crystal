@@ -1,3 +1,4 @@
+import { actualAnalyticsTransactions, economicLoanTransactions } from './balanceEngine';
 import type { Account, Budget, Category, FinancialGoal, InvestmentTransaction, LoanPaymentOverrides, Membership, Prediction, RecurringTransaction, BillPayment, Transaction, UserStats } from '../types';
 import { LIQUID_ACCOUNT_TYPES, DEBT_TYPES } from '../constants';
 import { calculateAccountTotals, convertCurrency, convertToEur, formatCurrency, getMainCurrency, generateAmortizationSchedule, parseLocalDate, toLocalISOString } from '../utils';
@@ -24,7 +25,7 @@ const parentName = (category: string, expenseCategories: Category[]) =>
   expenseCategories.find(parent => hasDescendant(parent, category))?.name ?? category;
 
 export const challengeMetrics = (accounts: Account[], transactions: Transaction[], budgets: Budget[], expenseCategories: Category[], now: Date) => {
-  const analytics = analyticsOnly(accounts, transactions);
+  const analytics = analyticsOnly(accounts, economicLoanTransactions(actualAnalyticsTransactions(transactions, toLocalISOString(now)), accounts));
   const totals = calculateAccountTotals(openAccounts(accounts));
   const totalDebt = eurOf(totals.totalDebt, getMainCurrency());
   const netWorth = eurOf(totals.netWorth, getMainCurrency());

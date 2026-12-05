@@ -1,3 +1,4 @@
+import { realizedGains } from './investments';
 import type { Currency, HoldingSummary, InvestmentTransaction, Warrant } from '../types';
 import { parseLocalDate, round2 } from '../utils';
 
@@ -68,6 +69,7 @@ export interface HoldingPerformance {
 }
 
 export interface PortfolioPerformance {
+  coverage: number | null;
   invested: number;
   proceeds: number;
   value: number;
@@ -95,11 +97,12 @@ export interface Performance {
   holdings: HoldingPerformance[];
   portfolio: PortfolioPerformance;
   /** The money you put in against what it grew into. */
-  contributions: { net: number; growth: number; value: number; growthShare: number | null };
+  contributions: { grants: number; net: number; growth: number; value: number; growthShare: number | null };
   concentration: Concentration;
 }
 
 export interface PerformanceInput {
+  totalPortfolioValue?: number;
   trades: InvestmentTransaction[];
   grants?: Warrant[];
   holdings: HoldingSummary[];
@@ -108,7 +111,7 @@ export interface PerformanceInput {
   currencyOf?: (symbol: string) => Currency;
 }
 
-export const buildPerformance = ({ trades, grants = [], holdings, today, toEur = a => a, currencyOf = () => 'EUR' as Currency }: PerformanceInput): Performance => {
+export const buildPerformance = ({ trades, grants = [], holdings, totalPortfolioValue, today, toEur = a => a, currencyOf = () => 'EUR' as Currency }: PerformanceInput): Performance => {
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const bySymbol = new Map<string, { name: string; flows: Flow[]; invested: number; proceeds: number; first: string }>();
   const touch = (symbol: string, name: string) => {
@@ -118,13 +121,15 @@ export const buildPerformance = ({ trades, grants = [], holdings, today, toEur =
     return entry;
   };
 
+  const invalidSales = new Set(realizedGains(trades, grants, toEur, currencyOf, todayIso).invalidSaleIds);
   const events = [
-    ...grants.filter(w => w.isin).map(w => ({ symbol: w.isin, name: w.name, date: w.grantDate, amount: -toEur((Number(w.quantity) || 0) * (Number(w.grantPrice) || 0), currencyOf(w.isin)) })),
-    ...trades.filter(t => t.symbol).map(t => {
-      const value = toEur((Number(t.quantity) || 0) * (Number(t.price) || 0), t.currency ?? currencyOf(t.symbol));
+    ...grants.filter(w => w.isin && w.grantDate.slice(0, 10) <= todayIso).map(w => ({ symbol: w.isin, name: w.name, date: w.grantDate, amount: -toEur((Number(w.quantity) || 0) * (Number(w.grantPrice) || 0), w.grantCurrency ?? currencyOf(w.isin)) })),
+    ...trades.filter(t => t.symbol && !invalidSales.has(t.id) && t.date.slice(0, 10) <= todayIso).map(t => {
+      const value = toEur((Number(t.quantity) || 0) * (Number(t.price) || 0), t.currency ?? 'EUR');
       return { symbol: t.symbol, name: t.name || t.symbol, date: t.date, amount: t.type?.toLowerCase() === 'buy' ? -value : value };
     }),
   ];
+  events.sort((a, b) => a.date.localeCompare(b.date));
   events.forEach(event => {
     const entry = touch(event.symbol, event.name);
     entry.flows.push({ date: event.date, amount: event.amount });
@@ -160,12 +165,16 @@ export const buildPerformance = ({ trades, grants = [], holdings, today, toEur =
   const proceeds = pricedRows.reduce((sum, r) => sum + r.proceeds, 0);
   const gain = proceeds + pricedValue - invested;
   const portfolio: PortfolioPerformance = {
+    coverage: totalPortfolioValue && totalPortfolioValue > 0 ? pricedValue / totalPortfolioValue : null,
     invested: round2(invested), proceeds: round2(proceeds), value: round2(pricedValue), gain: round2(gain), gainPct: invested > 0 ? gain / invested : null,
     xirr: portfolioRate, days: portfolioDays, reliable: portfolioRate !== null && portfolioDays >= MIN_RELIABLE_DAYS, excluded: rows.length - pricedRows.length, flows: allFlows,
   };
 
-  const net = invested - proceeds;
-  const contributions = { net: round2(net), growth: round2(pricedValue - net), value: round2(pricedValue), growthShare: pricedValue > 0 ? (pricedValue - net) / pricedValue : null };
+  const included = new Set(pricedRows.map(r => r.symbol));
+  const grantValue = grants.filter(w => w.grantDate.slice(0, 10) <= todayIso && included.has(w.isin.toUpperCase()))
+    .reduce((sum, w) => sum + toEur(w.quantity * w.grantPrice, w.grantCurrency ?? currencyOf(w.isin)), 0);
+  const net = invested - grantValue - proceeds;
+  const contributions = { grants: round2(grantValue), net: round2(net), growth: round2(gain), value: round2(pricedValue), growthShare: pricedValue > 0 ? gain / pricedValue : null };
 
   // Concentration looks at everything held today, priced or not.
   const open = holdings.filter(h => h.quantity > 0.000001 && h.currentValue > 0).sort((a, b) => b.currentValue - a.currentValue);

@@ -116,3 +116,15 @@ test('price logs merge by date, with the later log winning', () => {
     const merged = mergedPriceLog([{ date: '2026-02-01', price: 1 }, { date: '2026-01-01', price: 2 }], [{ date: '2026-02-01', price: 3 }], undefined);
     assert.deepEqual(merged, [{ date: '2026-01-01', price: 2 }, { date: '2026-02-01', price: 3 }]);
 });
+
+test('actual position and average cost survive an invalid sale and exclude future events', () => {
+    const trades = [buy('X', 10, 100, '2026-01-01'), { ...buy('X', 15, 150, '2026-02-01'), type: 'sell' }, buy('X', 5, 120, '2026-04-01')];
+    const today = '2026-03-01';
+    const overview = buildHoldingsOverview([], trades, [], { X: 140 }, { today, currencyOf: () => 'USD', toEur: (v, c) => c === 'USD' ? v / 2 : v });
+    assert.equal(overview.holdings[0].quantity, 10);
+    assert.equal(overview.totalCostBasis, 1000);
+    assert.equal(overview.totalValue, 700);
+    const gains = realizedGains(trades, [], undefined, undefined, today);
+    assert.equal(gains.total, 0);
+    assert.deepEqual(gains.invalidSaleIds, ['X-2026-02-01']);
+});

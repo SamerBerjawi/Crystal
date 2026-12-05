@@ -6,6 +6,7 @@ const getTypeLabel = (holding: HoldingSummary) =>
     holding.type === 'Warrant' ? 'Warrants' : (holding.subType || 'Other');
 
 export interface HoldingsOptions {
+    today?: string;
     /** The currency a holding's prices are in. EUR when left out. */
     currencyOf?: (symbol: string) => Currency;
     toEur?: (amount: number, currency: Currency) => number;
@@ -21,6 +22,9 @@ export const buildHoldingsOverview = (
 ): HoldingsOverview => {
     const currencyOf = options.currencyOf ?? (() => 'EUR' as Currency);
     const toEur = options.toEur ?? ((amount: number) => amount);
+    const today = options.today ?? toLocalISOString(new Date());
+    warrants = warrants.filter(w => w.grantDate.slice(0, 10) <= today);
+    investmentTransactions = investmentTransactions.filter(tx => tx.date.slice(0, 10) <= today);
     const holdingsMap: Record<string, HoldingSummary> = {};
     const lastTradePrice: Record<string, number> = {};
 
@@ -66,7 +70,7 @@ export const buildHoldingsOverview = (
             quantity: Number(w.quantity) || 0,
             price: Number(w.grantPrice) || 0,
             type: 'buy',
-            currency: currencyOf(w.isin),
+            currency: w.grantCurrency ?? currencyOf(w.isin),
             isGrant: true,
         })),
         ...investmentTransactions.map(tx => ({
@@ -76,7 +80,7 @@ export const buildHoldingsOverview = (
             quantity: Number(tx.quantity) || 0,
             price: Number(tx.price) || 0,
             type: tx.type,
-            currency: tx.currency ?? currencyOf(tx.symbol),
+            currency: tx.currency ?? 'EUR',
             isGrant: false,
         })),
     ].sort((a, b) =>
@@ -101,8 +105,9 @@ export const buildHoldingsOverview = (
             
             const q = Number(tx.quantity) || 0;
             const p = Number(tx.price) || 0;
+            if (tx.type?.toLowerCase() === 'sell' && q > holding.quantity + 1e-9) return;
             if (!tx.isGrant && p > 0) {
-                const txCurr = tx.currency ?? currencyOf(tx.symbol);
+                const txCurr = tx.currency ?? 'EUR';
                 const holdCurr = currencyOf(tx.symbol);
                 const holdRate = Math.max(toEur(1, holdCurr), 1e-9);
                 lastTradePrice[tx.symbol] = txCurr === holdCurr ? p : toEur(p, txCurr) / holdRate;
@@ -110,7 +115,7 @@ export const buildHoldingsOverview = (
 
             if (tx.type?.toLowerCase() === 'buy') {
                 holding.quantity += q;
-                holding.totalCost += toEur(q * p, tx.currency ?? currencyOf(tx.symbol));
+                holding.totalCost += toEur(q * p, tx.currency ?? 'EUR');
             } else {
                 const avgCost = holding.quantity > 0 ? holding.totalCost / holding.quantity : 0;
                 holding.totalCost -= q * avgCost;
@@ -251,7 +256,7 @@ export const portfolioBySegment = (
 };
 
 export interface RealizedSale { id: string; symbol: string; date: string; quantity: number; buyPrice: number; sellPrice: number; gain: number; gainPercent: number }
-export interface RealizedGains { sales: RealizedSale[]; total: number; wins: number; losses: number; biggestWin?: RealizedSale; biggestLoss?: RealizedSale }
+export interface RealizedGains { invalidSaleIds: string[]; sales: RealizedSale[]; total: number; wins: number; losses: number; biggestWin?: RealizedSale; biggestLoss?: RealizedSale }
 
 /** Closed trades against the average cost so far. Grants count as buys at their grant price. */
 export const realizedGains = (
@@ -259,11 +264,13 @@ export const realizedGains = (
     warrants: Warrant[] = [],
     toEur: (amount: number, currency: Currency) => number = amount => amount,
     currencyOf: (symbol: string) => Currency = () => 'EUR' as Currency,
+    today = toLocalISOString(new Date()),
 ): RealizedGains => {
+    const invalidSaleIds: string[] = [];
     const events = [
-        ...warrants.map(w => ({ id: w.id, symbol: w.isin, date: w.grantDate, quantity: Number(w.quantity) || 0, price: Number(w.grantPrice) || 0, type: 'buy', currency: currencyOf(w.isin) })),
-        ...transactions.map(tx => ({ ...tx, quantity: Number(tx.quantity) || 0, price: Number(tx.price) || 0, currency: tx.currency ?? currencyOf(tx.symbol) })),
-    ].filter(event => event.symbol).sort((a, b) =>
+        ...warrants.map(w => ({ id: w.id, symbol: w.isin, date: w.grantDate, quantity: Number(w.quantity) || 0, price: Number(w.grantPrice) || 0, type: 'buy', currency: w.grantCurrency ?? currencyOf(w.isin) })),
+        ...transactions.map(tx => ({ ...tx, quantity: Number(tx.quantity) || 0, price: Number(tx.price) || 0, currency: tx.currency ?? 'EUR' })),
+    ].filter(event => event.symbol && event.date.slice(0, 10) <= today).sort((a, b) =>
         parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime() ||
         (a.type?.toLowerCase() === 'buy' ? -1 : 1) - (b.type?.toLowerCase() === 'buy' ? -1 : 1)
     );
@@ -279,6 +286,10 @@ export const realizedGains = (
             position.quantity += event.quantity;
             position.average = position.quantity > 0 ? total / position.quantity : 0;
         } else {
+            if (event.quantity > position.quantity + 1e-9) {
+                invalidSaleIds.push(event.id);
+                return;
+            }
             const gain = event.quantity * (priceEur - position.average);
             sales.push({
                 id: event.id, symbol, date: event.date, quantity: event.quantity, buyPrice: position.average, sellPrice: priceEur, gain,
@@ -292,6 +303,7 @@ export const realizedGains = (
     const wins = sales.filter(sale => sale.gain >= 0);
     const losses = sales.filter(sale => sale.gain < 0);
     return {
+        invalidSaleIds,
         sales: [...sales].sort((a, b) => parseLocalDate(b.date).getTime() - parseLocalDate(a.date).getTime()),
         total: sales.reduce((sum, sale) => sum + sale.gain, 0),
         wins: wins.length,

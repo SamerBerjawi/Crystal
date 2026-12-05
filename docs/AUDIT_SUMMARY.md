@@ -177,3 +177,5 @@ Every single fix was validated through automated testing suites before being mer
 | **Docker Production Build** | Full multi-stage container build and asset minification. | **Built Successfully in 5.3s** |
 
 *(Note: Skipped tests are device-specific checks, such as desktop-only keyboard shortcuts when testing a simulated smartphone).*
+
+For the definitions used by Home, Accounts, Investments and Reports, see the [financial metrics catalog](audits/financial-analytics/03-financial-metrics-catalog.md).

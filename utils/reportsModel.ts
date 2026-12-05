@@ -1,3 +1,5 @@
+import { parentCategoryName, spendByCategory } from './budgetModel';
+import { collectSplitParentIds, isRestatedForBalance, actualAnalyticsTransactions } from './balanceEngine';
 import { getMainCurrency } from '../utils';
 import type { Budget, Category, Transaction } from '../types';
 import { convertToMain, formatCurrency, parseLocalDate, toLocalISOString } from '../utils';
@@ -189,22 +191,17 @@ export const monthsInPeriod = (startDate: string, endDate: string) => {
   return daysBetween(startDate, endDate) / AVERAGE_MONTH_DAYS;
 };
 
-export const budgetAgainstActual = (rows: Transaction[], budgets: Budget[], startDate: string, endDate: string, categories?: Category[]) => {
-  const actual = categoryTotals(rows);
+export const budgetAgainstActual = (rows: Transaction[], budgets: Budget[], startDate: string, endDate: string, categories?: Category[], accountIds = new Set(rows.map(tx => tx.accountId))) => {
+  const expenseCategories = categories?.filter(c => c.classification !== 'income') ?? [];
+  const budgetCategories = budgets.map(b => findCategoryNode(expenseCategories, b.categoryName) ?? {
+    id: b.id, name: b.categoryName, color: '', classification: 'expense' as const, subCategories: [],
+  });
+  const actual = spendByCategory(rows, { from: startDate, to: endDate }, { accountIds, categories: budgetCategories, convert: convertToMain });
   const months = monthsInPeriod(startDate, endDate);
   return budgets.map(budget => {
     const monthlyBudgetEur = Math.abs(convertToMain(budget.amount, budget.currency));
     const budgetEur = monthlyBudgetEur * months;
-    let actualEur = 0;
-    if (categories && categories.length > 0) {
-      actual.forEach((val, catName) => {
-        if (categoryMatches(catName, budget.categoryName, categories)) {
-          actualEur += val;
-        }
-      });
-    } else {
-      actualEur = actual.get(budget.categoryName) || 0;
-    }
+    const actualEur = actual.get(budget.categoryName) ?? 0;
     return { categoryName: budget.categoryName, budgetEur, actualEur, varianceEur: budgetEur - actualEur };
   }).sort((a, b) => a.varianceEur - b.varianceEur);
 };
@@ -309,60 +306,86 @@ export const buildReport = (
   groupBy: GroupBy,
   today: string,
   categoriesList?: Category[],
+  budgetAccounts?: Set<string>,
 ) => {
+  transactions = actualAnalyticsTransactions(transactions, today);
   const { startDate, endDate } = filters;
   const days = daysBetween(startDate, endDate);
   const rows = expensesIn(transactions, filters, showAdjustments, startDate, endDate, categoriesList);
   const previousRows = expensesIn(transactions, filters, showAdjustments, addDays(startDate, -days), addDays(startDate, -1), categoriesList);
   const totalSpend = totalOf(rows);
   const previousSpend = totalOf(previousRows);
-  const income = sum(transactions
-    .filter(tx => tx.type === 'income' && isCounted(tx, showAdjustments) && tx.date >= startDate && tx.date <= endDate && inScope(tx, filters, categoriesList))
-    .map(amountOf));
+  const expenseCategories = categoriesList?.filter(c => c.classification === 'expense') ?? [];
+  const receipts = transactions.filter(tx => tx.type === 'income' && isCounted(tx, showAdjustments) &&
+    tx.date >= startDate && tx.date <= endDate && inScope(tx, filters, categoriesList));
+  const refunds = receipts.filter(tx => parentCategoryName(tx.category, expenseCategories));
+  const refundIds = new Set(refunds.map(tx => tx.id));
+  const refundTotal = sum(refunds.map(amountOf));
+  const netSpending = totalSpend - refundTotal;
+  const income = sum(receipts.filter(tx => !refundIds.has(tx.id)).map(amountOf));
   const categories = [...categoryTotals(rows).entries()].map(([category, totalEur]) => ({ category, totalEur })).sort((a, b) => b.totalEur - a.totalEur);
   const recurring = recurringPatterns(rows);
   return {
     rows,
     totalSpend,
     previousSpend,
+    refundTotal, netSpending,
     income,
     changePct: previousSpend > 0 ? ((totalSpend - previousSpend) / previousSpend) * 100 : null,
-    savingsRate: income > 0 ? ((income - totalSpend) / income) * 100 : 0,
+    savingsRate: income > 0 ? ((income - netSpending) / income) * 100 : 0,
     count: rows.length,
     average: rows.length > 0 ? totalSpend / rows.length : 0,
     recurringImpact: sum(recurring.map(item => item.estimatedMonthlyEur)),
     categories,
     previousCategories: [...categoryTotals(previousRows).entries()].map(([category, totalEur]) => ({ category, totalEur })),
     byMonth: categoryByMonth(rows, startDate, endDate),
-    incomeReport: incomeBreakdown(transactions, filters, showAdjustments, categoriesList),
+    incomeReport: incomeBreakdown(transactions.filter(tx => !refundIds.has(tx.id)), filters, showAdjustments, categoriesList),
     velocity: spendingVelocity(rows, previousRows, startDate, endDate),
     usual: comparedWithUsual(rows, transactions, filters, showAdjustments, categoriesList),
     needs: needsAndWants(rows),
     groups: groupedSpend(rows, groupBy),
     loyalty: merchantLoyalty(rows),
-    budget: budgetAgainstActual(rows, budgets, startDate, endDate, categoriesList),
+    budget: budgetAgainstActual(transactions.filter(tx => inScope(tx, filters, categoriesList)), budgets, startDate, endDate, categoriesList, budgetAccounts),
     recurring,
     unusual: unusualSpending(rows),
     forecast: monthEndForecast(transactions, filters, showAdjustments, today, categoriesList),
   };
 };
 
+/** Cash flow uses booked boundary movements, including the full card or mortgage payment. */
+export function reportCashFlow(transactions: Transaction[], cashIds: Set<string>, filters: ReportFilters, categories: Category[]) {
+  const splitParents = collectSplitParentIds(transactions);
+  const rows = transactions.filter(tx => cashIds.has(tx.accountId) && !isRestatedForBalance(tx, splitParents) &&
+    !tx.isBalanceAdjustment && !tx.isMarketAdjustment && tx.date.slice(0, 10) >= filters.startDate &&
+    tx.date.slice(0, 10) <= filters.endDate && inScope(tx, filters, categories));
+  const totals = new Map<string, number>();
+  for (const tx of rows) if (tx.transferId) totals.set(tx.transferId, (totals.get(tx.transferId) ?? 0) + convertToMain(tx.amount, tx.currency));
+  const movements = rows.filter(tx => !tx.transferId || Math.abs(totals.get(tx.transferId) ?? 0) > 0.000001);
+  const expenses = movements.filter(tx => tx.type === 'expense');
+  const income = sum(movements.filter(tx => tx.type === 'income').map(amountOf));
+  const totalSpend = totalOf(expenses);
+  return { movements, income, totalSpend, net: income - totalSpend,
+    categories: [...categoryTotals(expenses)].map(([category, totalEur]) => ({ category, totalEur })).sort((a, b) => b.totalEur - a.totalEur) };
+}
+
 export const exportReportCsv = (report: Report, filters: ReportFilters): string => {
+  const currency = getMainCurrency();
+  const escapeText = (value: string) => /^[\t\r\n]|^\s*[=+@-]/.test(value) ? "'" + value : value;
   const escape = (val: string | number) => {
     const str = String(val ?? '');
-    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
   };
   const lines = [
-    ['Period Start', 'Period End', 'Total Spend (EUR)', 'Total Income (EUR)', 'Savings Rate (%)', 'Transactions Count'].map(escape).join(','),
+    ['Period Start', 'Period End', `Total Spend (${currency})`, `Total Income (${currency})`, 'Savings Rate (%)', 'Transactions Count'].map(escape).join(','),
     [filters.startDate, filters.endDate, report.totalSpend.toFixed(2), report.income.toFixed(2), report.savingsRate.toFixed(1), report.count].map(escape).join(','),
     '',
-    ['Date', 'Merchant / Description', 'Category', 'Amount', 'Currency', 'Amount (EUR)'].map(escape).join(','),
+    ['Date', 'Merchant / Description', 'Category', 'Amount', 'Currency', `Amount (${currency})`].map(escape).join(','),
     ...report.rows.map(tx => [
-      tx.date,
-      tx.merchant || tx.description,
-      tx.category,
+      escapeText(tx.date),
+      escapeText(tx.merchant || tx.description),
+      escapeText(tx.category),
       tx.amount,
-      tx.currency,
+      escapeText(tx.currency),
       amountOf(tx).toFixed(2),
     ].map(escape).join(',')),
   ];
@@ -421,7 +444,7 @@ export const reportTiles = (report: Report): Record<ReportId, { value: string; s
       says: topGroup ? `${topGroup.label} leads with ${eur(topGroup.totalEur)} over ${topGroup.count} ${topGroup.count === 1 ? 'payment' : 'payments'}.` : 'There is no spending in this period.',
     },
     cashflow: {
-      value: eur(report.income - report.totalSpend),
+      value: eur(report.income - report.netSpending),
       says: `${eur(report.income)} came in and ${eur(report.totalSpend)} went out.`,
     },
     budget: {
@@ -449,8 +472,8 @@ export const reportTiles = (report: Report): Record<ReportId, { value: string; s
       says: `You've spent ${eur(report.forecast.mtdSpendEur)} this month at about ${eur(report.forecast.dailyAverage)} a day, with ${report.forecast.remainingDays} days left.`,
     },
     bridge: {
-      value: `${report.income - report.totalSpend >= 0 ? '+' : '−'}${eur(Math.abs(report.income - report.totalSpend))}`,
-      says: `Net cash flow of ${eur(report.income - report.totalSpend)} plus market and balance adjustments moved your net worth over this period.`,
+      value: `${report.income - report.netSpending >= 0 ? '+' : '−'}${eur(Math.abs(report.income - report.netSpending))}`,
+      says: `Net cash flow of ${eur(report.income - report.netSpending)} plus market and balance adjustments moved your net worth over this period.`,
     },
   };
 };

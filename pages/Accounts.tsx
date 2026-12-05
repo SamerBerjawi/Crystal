@@ -102,7 +102,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
       case 'all':
         return [money('Net worth', 'chart-line-data-01', totals.netWorth), money('Assets', 'home-01', totals.totalAssets, 'teal'), money('Debts', 'coins-01', Math.abs(totals.totalDebt), 'rose'), count('Accounts', 'layers-01', tabAccounts.length)];
       case 'accounts':
-        return [money('Total balance', 'wallet-02', totals.netWorth), money('Net this month', 'chart-line-data-01', computeCashSegmentNetFlow(countable, transactions, 30, { conversionRates })), count('Accounts', 'bank', tabAccounts.length)];
+        return [money('Total balance', 'wallet-02', totals.netWorth), money('30-day net flow', 'chart-line-data-01', computeCashSegmentNetFlow(countable, transactions, 30, { conversionRates })), count('Accounts', 'bank', tabAccounts.length)];
       case 'loans':
         return [money('Still to pay', 'coins-01', Math.abs(totals.totalDebt)), count('Loans', 'bank', tabAccounts.length)];
       case 'assets':

@@ -1,5 +1,6 @@
+import { actualAnalyticsTransactions } from './balanceEngine';
 import type { Currency, InvestmentTransaction, Transaction, Warrant } from '../types';
-import { safeAdd, safeMultiply, round2 } from '../utils';
+import { safeAdd, safeMultiply, round2, toLocalISOString } from '../utils';
 import { taxYearRange, type ChecklistItem, type TaxCountry } from './taxCountries';
 
 /*
@@ -119,7 +120,7 @@ export const salesInRange = (
       price: Number(w.grantPrice) || 0,
       date: w.grantDate,
       type: 'buy' as const,
-      currency: 'EUR' as Currency,
+      currency: w.grantCurrency ?? 'EUR',
     })),
     ...trades,
   ];
@@ -140,6 +141,7 @@ export const salesInRange = (
         const unitCost = trade.quantity > 0 ? value / trade.quantity : 0;
         lots.push({ quantity: trade.quantity, unitCost });
       } else {
+        if (trade.quantity > lots.reduce((sum, lot) => sum + lot.quantity, 0) + 1e-9) continue;
         let remaining = trade.quantity;
         let costBasis = 0;
         while (remaining > 1e-9 && lots.length > 0) {
@@ -179,6 +181,7 @@ export const salesInRange = (
       held.quantity = safeAdd(held.quantity, trade.quantity);
       held.cost = safeAdd(held.cost, value);
     } else {
+      if (trade.quantity > held.quantity + 1e-9) continue;
       const average = held.quantity > 0 ? held.cost / held.quantity : 0;
       const costBasis = round2(Math.min(trade.quantity, held.quantity) * average);
       held.quantity = Math.max(0, held.quantity - trade.quantity);
@@ -203,6 +206,8 @@ export const buildTaxSummary = ({
   toMain,
 }: TaxSummaryInput): TaxSummary => {
   const { start, end, label } = taxYearRange(country, year);
+  const today = toLocalISOString(new Date());
+  const cutoff = end < today ? end : today;
   const income = new Map<string, TaxLine>();
   const investment = new Map<string, TaxLine>();
   const deductible = new Map<string, TaxLine>();
@@ -212,7 +217,7 @@ export const buildTaxSummary = ({
   const excludedSet = new Set(excludedDeductibleCategories.map(c => c.trim().toLowerCase()));
   const tagSet = new Set(deductibleTagIds);
 
-  for (const tx of transactions) {
+  for (const tx of actualAnalyticsTransactions(transactions, cutoff)) {
     const day = tx.date.slice(0, 10);
     if (day < start || day > end) continue;
     if (tx.isSplitParent || tx.isCombinedParent || tx.transferId || tx.isBalanceAdjustment || tx.isMarketAdjustment) continue;
@@ -239,7 +244,7 @@ export const buildTaxSummary = ({
     for (const tp of w.taxPayments ?? []) {
       if (tp.status !== 'paid' && tp.status !== 'withheld' && tp.status !== 'partial') continue;
       const effectiveDate = (tp.resolvedDate || tp.dueDate || w.grantDate || '').slice(0, 10);
-      if (!effectiveDate || effectiveDate < start || effectiveDate > end) continue;
+      if (!effectiveDate || effectiveDate < start || effectiveDate > cutoff) continue;
       const settledAmount = tp.status === 'partial' ? (tp.paidAmount ?? 0) : tp.amount;
       if (settledAmount <= 0.005) continue;
       warrantTaxes.push({
@@ -257,7 +262,7 @@ export const buildTaxSummary = ({
   const warrantTaxPaidTotal = round2(warrantTaxes.filter(t => t.status === 'paid' || t.status === 'partial').reduce((acc, t) => safeAdd(acc, t.amount), 0));
   const warrantTaxWithheldTotal = round2(warrantTaxes.filter(t => t.status === 'withheld').reduce((acc, t) => safeAdd(acc, t.amount), 0));
 
-  const sales = salesInRange(investmentTransactions, start, end, toMain, costBasisMethod, warrants);
+  const sales = salesInRange(investmentTransactions, start, cutoff, toMain, costBasisMethod, warrants);
   const incomeLines = sorted(income);
   const investmentLines = sorted(investment);
   const deductibleLines = sorted(deductible);
@@ -321,7 +326,7 @@ export const checklistCsv = (rows: ChecklistRow[]): string => toCsv([
 
 export const transactionsCsv = (transactions: Transaction[], summary: TaxSummary): string => toCsv([
   ['Date', 'Description', 'Category', 'Type', 'Amount', 'Currency'],
-  ...transactions
+  ...actualAnalyticsTransactions(transactions, toLocalISOString(new Date()))
     .filter(tx => tx.date.slice(0, 10) >= summary.start && tx.date.slice(0, 10) <= summary.end && !tx.isSplitParent && !tx.isCombinedParent && !tx.transferId && !tx.isBalanceAdjustment && !tx.isMarketAdjustment)
     .sort((a, b) => a.date.localeCompare(b.date))
     .map(tx => [tx.date.slice(0, 10), tx.description, tx.category, tx.type, Math.abs(tx.amount), tx.currency]),

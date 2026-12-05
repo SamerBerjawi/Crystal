@@ -1,3 +1,4 @@
+import { useLocalDay } from '../hooks/useLocalDay';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Account, Currency, HoldingSummary, HoldingsOverview, InvestmentTransaction, PriceHistoryEntry, SmartPriceBinding, Transaction, Warrant } from '../types';
@@ -138,8 +139,9 @@ const Investments: React.FC<InvestmentsProps> = ({
     return groups;
   }, {} as Record<string, Transaction[]>), [transactions]);
 
-  const overview: HoldingsOverview = useMemo(() => buildHoldingsOverview(activeAccounts, investmentTransactions, warrants, prices, { currencyOf, toEur }), [activeAccounts, investmentTransactions, warrants, prices, currencyOf, toEur]);
-  const everything: HoldingsOverview = useMemo(() => buildHoldingsOverview(investmentAccounts, investmentTransactions, warrants, prices, { currencyOf, toEur }), [investmentAccounts, investmentTransactions, warrants, prices, currencyOf, toEur]);
+  const today = useLocalDay();
+  const overview: HoldingsOverview = useMemo(() => buildHoldingsOverview(activeAccounts, investmentTransactions, warrants, prices, { currencyOf, toEur, today }), [activeAccounts, investmentTransactions, warrants, prices, currencyOf, toEur, today]);
+  const everything: HoldingsOverview = useMemo(() => buildHoldingsOverview(investmentAccounts, investmentTransactions, warrants, prices, { currencyOf, toEur, today }), [investmentAccounts, investmentTransactions, warrants, prices, currencyOf, toEur, today]);
   const figures = useMemo(() => portfolioBySegment(overview, activeAccounts, toEur), [overview, activeAccounts, toEur]);
   const presentSegments = SEGMENT_NAMES.filter(name => figures[name].value !== 0 || figures[name].cost !== 0);
   const activeSegment = segment === 'all' || presentSegments.includes(segment) ? segment : 'all';
@@ -156,7 +158,7 @@ const Investments: React.FC<InvestmentsProps> = ({
   const logFor = useCallback((symbol: string) => mergedPriceLog(priceHistory[symbol], accountBySymbol.get(symbol)?.priceHistory), [priceHistory, accountBySymbol]);
 
   const portfolioHistory = useMemo(() => buildPortfolioHistory({
-    holdings: heldHoldings,
+    holdings: holdingsInSegment(everything.holdings, activeSegment),
     warrants: activeSegment === 'all' || activeSegment === 'Warrant' ? warrants : [],
     investmentTransactions,
     allSegments: activeSegment === 'all',
@@ -167,8 +169,8 @@ const Investments: React.FC<InvestmentsProps> = ({
     toEur,
     currencyOf,
     currentValuation: current.value,
-    today: toLocalISOString(new Date()),
-  }), [heldHoldings, activeSegment, warrants, investmentTransactions, logFor, prices, accountRows, transactionsByAccount, toEur, currencyOf, current.value]);
+    today,
+  }), [everything, activeSegment, warrants, investmentTransactions, logFor, prices, accountRows, transactionsByAccount, toEur, currencyOf, current.value, today]);
   const chartWindow = useMemo(() => historyWindow(portfolioHistory, range === 'all' ? null : Number(range), new Date()), [portfolioHistory, range]);
   const chartData = useMemo(() => chartWindow.points.map(point => ({ date: shortDate(point.date), value: point.price })), [chartWindow]);
   const [allocationView, setAllocationView] = useState<'type' | 'currency'>('type');
@@ -215,17 +217,17 @@ const Investments: React.FC<InvestmentsProps> = ({
   const symbolsInView = useMemo(() => new Set(holdingsInSegment(everything.holdings, activeSegment).map(holding => holding.symbol)), [everything, activeSegment]);
   const tradesInView = useMemo(() => investmentTransactions.filter(trade => activeSegment === 'all' || symbolsInView.has(trade.symbol)), [investmentTransactions, activeSegment, symbolsInView]);
   const grantsInView = useMemo(() => warrants.filter(grant => activeSegment === 'all' || symbolsInView.has(grant.isin)), [warrants, activeSegment, symbolsInView]);
-  const realized = useMemo(() => realizedGains(tradesInView, grantsInView, toEur, currencyOf), [tradesInView, grantsInView, toEur, currencyOf]);
+  const realized = useMemo(() => realizedGains(tradesInView, grantsInView, toEur, currencyOf, today), [tradesInView, grantsInView, toEur, currencyOf, today]);
   const performance = useMemo(
-    () => buildPerformance({ trades: tradesInView, grants: grantsInView, holdings: holdingsInSegment(everything.holdings, activeSegment), today: new Date(), toEur, currencyOf }),
-    [tradesInView, grantsInView, everything, activeSegment, toEur, currencyOf],
+    () => buildPerformance({ totalPortfolioValue: current.value, trades: tradesInView, grants: grantsInView, holdings: holdingsInSegment(everything.holdings, activeSegment), today: new Date(), toEur, currencyOf }),
+    [tradesInView, grantsInView, everything, activeSegment, toEur, currencyOf, current.value, today],
   );
   const activity = useMemo(() => [
     ...tradesInView.map(trade => ({
-      id: trade.id, date: trade.date, kind: trade.type?.toLowerCase() === 'buy' ? 'Buy' : 'Sell', symbol: trade.symbol, name: trade.name, quantity: trade.quantity, price: trade.price, currency: (trade.currency ?? currencyOf(trade.symbol)) as Currency, trade, grant: undefined as Warrant | undefined,
+      id: trade.id, date: trade.date, kind: trade.type?.toLowerCase() === 'buy' ? 'Buy' : 'Sell', symbol: trade.symbol, name: trade.name, quantity: trade.quantity, price: trade.price, currency: (trade.currency ?? 'EUR') as Currency, trade, grant: undefined as Warrant | undefined,
     })),
     ...grantsInView.map(grant => ({
-      id: grant.id, date: grant.grantDate, kind: 'Grant', symbol: grant.isin, name: grant.name, quantity: grant.quantity, price: grant.grantPrice, currency: currencyOf(grant.isin), trade: undefined as InvestmentTransaction | undefined, grant,
+      id: grant.id, date: grant.grantDate, kind: 'Grant', symbol: grant.isin, name: grant.name, quantity: grant.quantity, price: grant.grantPrice, currency: grant.grantCurrency ?? currencyOf(grant.isin), trade: undefined as InvestmentTransaction | undefined, grant,
     })),
   ].sort((a, b) => (a.date < b.date ? 1 : -1)), [tradesInView, grantsInView, currencyOf]);
 
@@ -235,10 +237,10 @@ const Investments: React.FC<InvestmentsProps> = ({
   const heroPoints = useMemo(() => {
     // Net invested only means something when every position in view came from trades and grants.
     const invested = accountRows.length === 0 && (tradesInView.length > 0 || grantsInView.length > 0)
-      ? netInvestedOn(chartWindow.points.map(point => point.date), tradesInView, grantsInView, toEur, getMainCurrency())
+      ? netInvestedOn(chartWindow.points.map(point => point.date), tradesInView, grantsInView, toEur, currencyOf)
       : null;
     return chartWindow.points.map((point, index) => ({ date: point.date, value: point.price, invested: invested?.[index] }));
-  }, [chartWindow, accountRows.length, tradesInView, grantsInView, toEur]);
+  }, [chartWindow, accountRows.length, tradesInView, grantsInView, toEur, currencyOf]);
   const trendOf = useCallback((symbol: string, days: number) => historyWindow(logFor(symbol), days, new Date()).points.map(point => point.price), [logFor]);
   const returnOf = (holding: { priceUnavailable?: boolean; currentValue: number; totalCost: number }) => (holding.priceUnavailable || holding.totalCost <= 0 ? null : ((holding.currentValue - holding.totalCost) / holding.totalCost) * 100);
   const positions = useMemo(() => heldHoldings.slice().sort((a, b) => b.currentValue - a.currentValue).slice(0, POSITION_CARDS).map(holding => {
@@ -258,14 +260,16 @@ const Investments: React.FC<InvestmentsProps> = ({
   ], [heldHoldings, accountRows, toEur]);
   const spread = useMemo(() => diversification(treemapItems.map(item => item.value)), [treemapItems]);
   // The last 12 months, or the 12 up to the latest trade when nothing happened this year.
+  const flowTrades = useMemo(() => tradesInView.filter(t => t.date.slice(0, 10) <= today && !realized.invalidSaleIds.includes(t.id)), [tradesInView, today, realized]);
+  const flowGrants = useMemo(() => grantsInView.filter(w => w.grantDate.slice(0, 10) <= today), [grantsInView, today]);
   const flowMonths = useMemo(() => {
-    const latest = [...tradesInView.map(trade => trade.date), ...grantsInView.map(grant => grant.grantDate)].filter(Boolean).sort().pop();
+    const latest = [...flowTrades.map(trade => trade.date), ...flowGrants.map(grant => grant.grantDate)].filter(Boolean).sort().pop();
     const recent = recentMonths(12);
     if (!latest || latest.slice(0, 7) >= recent[0]) return recent;
     return recentMonths(12, parseLocalDate(latest.slice(0, 10)));
-  }, [tradesInView, grantsInView]);
+  }, [flowTrades, flowGrants]);
   const flowPeriod = flowMonths[flowMonths.length - 1] === recentMonths(1)[0] ? 'Last 12 months' : `${monthShort(flowMonths[0])} ${flowMonths[0].slice(0, 4)} to ${monthShort(flowMonths[11])} ${flowMonths[11].slice(0, 4)}`;
-  const flows = useMemo(() => monthlyFlows(tradesInView, grantsInView, toEur, flowMonths, getMainCurrency()), [tradesInView, grantsInView, toEur, flowMonths]);
+  const flows = useMemo(() => monthlyFlows(flowTrades, flowGrants, toEur, flowMonths, currencyOf), [flowTrades, flowGrants, toEur, flowMonths, currencyOf]);
   const hasFlows = flows.some(row => row.bought || row.sold || row.granted);
   const flowBars = useMemo(() => flows.map(row => ({ name: monthShort(row.month), Bought: row.bought, Sold: row.sold, ...(grantsInView.length ? { Granted: row.granted } : {}) })), [flows, grantsInView.length]);
   const flowTotals = useMemo(() => flows.reduce((sum, row) => ({ bought: sum.bought + row.bought, sold: sum.sold + row.sold, granted: sum.granted + row.granted }), { bought: 0, sold: 0, granted: 0 }), [flows]);
@@ -653,6 +657,7 @@ const Investments: React.FC<InvestmentsProps> = ({
               </Section>
 
               <Section span="side" rows={2} title="Realised gains" subtitle={realized.sales.length ? <>Total <Amount value={realized.total} currency={getMainCurrency()} tone="flow" /></> : undefined}>
+                {realized.invalidSaleIds.length > 0 && <p className="type-body text-muted">{realized.invalidSaleIds.length} sales exceed the recorded position and are excluded from realised gains.</p>}
                 {realized.sales.length === 0 ? <p className="type-body text-muted">Gains appear here when you sell.</p> : (
                   <>
                     <WinRate wins={realized.wins} losses={realized.losses} />

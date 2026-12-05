@@ -1,5 +1,5 @@
 import type { Account, Transaction } from '../types';
-import { convertCurrency, safeAdd, safeRound, safeSubtract } from '../utils';
+import { convertCurrency, safeAdd, safeDivide, safeMultiply, safeRound, safeSubtract } from '../utils';
 import { currencyDigits } from './currencies';
 
 /**
@@ -199,3 +199,41 @@ export const collectReversedTransactionIds = (transactions: readonly Transaction
   }
   return reversed;
 };
+
+/** Booked activity available on the reference day, before account or category filters. */
+export function actualAnalyticsTransactions(transactions: Transaction[], day: string): Transaction[] {
+  const booked = transactions.filter(tx => !tx.isPending && tx.date.slice(0, 10) <= day);
+  const reversed = collectReversedTransactionIds(booked);
+  const excludedParents = new Set(transactions.filter(tx => tx.isSplitParent &&
+    (tx.isPending || reversed.has(tx.id) || tx.date.slice(0, 10) > day)).map(tx => tx.id));
+  return booked.filter(tx => !reversed.has(tx.id) && !(tx.parentTransactionId && excludedParents.has(tx.parentTransactionId)));
+}
+
+/** Economic view of a booked loan transfer. The ledger keeps the full cash movement. */
+export function economicLoanTransactions(rows: Transaction[], accounts: Account[]): Transaction[] {
+  const accountTypes = new Map(accounts.map(account => [account.id, account.type]));
+  const groups = new Map<string, Transaction[]>();
+  for (const tx of rows) {
+    if (!tx.transferId) continue;
+    const group = groups.get(tx.transferId);
+    if (group) group.push(tx);
+    else groups.set(tx.transferId, [tx]);
+  }
+  const replacements = new Map<string, Transaction | null>();
+  for (const legs of groups.values()) {
+    if (legs.length !== 2) continue;
+    const loan = legs.find(tx => tx.principalAmount !== undefined && (
+      (accountTypes.get(tx.accountId) === 'Loan' && tx.type === 'income') ||
+      (accountTypes.get(tx.accountId) === 'Lending' && tx.type === 'expense')
+    ));
+    const cash = legs.find(tx => loan && tx.accountId !== loan.accountId && tx.type !== loan.type);
+    if (!loan || !cash || !loan.amount) continue;
+    const total = Math.abs(loan.amount);
+    const principal = loan.principalAmount!;
+    if (principal < 0 || principal > total) continue;
+    const component = safeRound(safeMultiply(cash.amount, safeDivide(safeSubtract(total, principal), total)), currencyDigits(cash.currency));
+    replacements.set(loan.id, null);
+    replacements.set(cash.id, component ? { ...cash, transferId: undefined, amount: component, category: 'Interest and fees' } : null);
+  }
+  return rows.flatMap(tx => replacements.has(tx.id) ? replacements.get(tx.id) ?? [] : tx);
+}

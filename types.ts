@@ -1031,6 +1031,8 @@ export interface Warrant {
   grantDate: string;
   quantity: number;
   grantPrice: number;
+  /** Native denomination of the recorded grant price. */
+  grantCurrency?: Currency;
   taxType?: 'amount' | 'percentage';
   taxValue?: number;
   taxAmount?: number;

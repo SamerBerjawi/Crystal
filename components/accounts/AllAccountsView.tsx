@@ -1,3 +1,4 @@
+import { collectSplitParentIds, isRestatedForBalance, effectiveBalanceEffect } from '../../utils/balanceEngine';
 import React, { useMemo, useRef, useState } from 'react';
 import type { Account, Transaction } from '../../types';
 import { convertCurrency, convertToMain, getMainCurrency } from '../../utils';
@@ -56,15 +57,16 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
   const inMain = (account: Account) => toDisplay(convertToMain(balances.get(account.id) ?? 0, account.currency, conversionRates));
 
   const history = useMemo(() => {
-    const items = counted.map(account => ({
+    const splitParents = collectSplitParentIds(transactions);
+    const items = accounts.filter(account => account.includeInAnalytics ?? true).map(account => ({
       account,
-      todayBalance: balances.get(account.id) ?? 0,
-      amounts: toDatedAmounts((transactionsByAccount[account.id] || []).filter(tx => !tx.isSplitParent && !tx.isCombinedParent), tx => convertCurrency(tx.amount, tx.currency || account.currency, account.currency, conversionRates)),
+      todayBalance: balances.get(account.id) ?? account.balance,
+      amounts: toDatedAmounts((transactionsByAccount[account.id] || []).filter(tx => !isRestatedForBalance(tx, splitParents)), tx => effectiveBalanceEffect(tx, account, conversionRates)),
     }));
     return netWorthHistory(items, 12, (value, account) => toDisplay(convertToMain(value, account.currency, conversionRates)));
     // toDisplay is stable for a given rate table and currency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [counted, balances, transactionsByAccount, conversionRates, preferredCurrency]);
+  }, [accounts, balances, transactions, transactionsByAccount, conversionRates, preferredCurrency]);
 
   const now = history[history.length - 1] ?? { assets: 0, debts: 0, net: 0 };
   const monthAgo = history[history.length - 2];
