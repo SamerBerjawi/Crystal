@@ -1,3 +1,4 @@
+import { useLocalDay } from "../hooks/useLocalDay";
 import React, { useMemo } from 'react';
 import { fitRows, useWidgetBox } from './ui/WidgetGrid';
 import { Task, RecurringTransaction, BillPayment, FinancialGoal, RecurringTransactionOverride, Currency } from '../types';
@@ -57,15 +58,15 @@ const TodayWidget: React.FC<TodayWidgetProps> = ({
 }) => {
     const box = useWidgetBox();
     const { expenseCategories } = useCategoryContext();
+    const todayStr = useLocalDay();
     const agendaItems = useMemo(() => {
         const items: AgendaItem[] = [];
-        const todayStr = toLocalISOString(new Date());
         const todayDate = parseLocalDate(todayStr); // Local midnight representation of Today
 
         const getDaysUntil = (dateStr: string) => {
             const d = parseLocalDate(dateStr);
             const diffTime = d.getTime() - todayDate.getTime();
-            return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+            return Math.round(diffTime / (1000 * 60 * 60 * 24));
         };
 
         // Tasks (due within the lookahead and >= -7 days)
@@ -170,7 +171,7 @@ const TodayWidget: React.FC<TodayWidgetProps> = ({
         });
 
         return items.sort((a, b) => a.daysUntil - b.daysUntil || a.sortDate - b.sortDate);
-    }, [tasks, recurringTransactions, bills, goals, overrides]);
+    }, [todayStr, tasks, recurringTransactions, bills, goals, overrides]);
 
     const dueText = (daysUntil: number) => {
         if (daysUntil < 0) return `${Math.abs(daysUntil)} ${Math.abs(daysUntil) === 1 ? 'day' : 'days'} late`;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useEffect, useState } from 'react';
 import { toLocalISOString } from '../utils';
 
 /** Refresh date-sensitive views at local midnight and when a suspended tab returns. */
@@ -21,4 +21,9 @@ export function useLocalDay(): string {
     };
   }, []);
   return day;
+}
+
+export function useLocalDate(): Date {
+  const day = useLocalDay();
+  return useMemo(() => new Date(day + 'T00:00:00'), [day]);
 }

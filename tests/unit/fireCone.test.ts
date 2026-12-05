@@ -86,3 +86,21 @@ test('pension income raises survival odds and milestones compute FI target and C
   assert.equal(milestones.fiTarget, (40_000 - 12_000) * 25);
   assert.ok(Math.abs(milestones.fiProgress - 500_000 / 700_000) < 0.001);
 });
+
+test('one year of contributions at zero real return and traditional withdrawal target', () => {
+  const input = {...base,start:100000,monthlySaving:1000,annualSpending:25000,retireInYears:1};
+  const cone = buildCone(input);
+  assert.equal(cone.chosen.fan[1].p50,112000);
+  assert.equal(computeFireMilestones(input,cone).fiTarget,625000);
+});
+
+test('negative real return reduces the portfolio before retirement', () => {
+  assert.equal(normalizeFireSettings({expectedReturn:-0.05}).expectedReturn,-0.05);
+  assert.ok(buildCone({...base,expectedReturn:-0.05,retireInYears:1}).chosen.fan[1].p50 < 1000000);
+});
+
+test('past events in this month are not replayed and impossible dates are rejected', () => {
+  const event = {label:'Deposit',date:'2026-11-01',amount:-1000000};
+  assert.equal(buildCone({...base,events:[event]}).curve[0].odds,1);
+  assert.deepEqual(normalizeFireSettings({events:[{...event,date:'2026-02-30'}]}).events,[]);
+});
