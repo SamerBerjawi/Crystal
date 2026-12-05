@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Account, Transaction } from '../../types';
-import { setMainCurrency } from '../../utils';
+import { updateConversionRates } from '../../utils';
 import { balanceHistory, defaultFireAccounts, monthlyCashflow, trailingSavings } from '../../utils/fireModel';
 
 const today = new Date(2026, 10, 15); // 15 November 2026
@@ -99,3 +99,35 @@ test('the history of the portfolio ignores the monthly move into investments', (
   assert.equal(history.length, 14);
 });
 
+
+test('PLAN-002 ledger correction and future pending authorization', () => {
+  const rows = [tx('a','2026-11-01',100,{isBalanceAdjustment:true}),tx('a','2026-12-01',-50,{isPending:true})];
+  assert.deepEqual(balanceHistory([account({balance:500})], rows,today).map(p=>p.value),[400,500]);
+});
+
+test('PLAN-003 economic interest, refund, pending and inactive finished month', () => {
+  const rows = [tx('a','2026-09-01',1000),tx('a','2026-09-01',-500,{transferId:'pair'}),
+    tx('l','2026-09-01',500,{transferId:'pair',principalAmount:400,interestAmount:100}),
+    tx('a','2026-09-10',20,{category:'Food'}),tx('a','2026-09-01',-900,{isPending:true})];
+  const series = monthlyCashflow(rows,[account({}),account({id:'l',type:'Loan'})],today,24,false,[{name:'Food'} as import('../../types').Category]);
+  const t = trailingSavings(series);
+  assert.deepEqual([t.income,t.spending,t.months,t.saved/t.months],[1000,80,2,460]);
+});
+
+test('ledger history counts split parents once, ignores combined summaries and carries booked market changes', () => {
+  const day = '2026-11-02';
+  const rows = [tx('a',day,-100,{id:'parent',isSplitParent:true}), tx('a',day,-100,{parentTransactionId:'parent'}),
+    tx('a',day,-100,{isCombinedParent:true}), tx('a',day,25,{isMarketAdjustment:true})];
+  assert.deepEqual(balanceHistory([account({balance:925}),account({id:'closed',status:'closed',balance:500})],rows,today).map(p=>p.value),[1000,925]);
+});
+
+test('USD ledger converted at fixed current FX for both monthly points', () => {
+  updateConversionRates({USD:0.5});
+  const rows = [tx('a','2026-11-01',100,{currency:'USD'})];
+  assert.deepEqual(balanceHistory([account({balance:500,currency:'USD'})],rows,today).map(p=>p.value),[200,250]);
+});
+
+test('ownership starts at opening even when the opening balance is nonzero', () => {
+  const a = account({balance:500,openingDate:'2026-11-01'});
+  assert.deepEqual(balanceHistory([a],[tx('a','2026-11-03',100)],today).map(p=>p.value),[0,500]);
+});

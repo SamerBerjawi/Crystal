@@ -44,3 +44,10 @@ test('due dates read in plain words', () => {
   assert.equal(dueLabel('2026-10-16', today).text, 'Tomorrow');
   assert.equal(dueLabel('2026-10-20', today).text, 'In 5 days');
 });
+
+test('PLAN-004 inclusive week across DST and year end', () => {
+  for (const [day,last,outside] of [[new Date(2026,2,25),'2026-04-01','2026-04-02'],[new Date(2026,11,27),'2027-01-03','2027-01-04']] as const) {
+    assert.equal(dueLabel(last,day).isSoon,true);
+    assert.equal(dueLabel(outside,day).isSoon,false);
+  }
+});

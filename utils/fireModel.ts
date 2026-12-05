@@ -1,5 +1,8 @@
-import type { Account, Transaction } from '../types';
-import { calculateAccountTotals, convertToMain, parseLocalDate, round2, safeAdd, safeSubtract, toLocalISOString } from '../utils';
+import type { Account, Category, Transaction } from '../types';
+import { resolveAccountBalance, convertToMain, round2, safeAdd, safeSubtract, toLocalISOString } from '../utils';
+import { netWorthHistory } from "./accountPagesModel";
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, actualAnalyticsTransactions, economicLoanTransactions } from './balanceEngine';
+import { parentCategoryName } from './budgetModel';
 import { isCounted } from './reportsModel';
 
 /*
@@ -33,52 +36,33 @@ const monthsBetweenKeys = (from: string, to: string) => {
   return (ty - fy) * 12 + (tm - fm);
 };
 
-const signed = (tx: Transaction) => (tx.type === 'expense' ? -Math.abs(convertToMain(tx.amount, tx.currency)) : Math.abs(convertToMain(tx.amount, tx.currency)));
-
 export interface ValuePoint { month: string; value: number }
 
-/**
- * What these accounts were worth at the end of each month, newest last. It starts from today's value and walks the
- * transactions backwards, the way the Overview's net worth chart does: a transfer between two of these accounts changes
- * nothing, while one to an account outside the set counts. Market gains and losses are not in the transactions, so the
- * past is "what was paid in and out", and is least exact for investments.
- */
-export const balanceHistory = (selected: Account[], transactions: Transaction[], today: Date, maxMonths = 60): ValuePoint[] => {
-  const ids = new Set(selected.map(account => account.id));
-  const todayKey = toLocalISOString(today).slice(0, 10);
-  const currentMonth = keyOfDate(today);
-  const usable = transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment);
-
-  const legs = new Map<string, Transaction[]>();
-  usable.forEach(tx => { if (tx.transferId) legs.set(tx.transferId, [...(legs.get(tx.transferId) ?? []), tx]); });
-  const internal = new Set<string>();
-  legs.forEach((group, id) => { if (group.every(tx => ids.has(tx.accountId))) internal.add(id); });
-
-  const relevant = usable.filter(tx => ids.has(tx.accountId) && !(tx.transferId && internal.has(tx.transferId)));
-  // Already "as of today": the balance of an account leaves out what is dated after today.
-  const nowValue = round2(calculateAccountTotals(selected, usable, {}, { referenceDate: today }).netWorth);
-
-  const delta = new Map<string, number>();
-  relevant.forEach(tx => {
-    if (tx.date.slice(0, 10) > todayKey) return;
-    delta.set(monthKeyOf(tx.date), safeAdd(delta.get(monthKeyOf(tx.date)) ?? 0, signed(tx)));
-  });
-  if (delta.size === 0) return [{ month: currentMonth, value: nowValue }];
-
-  const earliest = [...delta.keys()].sort()[0];
-  const first = monthsBetweenKeys(earliest, currentMonth) > maxMonths ? addMonthsToKey(currentMonth, -maxMonths) : earliest;
-  const points: ValuePoint[] = [];
-  let value = nowValue;
-  for (let key = currentMonth; ; key = addMonthsToKey(key, -1)) {
-    points.push({ month: key, value: round2(value) });
-    if (key <= first) {
-      // The month before the first transaction is what the accounts held to begin with.
-      points.push({ month: addMonthsToKey(key, -1), value: round2(safeSubtract(value, delta.get(key) ?? 0)) });
-      break;
-    }
-    value = safeSubtract(value, delta.get(key) ?? 0);
+/** Ledger history at current FX. Only recorded market adjustments affect prior values. */
+export const balanceHistory = (selected: Account[], transactions: Transaction[], today: Date, maxMonths = 60, rates?: Record<string, number>): ValuePoint[] => {
+  const parents = collectSplitParentIds(transactions);
+  const current = keyOfDate(today);
+  const day = toLocalISOString(today);
+  let earliest: string | undefined;
+  const byAccount = new Map<string, Transaction[]>();
+  for (const row of transactions) {
+    if (isRestatedForBalance(row, parents)) continue;
+    const own = byAccount.get(row.accountId) ?? [];
+    own.push(row);
+    byAccount.set(row.accountId, own);
   }
-  return points.reverse();
+  const items = defaultFireAccounts(selected).map(account => {
+    const rows = byAccount.get(account.id) ?? [];
+    const amounts = maxMonths === 0 ? [] : rows.map(tx => {
+      const date = tx.date.slice(0, 10);
+      if (date <= day && (!earliest || date < earliest)) earliest = date;
+      return { date, amount: effectiveBalanceEffect(tx, account, rates) };
+    });
+    return { account, amounts, todayBalance: resolveAccountBalance(account, rows, {}, { referenceDate: today, rates }) };
+  });
+  const length = earliest ? Math.min(maxMonths, monthsBetweenKeys(monthKeyOf(earliest), current)) + 2 : 1;
+  return netWorthHistory(items, length, (value, a) => convertToMain(value, a.currency, rates), today)
+    .map(point => ({ month: point.month, value: point.net }));
 };
 
 // ---- savings rate ----
@@ -86,15 +70,16 @@ export const balanceHistory = (selected: Account[], transactions: Transaction[],
 export interface MonthCashflow { month: string; income: number; spending: number; saved: number; rate: number | null; partial: boolean }
 
 /** Income and spending per month for the last `months` months. Transfers are neither, so moving money to savings is saving. */
-export const monthlyCashflow = (transactions: Transaction[], accounts: Account[], today: Date, months = 24, showAdjustments = false): MonthCashflow[] => {
+export const monthlyCashflow = (transactions: Transaction[], accounts: Account[], today: Date, months = 24, showAdjustments = false, expenseCategories: Category[] = []): MonthCashflow[] => {
   const ids = new Set(accounts.filter(inAnalytics).map(account => account.id));
   const currentMonth = keyOfDate(today);
   const todayKey = toLocalISOString(today).slice(0, 10);
   const totals = new Map<string, { income: number; spending: number }>();
-  transactions.forEach(tx => {
+  economicLoanTransactions(actualAnalyticsTransactions(transactions, todayKey), accounts).forEach(tx => {
     if (!ids.has(tx.accountId) || !isCounted(tx, showAdjustments) || tx.date.slice(0, 10) > todayKey) return;
     const cell = totals.get(monthKeyOf(tx.date)) ?? { income: 0, spending: 0 };
-    if (tx.type === 'income') cell.income = safeAdd(cell.income, Math.abs(convertToMain(tx.amount, tx.currency)));
+    if (tx.type === 'income' && parentCategoryName(tx.category, expenseCategories)) cell.spending = safeSubtract(cell.spending, Math.abs(convertToMain(tx.amount, tx.currency)));
+    else if (tx.type === 'income') cell.income = safeAdd(cell.income, Math.abs(convertToMain(tx.amount, tx.currency)));
     else if (tx.type === 'expense') cell.spending = safeAdd(cell.spending, Math.abs(convertToMain(tx.amount, tx.currency)));
     totals.set(monthKeyOf(tx.date), cell);
   });
@@ -112,9 +97,9 @@ export const monthlyCashflow = (transactions: Transaction[], accounts: Account[]
 
 export interface TrailingSavings { income: number; spending: number; saved: number; rate: number | null; months: number }
 
-/** The last `count` finished months that had any activity. A short history is used as far as it goes. */
+/** The last `count` finished calendar months since first activity. A short history is used as far as it goes. */
 export const trailingSavings = (series: MonthCashflow[], count = 12): TrailingSavings => {
-  const used = series.filter(month => !month.partial && (month.income > 0 || month.spending > 0)).slice(-count);
+  const used = series.filter(month => !month.partial).slice(-count);
   const income = used.reduce((sum, month) => safeAdd(sum, month.income), 0);
   const spending = used.reduce((sum, month) => safeAdd(sum, month.spending), 0);
   return { income: round2(income), spending: round2(spending), saved: round2(safeSubtract(income, spending)), rate: income > 0 ? safeSubtract(income, spending) / income : null, months: used.length };

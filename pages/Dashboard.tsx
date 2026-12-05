@@ -432,9 +432,9 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const tasksDue = useMemo(() => {
     if (!isSummaryTab) return 0;
-    const today = toLocalISOString(new Date());
+    const today = referenceDay;
     return Array.isArray(tasks) ? tasks.filter(task => task.status !== 'Done' && !!task.dueDate && task.dueDate <= today).length : 0;
-  }, [isSummaryTab, tasks]);
+  }, [isSummaryTab, tasks, referenceDay]);
 
   const incomeYesterday = useMemo(() => {
     if (!isSummaryTab) return 0;

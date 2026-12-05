@@ -1,6 +1,7 @@
+import { useLocalDay } from "./useLocalDay";
 import { useMemo, useState, useEffect } from 'react';
 import { RecurringTransaction, BillPayment, Currency, Task } from '../types';
-import { parseLocalDate, toLocalISOString } from '../utils';
+import { parseLocalDate } from '../utils';
 
 export interface BillNotificationItem {
   id: string;
@@ -31,8 +32,8 @@ export function useBillNotifications({
   dismissedIds,
   onDismiss,
 }: UseBillNotificationsProps) {
+  const todayStr = useLocalDay();
   const upcomingBillNotifications = useMemo(() => {
-    const todayStr = toLocalISOString(new Date());
     const today = parseLocalDate(todayStr);
 
     const notifications: BillNotificationItem[] = [];
@@ -148,7 +149,7 @@ export function useBillNotifications({
 
         const targetDate = parseLocalDate(targetStr);
         const diffTime = targetDate.getTime() - today.getTime();
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
         const isReminder = Boolean(task.reminderDate);
 
         if ((isReminder && diffDays <= 0 && diffDays >= -7) || (!isReminder && diffDays <= 3 && diffDays >= -7)) {
@@ -189,7 +190,7 @@ export function useBillNotifications({
     return notifications
       .filter((item) => !dismissedIds.includes(item.id))
       .sort((a, b) => a.daysUntilDue - b.daysUntilDue);
-  }, [recurringTransactions, billsAndPayments, tasks, dismissedIds]);
+  }, [todayStr, recurringTransactions, billsAndPayments, tasks, dismissedIds]);
 
   const dismissNotification = (id: string) => {
     onDismiss?.([id]);

@@ -1,3 +1,4 @@
+import { useLocalDate } from '../../hooks/useLocalDay';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { curveNatural } from '@visx/curve';
 import type { Account, DebtPlanSettings, Transaction } from '../../types';
@@ -266,20 +267,20 @@ const DebtRow: React.FC<{
 }> = ({ debt, account, currency, override, onOverride, onResetOverride, onToggleExclude }) => {
   const [editing, setEditing] = useState(debt.needsDetails);
   const [rateDraft, setRateDraft] = useState(String(override?.rate ?? (debt.rate ? Number(debt.rate.toFixed(2)) : '')));
-  const [payDraft, setPayDraft] = useState(String(override?.payment ?? (debt.minimum ? Number(debt.minimum.toFixed(2)) : '')));
+  const [payDraft, setPayDraft] = useState(String(override?.payment ?? (debt.minimum ? Number(debt.nativePayment.toFixed(2)) : '')));
 
   useEffect(() => {
     setRateDraft(String(override?.rate ?? (debt.rate ? Number(debt.rate.toFixed(2)) : '')));
-    setPayDraft(String(override?.payment ?? (debt.minimum ? Number(debt.minimum.toFixed(2)) : '')));
+    setPayDraft(String(override?.payment ?? (debt.minimum ? Number(debt.nativePayment.toFixed(2)) : '')));
     if (debt.needsDetails) setEditing(true);
-  }, [override?.rate, override?.payment, debt.rate, debt.minimum, debt.needsDetails]);
+  }, [override?.rate, override?.payment, debt.rate, debt.minimum, debt.nativePayment, debt.needsDetails]);
 
   const commit = () => {
     const r = Number(rateDraft.replace(',', '.'));
     const p = Number(payDraft.replace(',', '.'));
     onOverride({
       rate: Number.isFinite(r) && r >= 0 ? r : undefined,
-      payment: Number.isFinite(p) && p > 0 ? p : undefined,
+      payment: Number.isFinite(p) && payDraft.trim() && p >= 0 ? p : undefined,
     });
   };
 
@@ -298,7 +299,7 @@ const DebtRow: React.FC<{
             <div className="flex flex-wrap items-center gap-2">
               <span className="type-body-strong truncate text-ink">{debt.name}</span>
               <Badge tone="neutral">{debt.type}</Badge>
-              {debt.needsDetails && !debt.excluded && <Badge tone="attention">Needs payment</Badge>}
+              {debt.needsDetails && !debt.excluded && <Badge tone="attention">Modeled with zero minimum</Badge>}
               {debt.hasOverride && <Badge tone="blue">Custom terms</Badge>}
             </div>
             <p className="type-caption mt-0.5 text-muted">
@@ -331,7 +332,7 @@ const DebtRow: React.FC<{
           />
           <AmountInput
             label="Monthly payment"
-            currency={currency}
+            currency={account?.currency ?? currency}
             value={payDraft}
             onChange={setPayDraft}
             onBlur={commit}
@@ -359,7 +360,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
   const { preferences, setPreferences } = usePreferencesContext();
   const settings: DebtPlanSettings = preferences.debtPlan ?? {};
   const currency = getMainCurrency();
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
 
   const [extraText, setExtraText] = useState(settings.extra ? String(settings.extra) : '');
   const [lumpText, setLumpText] = useState(settings.lumpSum ? String(settings.lumpSum) : '');
@@ -381,11 +382,11 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
   }, [extra, lumpSum]);
 
   const debts = useMemo(
-    () => debtsFromAccounts({ accounts, transactions, loanPaymentOverrides, settings, conversionRates: preferences.conversionRates }),
-    [accounts, transactions, loanPaymentOverrides, settings, preferences.conversionRates],
+    () => debtsFromAccounts({ accounts, transactions, loanPaymentOverrides, settings, referenceDate: today, conversionRates: preferences.conversionRates }),
+    [accounts, transactions, loanPaymentOverrides, settings, preferences.conversionRates, today, currency],
   );
   const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts]);
-  const planned = debts.filter(d => !d.needsDetails && !d.excluded);
+  const planned = debts.filter(d => !d.excluded);
   const comparison = useMemo(() => comparePlans(planned, extra, today, lumpSum), [planned, extra, today, lumpSum]);
   const strategies: Strategy[] = ['minimums', 'snowball', 'avalanche'];
 
@@ -448,7 +449,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
       {comparison.minimums.stuck.length > 0 && (
         <Banner tone="attention">
           {planned.filter(d => comparison.minimums.stuck.includes(d.id)).map(d => d.name).join(', ')}{' '}
-          {comparison.minimums.stuck.length === 1 ? 'is' : 'are'} paid less each month than the interest it adds, so on minimums alone{' '}
+          {comparison.minimums.stuck.length === 1 ? 'is' : 'are'} making no progress on principal, so on minimums alone{' '}
           {comparison.minimums.stuck.length === 1 ? 'it never clears' : 'they never clear'}.
         </Banner>
       )}
@@ -473,13 +474,13 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
             <span className="type-label text-muted">Debt-free ({NAMES[activeStrategy]})</span>
             <p className="type-figure-lg mt-1 text-ink">{activePlan.payoff ? monthName(activePlan.payoff) : 'Never'}</p>
             <p className="type-caption mt-1 text-muted">
-              {activePlan.months === null ? 'Payments below monthly interest' : duration(activePlan.months)}
+              {activePlan.months === null ? 'Unpaid after 50 years' : duration(activePlan.months)}
             </p>
           </div>
           <div className={CARD}>
             <span className="type-label text-muted">Interest saved vs. minimums</span>
             <p className="type-figure-lg mt-1 text-money-in">
-              <Amount value={activeStrategy === 'minimums' ? bestSaved : comparison.saved[activeStrategy]} currency={currency} />
+              <Amount value={activeStrategy === 'minimums' ? 0 : comparison.saved[activeStrategy]} currency={currency} />
             </p>
             <p className="type-caption mt-1 text-muted">
               {bestMonthsSaved > 0 ? `${bestMonthsSaved} months faster at best` : 'Rollover speeds payoff automatically'}
@@ -587,7 +588,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
                   </div>
                   <p className="type-figure-lg mt-2 text-ink">{plan.payoff ? monthName(plan.payoff) : 'Never'}</p>
                   <p className="type-caption text-muted">
-                    {plan.months === null ? 'The payments do not keep up with the interest.' : `Debt-free in ${duration(plan.months)}.`}
+                    {plan.months === null ? 'Balance remains after 50 years.' : `Debt-free in ${duration(plan.months)}.`}
                   </p>
                   <p className="type-body mt-3 text-ink">
                     Interest <Amount value={plan.interest} currency={currency} className="type-body-strong" />
@@ -762,7 +763,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
           ))}
         </ul>
         <p className="type-caption mt-4 text-muted">
-          Loans use the rate and payment from their schedule unless overridden. Credit cards are included when carrying a balance; toggle off any card you pay in full each month. Amounts are in {currency} at today&apos;s exchange rates.
+          This scenario holds rates and payments constant for up to 50 years. Missing rates and payments default to zero. Future deferrals and fees are omitted. Interest comparisons stop at payoff or the 50-year cutoff. Credit cards are included when carrying a balance; toggle off any card you pay in full each month. Amounts are in {currency} at today&apos;s exchange rates.
         </p>
       </section>
     </div>
