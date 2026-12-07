@@ -1,3 +1,4 @@
+import { useLocalDate } from '../hooks/useLocalDay';
 import React, { useMemo, useState } from 'react';
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -14,7 +15,7 @@ import { Select } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import Icon from '../components/ui/Icon';
-import { placeTask, sortTasks, statusAfterTick, taskStats, type TaskSort } from '../utils/tasksModel';
+import { placeTask, sortTasks, statusAfterTick, taskStats, taskDueSoon, type TaskSort } from '../utils/tasksModel';
 
 interface TasksProps {
   tasks: Task[];
@@ -59,19 +60,14 @@ const Tasks: React.FC<TasksProps> = ({ tasks, saveTask, deleteTask, taskOrder, s
   const [view, setView] = useState('board');
   const [listQuickTitle, setListQuickTitle] = useState('');
 
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const stats = useMemo(() => taskStats(tasks, today), [tasks, today]);
   const sorted = useMemo(() => sortTasks(tasks, sort, taskOrder), [tasks, sort, taskOrder]);
 
   const shown = useMemo(() => {
     if (filter === 'all') return sorted;
     if (filter === 'dueSoon') {
-      const in7Days = new Date(today);
-      in7Days.setDate(in7Days.getDate() + 7);
-      return sorted.filter(task => {
-        if (!task.dueDate || task.status === 'Done') return false;
-        return task.dueDate <= in7Days.toISOString().slice(0, 10);
-      });
+      return sorted.filter(task => taskDueSoon(task, today));
     }
     return sorted.filter(task => task.status === filter);
   }, [sorted, filter, today]);

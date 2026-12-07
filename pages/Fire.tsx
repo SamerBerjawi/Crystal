@@ -1,9 +1,10 @@
+import { useLocalDate } from '../hooks/useLocalDay';
 import React, { useDeferredValue, useMemo, useState } from 'react';
-import { getMainCurrency, round2 } from '../utils';
+import { toLocalISOString, getMainCurrency, round2 } from '../utils';
 import { balanceHistory, defaultFireAccounts, monthlyCashflow, trailingSavings } from '../utils/fireModel';
 import { buildCone, computeFireMilestones, normalizeFireSettings, type FireSettings, type PlanEvent } from '../utils/fireCone';
 import { useAccountSelector, usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
-import { useGoalsContext } from '../contexts/FinancialDataContext';
+import { useCategoryContext, useGoalsContext } from '../contexts/FinancialDataContext';
 import { FanChart, OddsChart } from '../components/FireCharts';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import { Button } from '../components/ui/Actions';
@@ -94,10 +95,11 @@ const PlannedMoney: React.FC<{
 const FirePage: React.FC = () => {
   const accounts = useAccountSelector(a => a);
   const transactions = useTransactionSelector(t => t);
+  const { expenseCategories } = useCategoryContext();
   const { financialGoals } = useGoalsContext();
   const { preferences, setPreferences } = usePreferencesContext();
   const currency = getMainCurrency();
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const [fanView, setFanView] = useState<'chart' | 'table'>('chart');
 
   const tweak = useMemo(() => normalizeFireSettings(preferences.fire), [preferences.fire]);
@@ -106,23 +108,23 @@ const FirePage: React.FC = () => {
 
   const defaultCounted = useMemo(() => defaultFireAccounts(accounts), [accounts]);
   const selectedIds = useMemo(() => {
-    if (tweak.accountIds && tweak.accountIds.length > 0) return tweak.accountIds;
+    if (tweak.accountIds) return tweak.accountIds;
     return defaultCounted.map(a => a.id);
   }, [tweak.accountIds, defaultCounted]);
 
   const base = useMemo(() => {
     const idSet = new Set(selectedIds);
-    const counted = accounts.filter(a => idSet.has(a.id) && a.status !== 'closed');
-    const history = balanceHistory(counted, transactions, today);
-    const trailing = trailingSavings(monthlyCashflow(transactions, accounts, today, 24, preferences.showBalanceAdjustments ?? true), 12);
+    const counted = defaultFireAccounts(accounts).filter(a => idSet.has(a.id));
+    const portfolio = balanceHistory(counted, transactions, today, 0, preferences.conversionRates)[0].value;
+    const trailing = trailingSavings(monthlyCashflow(transactions, accounts, today, 24, preferences.showBalanceAdjustments ?? true, expenseCategories), 12);
     return {
-      portfolio: Math.max(0, history[history.length - 1]?.value ?? 0),
+      portfolio: Math.max(0, portfolio),
       accountCount: counted.length,
       months: trailing.months,
       spending: trailing.months > 0 ? Math.round((trailing.spending / trailing.months) * 12) : 0,
       saving: trailing.months > 0 ? Math.max(0, Math.round(trailing.saved / trailing.months)) : 0,
     };
-  }, [accounts, selectedIds, transactions, today, preferences.showBalanceAdjustments]);
+  }, [accounts, selectedIds, transactions, today, preferences.showBalanceAdjustments, expenseCategories, preferences.conversionRates, currency]);
 
   const events = tweak.events ?? [];
   const hasHistory = base.spending > 0;
@@ -192,14 +194,13 @@ const FirePage: React.FC = () => {
 
   const accountOptions = useMemo<PickerOption[]>(
     () =>
-      accounts
-        .filter(a => a.status !== 'closed' && (a.type === 'Checking' || a.type === 'Savings' || a.type === 'Investment' || (a.type === 'Other Assets' && a.otherSubType === 'Cash')))
+      defaultFireAccounts(accounts)
         .map(a => ({ id: a.id, label: a.name, group: a.type })),
     [accounts],
   );
 
   const pullableGoals = useMemo(() => {
-    const todayStr = today.toISOString().slice(0, 10);
+    const todayStr = toLocalISOString(today);
     const existingKeys = new Set(events.map(e => `${e.label}|${e.date}`));
     return financialGoals.filter(
       g => !g.completed && !g.disabled && g.date && g.date > todayStr && g.amount > g.currentAmount && !existingKeys.has(`${g.name}|${g.date}`),
@@ -363,8 +364,8 @@ const FirePage: React.FC = () => {
 
         <h3 className="type-label mt-5 mb-2 text-muted">Market &amp; retirement assumptions</h3>
         <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-3">
-          <Slider label="Yearly return after inflation" minValue={0.01} maxValue={0.09} step={0.005} value={mean} onChange={v => set({ expectedReturn: v })} formatOptions={{ style: 'percent', maximumFractionDigits: 1 }} />
-          <Slider label="Ups and downs (volatility)" minValue={0.02} maxValue={0.25} step={0.01} value={vol} onChange={v => set({ volatility: v })} formatOptions={{ style: 'percent', maximumFractionDigits: 0 }} />
+          <Slider label="Yearly return after inflation" minValue={-0.15} maxValue={0.15} step={0.005} value={mean} onChange={v => set({ expectedReturn: v })} formatOptions={{ style: 'percent', maximumFractionDigits: 1 }} />
+          <Slider label="Ups and downs (volatility)" minValue={0} maxValue={0.5} step={0.01} value={vol} onChange={v => set({ volatility: v })} formatOptions={{ style: 'percent', maximumFractionDigits: 0 }} />
           <Slider label="It must last (years)" minValue={10} maxValue={60} step={1} value={planYears} onChange={v => set({ planYears: v })} />
         </div>
 
@@ -376,7 +377,7 @@ const FirePage: React.FC = () => {
             label="Accounts included"
             options={accountOptions}
             value={selectedIds}
-            onChange={ids => set({ accountIds: ids.length ? ids : undefined })}
+            onChange={ids => set({ accountIds: ids })}
             placeholder="All liquid & investment"
           />
         </div>
@@ -408,11 +409,11 @@ const FirePage: React.FC = () => {
           <div>
             <dt className="type-caption text-muted">Saved a month</dt>
             <dd className="type-figure-md text-ink"><Amount value={base.saving} currency={currency} /></dd>
-            <p className="type-caption text-muted">Income less spending, same months</p>
+            <p className="type-caption text-muted">Income less net spending across finished calendar months, including inactive months. Negative savings are modeled as zero.</p>
           </div>
         </dl>
         <p className="type-caption mt-4 text-muted">
-          Each of 1,500 possible futures draws a random return every month around the real return you set. Everything is in today&apos;s money. It is arithmetic on your own figures, not advice: it ignores tax and assumes steady saving and spending.
+          Each of 1,500 possible futures draws a random return every month around the real return you set. Everything is in today&apos;s money. Modeled odds are uncertain. The 25× target assumes a 4% withdrawal rate after pension income begins. The simulation ignores tax and assumes steady saving and spending.
         </p>
       </section>
     </div>

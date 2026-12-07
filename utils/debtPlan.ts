@@ -1,4 +1,4 @@
-import { round2 } from '../utils';
+import { safeMultiply, round2 } from '../utils';
 
 /*
  * Debt payoff plans: how long, and how much interest, under three ways of paying the same money.
@@ -69,10 +69,10 @@ const monthKey = (today: Date, months: number) => {
 
 export const simulatePlan = (debts: DebtInput[], extra: number, strategy: Strategy, today: Date, lumpSum = 0): PlanResult => {
   const live = debts
-    .filter(d => d.balance > 0.005 && d.minimum > 0)
-    .map(d => ({ ...d, balance: round2(d.balance), postLumpBalance: round2(d.balance), monthly: d.rate / 100 / 12, interestPaid: 0 }));
-  const extraPerMonth = strategy === 'minimums' ? 0 : Math.max(0, extra);
-  const initialLump = strategy === 'minimums' ? 0 : Math.max(0, lumpSum);
+    .filter(d => d.balance > 0.005)
+    .map(d => ({ ...d, minimum: round2(Math.max(0, d.minimum)), balance: round2(d.balance), postLumpBalance: round2(d.balance), interestPaid: 0 }));
+  const extraPerMonth = strategy === 'minimums' ? 0 : round2(Math.max(0, extra));
+  const initialLump = strategy === 'minimums' ? 0 : round2(Math.max(0, lumpSum));
   const budget = live.reduce((sum, d) => sum + d.minimum, 0) + extraPerMonth;
   const balances = [round2(live.reduce((sum, d) => sum + d.balance, 0))];
   const order: PlanOrderStep[] = [];
@@ -93,9 +93,10 @@ export const simulatePlan = (debts: DebtInput[], extra: number, strategy: Strate
         order.push({ id: d.id, name: d.name, month: 0, interestPaid: 0 });
       }
     }
+    balances[0] = round2(live.reduce((sum, d) => sum + d.balance, 0));
     live.forEach(d => { d.postLumpBalance = d.balance; });
     if (live.every(d => d.balance <= 0.005)) {
-      balances.push(0);
+      balances[0] = 0;
       return { strategy, months: 0, payoff: monthKey(today, 0), interest: 0, order, balances, stuck: [] };
     }
   }
@@ -104,7 +105,7 @@ export const simulatePlan = (debts: DebtInput[], extra: number, strategy: Strate
     month++;
     live.forEach(d => {
       if (d.balance > 0) {
-        const charge = round2(d.balance * d.monthly);
+        const charge = round2(safeMultiply(d.balance, d.rate) / 1200);
         d.balance = round2(d.balance + charge);
         d.interestPaid = round2(d.interestPaid + charge);
         interest = round2(interest + charge);

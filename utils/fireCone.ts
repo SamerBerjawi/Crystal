@@ -1,4 +1,4 @@
-import { round2 } from '../utils';
+import { round2, toLocalISOString } from '../utils';
 
 /*
  * The odds of independence. Instead of one date, this runs thousands of possible futures with year-to-year market luck
@@ -83,7 +83,7 @@ const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinit
 export const normalizeFireSettings = (raw: unknown): FireSettings => {
   const i = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const events = (Array.isArray(i.events) ? i.events : []).flatMap((e: any): PlanEvent[] =>
-    e && typeof e.label === 'string' && typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && num(e.amount) && e.amount !== 0
+    e && typeof e.label === 'string' && typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && toLocalISOString(new Date(e.date + "T00:00:00")) === e.date && num(e.amount) && e.amount !== 0
       ? [{ id: typeof e.id === 'string' ? e.id : undefined, label: e.label.slice(0, 60), date: e.date, amount: round2(clamp(e.amount, -1e9, 1e9)) }]
       : [],
   ).slice(0, 20);
@@ -94,7 +94,7 @@ export const normalizeFireSettings = (raw: unknown): FireSettings => {
     stopIn: num(i.stopIn) ? Math.round(clamp(i.stopIn, 0, 35)) : undefined,
     spending: num(i.spending) ? round2(clamp(i.spending, 0, 1e8)) : undefined,
     saving: num(i.saving) ? round2(clamp(i.saving, 0, 1e7)) : undefined,
-    expectedReturn: num(i.expectedReturn) ? clamp(i.expectedReturn, 0, 0.15) : undefined,
+    expectedReturn: num(i.expectedReturn) ? clamp(i.expectedReturn, -0.15, 0.15) : undefined,
     volatility: num(i.volatility) ? clamp(i.volatility, 0, 0.5) : undefined,
     planYears: num(i.planYears) ? Math.round(clamp(i.planYears, 5, 70)) : undefined,
     pensionMonthly: num(i.pensionMonthly) ? round2(clamp(i.pensionMonthly, 0, 1e6)) : undefined,
@@ -194,7 +194,7 @@ const buildEventMap = (today: Date, events?: PlanEvent[]) => {
   const eventAt = new Map<number, number>();
   (events ?? []).forEach(event => {
     const month = monthOffset(today, event.date);
-    if (month >= 0 && Number.isFinite(event.amount)) {
+    if (event.date >= toLocalISOString(today) && month >= 0 && Number.isFinite(event.amount)) {
       eventAt.set(Math.max(1, month), (eventAt.get(Math.max(1, month)) ?? 0) + event.amount);
     }
   });

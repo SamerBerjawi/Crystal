@@ -589,6 +589,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
         if (!Number.isFinite(extra) || extra < 0) return { error: 'extra must be a non-negative number.' };
         if (!Number.isFinite(lumpSum) || lumpSum < 0) return { error: 'lump_sum must be a non-negative number.' };
         const allDebts = debtsFromAccounts({
+          referenceDate: today,
           accounts,
           transactions,
           loanPaymentOverrides: data.loanPaymentOverrides,

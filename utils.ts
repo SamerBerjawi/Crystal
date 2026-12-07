@@ -1,4 +1,4 @@
-import { collectReversedTransactionIds } from './utils/balanceEngine';
+import { asOfAccountBalance, collectReversedTransactionIds } from './utils/balanceEngine';
 
 
 import { currencyDigits, currencySymbol } from './utils/currencies';
@@ -408,15 +408,15 @@ export function computeLoanBalanceBreakdown(
     for (const row of schedule) {
         const rowDate = parseLocalDate(row.date);
         if (row.status !== 'Paid') {
-            outstandingPrincipal = safeAdd(outstandingPrincipal, row.principal);
-            unpaidInterest = safeAdd(unpaidInterest, row.interest);
+            outstandingPrincipal = safeAdd(outstandingPrincipal, row.remainingPrincipal ?? row.principal);
+            unpaidInterest = safeAdd(unpaidInterest, row.remainingInterest ?? row.interest);
             if (row.date <= asOfStr) {
-                accruedInterest = safeAdd(accruedInterest, row.interest);
+                accruedInterest = safeAdd(accruedInterest, row.remainingInterest ?? row.interest);
             } else if (!currentPeriodCounted) {
                 currentPeriodCounted = true;
                 const periodDays = Math.max(1, Math.round((rowDate.getTime() - previousDate.getTime()) / DAY_MS));
                 const elapsedDays = Math.min(periodDays, Math.max(0, Math.round((asOf.getTime() - previousDate.getTime()) / DAY_MS)));
-                accruedInterest = safeAdd(accruedInterest, safeDivide(safeMultiply(row.interest, elapsedDays), periodDays));
+                accruedInterest = safeAdd(accruedInterest, safeDivide(safeMultiply(row.remainingInterest ?? row.interest, elapsedDays), periodDays));
             }
         }
         previousDate = rowDate;
@@ -473,13 +473,7 @@ export function resolveAccountBalance(
         }
     }
 
-    let balance = account.balance;
-    for (const tx of own) {
-        if (tx.date > asOfStr) {
-            balance = safeSubtract(balance, convertCurrency(tx.amount, tx.currency || account.currency, account.currency, options.rates));
-        }
-    }
-    return safeRound(balance, 2);
+    return asOfAccountBalance(account, own, asOfStr, options.rates);
 }
 
 /**

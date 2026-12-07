@@ -1,5 +1,5 @@
 import type { Account, DebtPlanSettings, LoanPaymentOverrides, Transaction } from '../types';
-import { convertToMain, generateAmortizationSchedule, toLocalISOString } from '../utils';
+import { computeLoanBalanceBreakdown, debtFromBalance, convertToMain, generateAmortizationSchedule, toLocalISOString } from '../utils';
 import { computeAccountDisplayBalance } from './accountsModel';
 import type { DebtInput } from './debtPlan';
 
@@ -7,6 +7,7 @@ export interface PlanDebt extends DebtInput {
   type: Account['type'];
   /** Loans bring their rate and payment from the schedule; other debts need them from you. */
   needsDetails: boolean;
+  nativePayment: number;
   /** Whether the user temporarily excluded this debt (e.g., a credit card paid in full monthly). */
   excluded?: boolean;
   /** Whether a manual rate or payment override is active in settings. */
@@ -40,7 +41,7 @@ export const debtsFromAccounts = ({ accounts, transactions, loanPaymentOverrides
     .forEach(account => {
       const txs = byAccount.get(account.id) ?? [];
       const postedTxs = txs.filter(tx => tx.date.slice(0, 10) <= todayStr);
-      const owed = Math.abs(Math.min(0, computeAccountDisplayBalance(account, txs, loanPaymentOverrides, { conversionRates, referenceDate })));
+      const owed = debtFromBalance(account, computeAccountDisplayBalance(account, txs, loanPaymentOverrides, { conversionRates, referenceDate }));
       if (owed < 0.005) return;
       const main = (amount: number) => convertToMain(amount, account.currency, conversionRates);
       const set = settings.overrides?.[account.id];
@@ -71,9 +72,9 @@ export const debtsFromAccounts = ({ accounts, transactions, loanPaymentOverrides
             id: account.id,
             name: account.name,
             type: account.type,
-            balance: main(before),
+            balance: main(computeLoanBalanceBreakdown(account, postedTxs, accountOverrides, referenceDate)?.outstandingPrincipal ?? before),
             rate,
-            minimum: main(payment),
+            minimum: main(payment), nativePayment: payment,
             needsDetails: payment <= 0,
             excluded,
             hasOverride,
@@ -96,7 +97,7 @@ export const debtsFromAccounts = ({ accounts, transactions, loanPaymentOverrides
         type: account.type,
         balance: main(owed),
         rate,
-        minimum: main(payment),
+        minimum: main(payment), nativePayment: payment,
         needsDetails: payment <= 0,
         excluded,
         hasOverride,
