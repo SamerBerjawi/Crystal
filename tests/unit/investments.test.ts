@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseQuote } from '../../src/services/twelveDataService';
+import { fetchSymbolMetadata, parseQuote } from '../../src/services/twelveDataService';
 import { buildHoldingsOverview, historyWindow, holdingsInSegment, mergedPriceLog, portfolioBySegment, realizedGains } from '../../utils/investments';
 
 const account: any = { id: 'a', name: 'Broker', type: 'Investment', symbol: 'VWCE', balance: 0, currency: 'EUR', subType: 'ETF' };
@@ -127,4 +127,29 @@ test('actual position and average cost survive an invalid sale and exclude futur
     const gains = realizedGains(trades, [], undefined, undefined, today);
     assert.equal(gains.total, 0);
     assert.deepEqual(gains.invalidSaleIds, ['X-2026-02-01']);
+});
+
+test('a full sale entered at the formerly displayed precision closes a fractional holding', () => {
+    const trades = [
+        buy('NKE', 0.5658, 63.82, '2025-12-31'),
+        { ...buy('NKE', 0.566, 39.32, '2026-05-04'), type: 'sell' },
+    ];
+    const overview = buildHoldingsOverview([], trades, [], { NKE: 31.46 });
+    assert.equal(overview.holdings[0].quantity, 0);
+    assert.equal(overview.totalCostBasis, 0);
+    assert.equal(overview.totalValue, 0);
+    const gains = realizedGains(trades);
+    assert.deepEqual(gains.invalidSaleIds, []);
+    assert.ok(Math.abs(gains.total - (0.566 * 39.32 - 0.5658 * 63.82)) < 1e-8);
+});
+
+test('lowercase ticker lookup handles a quote without an instrument type', async t => {
+    let requested = '';
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+        requested = new URL(url).searchParams.get('symbol') ?? '';
+        return Response.json({ symbol: 'NKE', name: 'Nike', currency: 'USD', exchange: 'NYSE' });
+    });
+    const metadata = await fetchSymbolMetadata(' nke ', 'test-key');
+    assert.equal(requested, 'NKE');
+    assert.equal(metadata?.type, 'Common Stock');
 });

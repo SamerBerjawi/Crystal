@@ -1,3 +1,4 @@
+import { exceedsAvailableShares } from './saleQuantity';
 import { actualAnalyticsTransactions } from './balanceEngine';
 import type { Currency, InvestmentTransaction, Transaction, Warrant } from '../types';
 import { safeAdd, safeMultiply, round2, toLocalISOString } from '../utils';
@@ -141,7 +142,7 @@ export const salesInRange = (
         const unitCost = trade.quantity > 0 ? value / trade.quantity : 0;
         lots.push({ quantity: trade.quantity, unitCost });
       } else {
-        if (trade.quantity > lots.reduce((sum, lot) => sum + lot.quantity, 0) + 1e-9) continue;
+        if (exceedsAvailableShares(trade.quantity, lots.reduce((sum, lot) => sum + lot.quantity, 0))) continue;
         let remaining = trade.quantity;
         let costBasis = 0;
         while (remaining > 1e-9 && lots.length > 0) {
@@ -181,7 +182,7 @@ export const salesInRange = (
       held.quantity = safeAdd(held.quantity, trade.quantity);
       held.cost = safeAdd(held.cost, value);
     } else {
-      if (trade.quantity > held.quantity + 1e-9) continue;
+      if (exceedsAvailableShares(trade.quantity, held.quantity)) continue;
       const average = held.quantity > 0 ? held.cost / held.quantity : 0;
       const costBasis = round2(Math.min(trade.quantity, held.quantity) * average);
       held.quantity = Math.max(0, held.quantity - trade.quantity);
