@@ -94,7 +94,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
   const update = (patch: Partial<typeof draft>) => setDraft(prev => ({ ...prev, ...patch }));
 
   const upperSymbol = draft.symbol.toUpperCase().trim();
-  const debouncedSymbol = useDebounce(draft.symbol, 600);
+  const debouncedSymbol = useDebounce(upperSymbol, 600);
   const investmentAccounts = useMemo(() => accounts.filter(account => account.type === 'Investment' && account.symbol), [accounts]);
   const existingAccount = investmentAccounts.find(account => account.symbol?.toUpperCase() === upperSymbol);
   const holding = holdings.find(item => item.symbol?.toUpperCase() === upperSymbol);
@@ -308,7 +308,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
               </div>
               <TextInput label="Name" value={draft.name} onChange={name => update({ name })} />
               <div className="grid grid-cols-2 gap-3">
-                <TextInput label="Quantity" inputMode="decimal" value={draft.quantity} onChange={quantity => update({ quantity })} help={holding ? `You hold ${held.toLocaleString()}.` : undefined} />
+                <TextInput label="Quantity" inputMode="decimal" value={draft.quantity} onChange={quantity => update({ quantity })} help={holding ? `You hold ${held.toLocaleString(undefined, { maximumFractionDigits: 20 })}.` : undefined} />
                 <AmountInput label="Price each" value={draft.price} onChange={price => update({ price })} />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -441,7 +441,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
         onClose={() => setCheckingSale(false)}
         onConfirm={() => { setCheckingSale(false); saveTrade(); }}
         title="Sell more than you hold?"
-        message={`You hold ${held.toLocaleString()}, and this sells ${draft.quantity}.`}
+        message={`You hold ${held.toLocaleString(undefined, { maximumFractionDigits: 20 })}, and this sells ${draft.quantity}.`}
         confirmLabel="Sell anyway"
       />
     </>

@@ -1,3 +1,4 @@
+import { exceedsAvailableShares } from './saleQuantity';
 import { Account, InvestmentTransaction, PriceHistoryEntry, Transaction, Warrant } from '../types';
 
 export interface HistoryHolding {
@@ -79,7 +80,7 @@ export function buildPortfolioHistory(args: PortfolioHistoryArgs): { date: strin
         while (eventIndex < events.length && dayOf(events[eventIndex].date) <= date) {
             const event = events[eventIndex++];
             const held = quantities.get(event.symbol) ?? 0;
-            if (event.type === 'sell' && event.quantity > held + 1e-9) continue;
+            if (event.type === 'sell' && exceedsAvailableShares(event.quantity, held)) continue;
             quantities.set(event.symbol, event.type === 'buy' ? held + event.quantity : Math.max(0, held - event.quantity));
             lastTrades.set(event.symbol, event);
         }

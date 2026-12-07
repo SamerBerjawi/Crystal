@@ -1,6 +1,7 @@
+import { exceedsAvailableShares } from './saleQuantity';
 import { BRAND_COLORS } from '../constants';
 import { Account, Currency, HoldingDistribution, HoldingSummary, HoldingsOverview, InvestmentSubType, InvestmentTransaction, PriceHistoryEntry, Warrant } from '../types';
-import { parseLocalDate, toLocalISOString } from '../utils';
+import { parseLocalDate, safeAdd, safeMultiply, toLocalISOString } from '../utils';
 
 const getTypeLabel = (holding: HoldingSummary) =>
     holding.type === 'Warrant' ? 'Warrants' : (holding.subType || 'Other');
@@ -105,7 +106,7 @@ export const buildHoldingsOverview = (
             
             const q = Number(tx.quantity) || 0;
             const p = Number(tx.price) || 0;
-            if (tx.type?.toLowerCase() === 'sell' && q > holding.quantity + 1e-9) return;
+            if (tx.type?.toLowerCase() === 'sell' && exceedsAvailableShares(q, holding.quantity)) return;
             if (!tx.isGrant && p > 0) {
                 const txCurr = tx.currency ?? 'EUR';
                 const holdCurr = currencyOf(tx.symbol);
@@ -286,11 +287,11 @@ export const realizedGains = (
             position.quantity += event.quantity;
             position.average = position.quantity > 0 ? total / position.quantity : 0;
         } else {
-            if (event.quantity > position.quantity + 1e-9) {
+            if (exceedsAvailableShares(event.quantity, position.quantity)) {
                 invalidSaleIds.push(event.id);
                 return;
             }
-            const gain = event.quantity * (priceEur - position.average);
+            const gain = safeAdd(safeMultiply(event.quantity, priceEur), -safeMultiply(Math.min(event.quantity, position.quantity), position.average));
             sales.push({
                 id: event.id, symbol, date: event.date, quantity: event.quantity, buyPrice: position.average, sellPrice: priceEur, gain,
                 gainPercent: position.average > 0 ? ((priceEur - position.average) / position.average) * 100 : 0,
