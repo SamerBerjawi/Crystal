@@ -121,7 +121,7 @@ Modes: manual (default for existing behavior): user manages estimate occurrences
 ### Phase 2 — Calendar 3.0, income and commitments
 
 - **P2-01 DONE — Calendar experience.** Preserve Calendar/Upcoming/Scheduled/Archive tabs; add day opening/closing balances, net and gross cash legs, income/outgoings, transfers and source/status layers. Calendar reads same event collection as Forecast, including explicit estimates, goals and future ledger events. Display original due vs expected vs paid dates; monthly/weekly/day, searchable filters, historical actual and pending layers. Do not hide linked items or double-count visual markers.
-- **P2-02 TODO — Common event detail and editor.** Shared accessible detail sheet from chart/calendar/goals/subscriptions/account views. Show source, actual/remaining, account/currency, due/expected date, allocation, override/lock, impact preview, applicable actions and source navigation. Date defer separate from changing contract; amount edit supports cents/local decimal separator. Preview single/future edits and preserve history.
+- **P2-02 IN PROGRESS — Common event detail and editor.** Shared accessible detail sheet from chart/calendar/goals/subscriptions/account views. Show source, actual/remaining, account/currency, due/expected date, allocation, override/lock, impact preview, applicable actions and source navigation. Date defer separate from changing contract; amount edit supports cents/local decimal separator. Preview single/future edits and preserve history.
 - **P2-03 TODO — Reconciliation Center.** Evidence-backed suggestions, ambiguity queue, manual matching/unmatching, multiple payments per obligation and one payment across obligations only with bounded allocations. Show forecast impact and ledger evidence; explain reopening after edits/reversals. Bulk preview, atomic or clearly resumable operations and safe undo. Preserve archived expired/waived/withheld tax terms; distinguish explicit manual resolution.
 - **P2-04 TODO — Overdue and commitments register.** All unresolved obligations accessible regardless of lookback; age buckets, outstanding amount, date uncertainty, optional expected date override, no repeated phantom recurring debt. Unknown-date liability as exposure, not arbitrary due date. Register installment schedules and existing authoritative loan/card/tax/invoice/trip commitments; source identity and dedupe. Archived items searchable and restorable where appropriate.
 - **P2-05 TODO — Income Intelligence.** Salary, bonus, holiday pay, annual additional salary, benefits, reimbursement, rent, refund, dividends, planned sale proceeds and credited interest; use existing recurring/bill adapters. User configures dates, net amounts, currency, account, certainty, delays, end date and effective changes. Detect possible income patterns for review only. No automatic tax, salary entitlement or dividend assumptions. Conditional inflows excluded or delayed in conservative scenario; no duplicated invoice/goal/ledger income.
@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done 2026-12-09; next P2-02); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slice 1, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -403,4 +403,21 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - **Slice 4.** Slices 1–3 committed as `3b7c13a1` on `feat/planning-3-0-calendar`. Calendar now has a Source layer (the same options and state as Upcoming) applied to the grid, week strip and day list. It also has a "Booked and pending" switch, on by default. For past and current days, the day panel lists the selected accounts' Ledger rows under "In the ledger" (`actualsOnDay`): booked rows follow the balance engine (split children, combined parents and pending rows are not counted as booked), and pending authorizations are badged separately. Future-dated booked rows stay in the projection list, so nothing shows twice. This covers posted recurring history: a paid instalment shows on its booked day even though the series has moved past it. Tests: `planning3Calendar` 7/7; `npm test` 900 tests, 889 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo): a €49 payment posted on Dec 2 shows as Booked there, today's opening cash dropped by the same €49 (€3,450.75 → €3,401.75), and Source "Cards" empties December while "Recurring" keeps the recurring items.
 - **Slice 5.** Month grid cells show "N booked · N pending" for past days in the selected accounts (`actualsByDay`, one pass per visible range, the same rules as `actualsOnDay`). These counts are also in each cell's accessible label. Desktop has a Month/Week switch: Week reuses the grid as one row, shows every item, and steps a week at a time ("Previous week" / "Next week"). The day panel is the day view. Tests: `planning3Calendar` 8/8; `npm test` 901 tests, 890 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo): Dec 2 reads "1 booked" in both views, and "Week of November 30, 2026" is reached by the arrow.
 - **P2-01 closed.** Every bullet in the requirement has an implementation and tests. Notes: text search stays on the Upcoming tab (the calendar has status, source and account filters). Explicit weekly estimates are ordinary recurring series today and already appear; the allowance type arrives with P3-03. Carried to the Phase 2 gate: phone and dark-mode screenshots of the new controls, and the Postgres Playwright run.
+
+### Phase 2 — P2-02 slice 1 (2026-12-09, uncommitted on `feat/planning-3-0-calendar`)
+
+- P2-01 committed as `3b7c13a1` and `58caad95`.
+- **P2-02 IN PROGRESS.** A shared event sheet, `components/EventDetailSheet.tsx`, built on a pure model, `describeOccurrence` in `utils/eventDetail.ts`. It shows:
+  - the source (series, bill, tax term, loan schedule, card statement, property) and its certainty
+  - the status (open, overdue, part paid, paid, skipped, left out, resolved without a transaction)
+  - the expected amount beside the source amount, and what is already paid
+  - principal and interest
+  - due, expected and paid dates
+  - the account and currency
+  - "Balance after" for the page's selected accounts
+  - forecast-only changes with date, reason and source conflicts.
+  Actions: Post payment (Calendar only), Adjust in forecast (the existing `RecurringOverrideModal`), Edit series or Edit bill (not for derived items), and Open account (loan, card or property, via the app's `pushState` + `popstate` pattern). It opens from a payment's name in Calendar rows (day panel, overdue list, Upcoming) and in Forecast's day panel.
+- Bug fixed (from slice 3): `occurrenceDates` fell back to the raw series date when there was no override, because `sourceValues` is only attached to overridden occurrences. So every weekend-shifted payment showed "due Sat, expected Mon". Without an override, due is now the occurrence's scheduled date. The editor's "(due …)" note now says "(moved from … by the weekend rule)".
+- Tests: `planning3EventDetail` 4/4, `planning3Calendar` 8/8 (one new case); `npm test` 905 tests, 894 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo): the sheet for "Luminus Green Power" shows the same facts and the same "Balance after" (€3,281.75) from Calendar and from Forecast. "Adjust in forecast" opens the editor.
+- Still open in P2-02: open the sheet from goals, subscriptions and account views; an impact preview inside the editor before saving; and previewing single vs. future-series edits.
 

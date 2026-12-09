@@ -10,6 +10,7 @@ import EditRecurrenceModal from '../components/EditRecurrenceModal';
 import OccurrenceRow, { SOURCE_LABEL, type OccurrenceActions } from '../components/OccurrenceRow';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
+import EventDetailSheet from '../components/EventDetailSheet';
 import ForecastChangesList from '../components/ForecastChangesList';
 import { applyOccurrenceAction } from '../utils/occurrenceOverrides';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
@@ -235,7 +236,9 @@ const SchedulePage: React.FC = () => {
     toast.success(isSkipped ? 'Skipped this one' : 'Back in the plan', { action: { label: 'Undo', onClick: () => saveRecurringOverride({ ...existing, recurringTransactionId: o.sourceId, originalDate: o.originalDate, isSkipped: !isSkipped }) } });
   };
 
+  const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
   const actions: OccurrenceActions = {
+    onOpen: setDetailItem,
     onPost: setPosting,
     onSkip: skip,
     onAdjust: setOverrideItem,
@@ -880,6 +883,19 @@ const SchedulePage: React.FC = () => {
           onEditSingle={() => { setOverrideItem(editChoice); setEditChoice(null); }}
           onEditFuture={editFuture}
           onEditSeries={() => { setEditingSeries(editChoice.series ?? null); setFormMode('recurring'); setEditChoice(null); }}
+        />
+      )}
+
+      {detailItem && (
+        <EventDetailSheet
+          occurrence={detailItem}
+          accountName={accountName}
+          transactionDate={transactionDate}
+          balanceAfter={projection.events.find(event => event.key === detailItem.key)?.balanceAfter}
+          onClose={() => setDetailItem(null)}
+          onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
+          onEditSource={o => { setDetailItem(null); actions.onEdit(o); }}
+          onPost={o => { setDetailItem(null); setPosting(o); }}
         />
       )}
 

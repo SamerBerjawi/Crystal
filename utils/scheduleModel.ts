@@ -1170,7 +1170,8 @@ export interface OccurrenceDates {
 
 /** Due, expected and paid dates of one occurrence, kept apart (P2-01). `transactionDate` looks up a linked Ledger row. */
 export const occurrenceDates = (o: Occurrence, transactionDate?: (id: string) => string | undefined): OccurrenceDates => ({
-  due: o.sourceValues?.date ?? o.originalDate,
+  // Without an override `date` is the scheduled date (after the weekend rule); `originalDate` is the raw series date.
+  due: o.sourceValues?.date ?? o.date,
   expected: o.date,
   paid: o.matchedTransactionId ? transactionDate?.(o.matchedTransactionId)?.slice(0, 10) : undefined,
   partial: !!o.allocatedAmount && o.status !== 'paid',

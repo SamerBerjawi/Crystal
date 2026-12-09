@@ -76,6 +76,9 @@ test('due, expected and paid dates stay separate on one occurrence', () => {
   // Weekend rule shifted the source date: due is the shifted source date, not the raw series date.
   const weekend = { ...base, originalDate: '2026-12-13', date: '2026-12-14', sourceValues: { amount: 300, date: '2026-12-14' } } as Occurrence;
   assert.equal(occurrenceDates(weekend).due, occurrenceDates(weekend).expected);
+  // Same without an override (sourceValues is only attached to overridden occurrences): no false "moved" note.
+  const shifted = { ...base, originalDate: '2026-12-13', date: '2026-12-14' } as Occurrence;
+  assert.deepEqual([occurrenceDates(shifted).due, occurrenceDates(shifted).expected], ['2026-12-14', '2026-12-14']);
   const paid = { ...base, status: 'paid', matchedTransactionId: 'tx9' } as Occurrence;
   assert.equal(occurrenceDates(paid, id => (id === 'tx9' ? '2026-12-14T00:00:00' : undefined)).paid, '2026-12-14');
   assert.equal(occurrenceDates({ ...base, allocatedAmount: 100 } as Occurrence).partial, true);

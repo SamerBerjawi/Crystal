@@ -25,6 +25,8 @@ export interface OccurrenceActions {
   onDelete: (o: Occurrence) => void;
   /** Forecast-only change of one occurrence (amount, date, account, leave out, resolve). Works for derived items too. */
   onAdjust?: (o: Occurrence) => void;
+  /** Open the shared event sheet (P2-02). */
+  onOpen?: (o: Occurrence) => void;
 }
 
 interface OccurrenceRowProps extends OccurrenceActions {
@@ -38,13 +40,16 @@ interface OccurrenceRowProps extends OccurrenceActions {
 }
 
 /** One payment or deposit: Post it, or open the menu for the rest (SCH-05, SCH-10 to SCH-13). */
-const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, transactionDate, onPost, onEdit, onSkip, onEndSeries, onExpire, onWithhold, onDelete, onAdjust }) => {
+const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, transactionDate, onPost, onEdit, onSkip, onEndSeries, onExpire, onWithhold, onDelete, onAdjust, onOpen }) => {
   const isSkipped = o.status === 'skipped';
   const isOverdue = o.status === 'overdue';
   const isWarrantTax = !!o.bill?.id?.startsWith('warrant-tax-');
   const signed = o.flow === 'in' ? o.amount : o.flow === 'out' ? -o.amount : o.amount;
   const account = o.flow === 'move' ? `${accountName(o.accountId) ?? 'External'} to ${accountName(o.toAccountId) ?? 'External'}` : accountName(o.accountId);
   const name = o.merchant || o.description;
+  const title = onOpen
+    ? <button type="button" onClick={() => onOpen(o)} className="cursor-pointer truncate text-left underline-offset-2 hover:underline" aria-label={`Details for ${name}`}>{name}</button>
+    : name;
   // Due, expected and paid dates stay separate: a moved payment keeps its due date (P2-01).
   const dates = occurrenceDates(o, transactionDate);
   const dateNote = [
@@ -89,7 +94,7 @@ const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountNam
           <div className="min-w-0 flex-1">
             <div className={cn('flex items-baseline justify-between gap-2', isSkipped && 'opacity-60')}>
               <span className={cn('type-body-strong truncate text-ink flex items-center gap-1.5', isSkipped && 'line-through')}>
-                {name}
+                {title}
                 {isOverdue && <Badge tone="attention" icon="alert-02" className="h-5 px-1.5 text-[11px] font-bold bg-amber/25 text-attention-text border border-amber/40">Overdue</Badge>}
               </span>
               {figure}
@@ -109,7 +114,7 @@ const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountNam
       <MerchantLogo name={name} size={36} className="shrink-0" />
       <div className={cn('min-w-0 flex-1', isSkipped && 'opacity-60')}>
         <p className="flex flex-wrap items-center gap-2">
-          <span className={cn('type-body-strong truncate text-ink', isSkipped && 'line-through')}>{name}</span>
+          <span className={cn('type-body-strong truncate text-ink', isSkipped && 'line-through')}>{title}</span>
           {isOverdue && <Badge tone="attention" icon="alert-02" className="bg-amber/25 text-attention-text border border-amber/40 font-bold">Overdue</Badge>}
           {isSkipped && <Badge tone="neutral">{o.suppressed ? 'Left out' : 'Skipped'}</Badge>}
           {o.manualResolution && <Badge tone="neutral">Resolved, no transaction</Badge>}

@@ -93,7 +93,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
             <span>From the source:</span>
             <span className="font-medium text-ink"><Amount value={source.amount} currency={o.currency} /></span>
             <span>on {longDay(source.date)}</span>
-            {source.date !== o.originalDate && <span>(due {longDay(o.originalDate)})</span>}
+            {source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the weekend rule)</span>}
             {existing && <Badge tone="neutral">Changed{existing.updatedAt ? `, ${new Date(existing.updatedAt).toLocaleDateString()}` : ''}</Badge>}
             {isSuppressed && <Badge tone="neutral">Left out</Badge>}
             {isResolved && <Badge tone="neutral">Resolved without transaction</Badge>}

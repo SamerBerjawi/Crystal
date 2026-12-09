@@ -1,0 +1,72 @@
+import { occurrenceDates, owningAccountId, type Occurrence, type OccurrenceDates } from './scheduleModel';
+
+/**
+ * What the shared event sheet shows for one planned payment (Planning 3.0 P2-02): where it comes from, how certain
+ * it is, its status, its amounts and dates side by side, and what the user changed in the forecast. Pure, so every
+ * page that opens the sheet (Calendar, Forecast) shows the same facts.
+ */
+export interface EventDetail {
+  sourceLabel: string;
+  /** contractual: loan, card, property, tax term. scheduled: user series or bill. */
+  certainty: 'contractual' | 'scheduled';
+  status: 'open' | 'overdue' | 'part paid' | 'paid' | 'skipped' | 'left out' | 'resolved without transaction';
+  dates: OccurrenceDates;
+  /** From the source record, before any forecast change. */
+  sourceAmount: number;
+  /** What the forecast counts now (what is still open after a part payment). */
+  expectedAmount: number;
+  /** Already settled by linked transactions. */
+  paidAmount: number;
+  /** Fields the user changed in the forecast only. */
+  changed: ('amount' | 'date' | 'account')[];
+  changedAt?: string;
+  reason?: string;
+  /** Source values that moved since the user changed them. */
+  conflicts: ('amount' | 'date' | 'accountId')[];
+  /** Derived payments: the account that owns the schedule (loan, card, property). */
+  sourceAccountId?: string;
+  principal?: number;
+  interest?: number;
+}
+
+const isTax = (o: Occurrence) => !!o.bill?.id?.startsWith('warrant-tax-');
+
+const SOURCE_LABEL: Record<Occurrence['source'], string> = {
+  recurring: 'Recurring series',
+  bill: 'One-time bill',
+  loan: 'Loan schedule',
+  card: 'Card statement',
+  property: 'Property cost',
+};
+
+export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string) => string | undefined): EventDetail => {
+  const dates = occurrenceDates(o, transactionDate);
+  const ov = o.override;
+  const status: EventDetail['status'] =
+    o.status === 'skipped' ? (o.suppressed ? 'left out' : 'skipped')
+      : o.manualResolution ? 'resolved without transaction'
+        : o.status === 'paid' ? 'paid'
+          : dates.partial ? 'part paid'
+            : o.status === 'overdue' ? 'overdue'
+              : 'open';
+  return {
+    sourceLabel: isTax(o) ? 'Tax payment term' : SOURCE_LABEL[o.source],
+    certainty: isTax(o) || o.source === 'loan' || o.source === 'card' || o.source === 'property' ? 'contractual' : 'scheduled',
+    status,
+    dates,
+    sourceAmount: o.sourceValues?.amount ?? o.originalAmount ?? o.amount,
+    expectedAmount: o.amount,
+    paidAmount: o.allocatedAmount ?? 0,
+    changed: [
+      ...(ov?.amount !== undefined ? ['amount' as const] : []),
+      ...(ov?.date ? ['date' as const] : []),
+      ...(ov?.accountId ? ['account' as const] : []),
+    ],
+    changedAt: ov?.updatedAt,
+    reason: ov?.reason || undefined,
+    conflicts: o.conflicts ?? [],
+    sourceAccountId: o.series ? owningAccountId(o.series) : undefined,
+    principal: o.principalAmount,
+    interest: o.interestAmount,
+  };
+};

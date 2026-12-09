@@ -25,13 +25,15 @@ interface ForecastDayPanelProps {
   onSkip?: (event: ForecastEvent) => void;
   onWithhold?: (event: ForecastEvent) => void;
   onAdd: () => void;
+  /** Open the shared event sheet for a scheduled or derived payment (P2-02). */
+  onDetails?: (event: ForecastEvent) => void;
 }
 
 const fullDate = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const movable = (event: ForecastEvent) => (event.kind === 'recurring' || event.kind === 'bill') && !event.occurrence?.isReadOnly;
 
 /** A day or a bubble: what happens, what it leaves you with, and a date field to move it (FCT-05). */
-const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balance, title, nextIncomeDate, onClose, onEdit, onMove, onSkip, onWithhold, onAdd }) => {
+const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balance, title, nextIncomeDate, onClose, onEdit, onMove, onSkip, onWithhold, onAdd, onDetails }) => {
   const net = events.reduce((sum, event) => sum + event.amount, 0);
   return (
     <SidePanel
@@ -52,7 +54,9 @@ const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balan
             <li key={event.key} className="rounded-[var(--radius-lg)] bg-inset p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="type-body-strong truncate text-ink">{event.description}</p>
+                  {onDetails && event.occurrence
+                    ? <button type="button" onClick={() => onDetails(event)} aria-label={`Details for ${event.description}`} className="type-body-strong block max-w-full cursor-pointer truncate text-left text-ink underline-offset-2 hover:underline">{event.description}</button>
+                    : <p className="type-body-strong truncate text-ink">{event.description}</p>}
                   <p className="type-caption mt-0.5 flex flex-wrap items-center gap-1.5 text-muted">
                     {KIND_LABEL[event.kind]}
                     {event.overdue && <Badge tone="attention">Overdue</Badge>}

@@ -1,0 +1,101 @@
+import React from 'react';
+import { getMainCurrency, parseLocalDate } from '../utils';
+import type { Occurrence } from '../utils/scheduleModel';
+import { describeOccurrence } from '../utils/eventDetail';
+import { Button } from './ui/Actions';
+import { Badge } from './ui/Display';
+import { Amount } from './ui/Money';
+import { SidePanel } from './ui/Overlays';
+
+interface EventDetailSheetProps {
+  occurrence: Occurrence;
+  accountName: (id?: string) => string | undefined;
+  transactionDate?: (id: string) => string | undefined;
+  /** Projected total of the page's selected accounts after this payment, if the page has a projection. */
+  balanceAfter?: number;
+  onClose: () => void;
+  /** Forecast-only change (amount, date, account, skip, leave out, resolve, reset). Works for derived items too. */
+  onAdjust: (o: Occurrence) => void;
+  /** Change the source record (series or bill). Not offered for derived payments. */
+  onEditSource?: (o: Occurrence) => void;
+  /** Post a real transaction for it (Ledger write). */
+  onPost?: (o: Occurrence) => void;
+}
+
+const longDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
+const openAccount = (accountId: string) => {
+  window.history.pushState(null, '', `/accounts/${encodeURIComponent(accountId)}`);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+};
+
+const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+  <div className="flex items-baseline justify-between gap-3 py-2">
+    <dt className="type-caption text-muted">{label}</dt>
+    <dd className="type-body text-right text-ink">{children}</dd>
+  </div>
+);
+
+/**
+ * One planned payment, the same on every page (Planning 3.0 P2-02): where it comes from, its status, due and expected
+ * and paid dates, source and forecast amounts side by side, what was changed, and the actions that fit it.
+ */
+const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, onClose, onAdjust, onEditSource, onPost }) => {
+  const d = describeOccurrence(o, transactionDate);
+  const sign = o.flow === 'in' ? 1 : -1;
+  const isClosed = d.status === 'paid' || d.status === 'skipped' || d.status === 'left out' || d.status === 'resolved without transaction';
+  const account = o.flow === 'move'
+    ? `${accountName(o.accountId) ?? 'External'} to ${accountName(o.toAccountId) ?? 'External'}`
+    : accountName(o.accountId) ?? 'No account';
+
+  return (
+    <SidePanel
+      isOpen
+      onClose={onClose}
+      title={o.merchant || o.description}
+      description={`${d.sourceLabel}, ${d.certainty === 'contractual' ? 'set by the contract or account' : 'planned by you'}`}
+      footer={
+        <div className="flex flex-wrap gap-2">
+          {onPost && !isClosed && !o.isReadOnly && <Button onPress={() => onPost(o)}>Post payment</Button>}
+          <Button variant="secondary" onPress={() => onAdjust(o)}>Adjust in forecast</Button>
+          {onEditSource && !o.isReadOnly && <Button variant="ghost" onPress={() => onEditSource(o)}>{o.source === 'recurring' ? 'Edit series' : 'Edit bill'}</Button>}
+          {d.sourceAccountId && <Button variant="ghost" onPress={() => { onClose(); openAccount(d.sourceAccountId!); }}>Open account</Button>}
+        </div>
+      }
+    >
+      <div className="mb-3 flex flex-wrap gap-1.5">
+        <Badge tone={d.status === 'overdue' ? 'attention' : d.status === 'paid' ? 'positive' : 'neutral'}>{d.status[0].toUpperCase() + d.status.slice(1)}</Badge>
+        {d.changed.length > 0 && <Badge tone="neutral">Changed in forecast</Badge>}
+        {d.conflicts.length > 0 && <Badge tone="attention">Source changed</Badge>}
+      </div>
+
+      <dl className="divide-y divide-line">
+        <Row label={d.changed.includes('amount') ? 'Expected (your change)' : 'Expected'}><Amount value={sign * d.expectedAmount} currency={o.currency} /></Row>
+        {(d.changed.includes('amount') || d.sourceAmount !== d.expectedAmount) && <Row label="From the source"><Amount value={sign * d.sourceAmount} currency={o.currency} /></Row>}
+        {d.paidAmount > 0 && <Row label="Already paid"><Amount value={d.paidAmount} currency={o.currency} /></Row>}
+        {d.principal !== undefined && d.interest !== undefined && (
+          <Row label="Principal / interest"><Amount value={d.principal} currency={o.currency} /> / <Amount value={d.interest} currency={o.currency} /></Row>
+        )}
+        <Row label="Due">{longDay(d.dates.due)}</Row>
+        {d.dates.expected !== d.dates.due && <Row label="Expected on">{longDay(d.dates.expected)}</Row>}
+        {d.dates.paid && <Row label="Paid on">{longDay(d.dates.paid)}</Row>}
+        <Row label="Account">{account}{d.changed.includes('account') ? ' (your change)' : ''}</Row>
+        <Row label="Currency">{o.currency}</Row>
+        {balanceAfter !== undefined && !isClosed && <Row label="Balance after (selected accounts)"><Amount value={balanceAfter} currency={getMainCurrency()} /></Row>}
+      </dl>
+
+      {(d.changed.length > 0 || d.reason) && (
+        <p className="type-caption mt-3 text-muted">
+          Changed in the forecast only{d.changedAt ? ` on ${new Date(d.changedAt).toLocaleDateString()}` : ''}{d.reason ? `: ${d.reason}` : ''}. The {o.source === 'recurring' ? 'series' : 'source record'} and your transactions are unchanged.
+        </p>
+      )}
+      {d.conflicts.length > 0 && (
+        <p className="type-caption mt-2 text-attention-text">The source changed since your edit ({d.conflicts.join(', ')}). Your values still apply; reset them under Adjust in forecast.</p>
+      )}
+      {d.status === 'resolved without transaction' && (
+        <p className="type-caption mt-2 text-muted">Marked as settled by hand. No transaction was recorded, so no cash moved in Crystal.</p>
+      )}
+    </SidePanel>
+  );
+};
+
+export default EventDetailSheet;
