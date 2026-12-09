@@ -2,6 +2,7 @@
  * Accounts & Transactions 3.0 Phase 4 on a real backend, synthetic data only.
  * - AT-406 (ACC-10): deleting an account says what goes, what stays and what is unlinked, then does exactly that.
  * - AT-401 (D-AT-08): a closed account with money left gets its own group and counts in the totals.
+ * - AT-402/403/404/405: inclusion and share, pending apart, Transfer and Review on the account, dated interest rates.
  */
 import { test, expect, goTo, serverData, waitForSave } from '../fixtures/test';
 import type { Page } from '@playwright/test';
@@ -18,6 +19,7 @@ const TRANSACTIONS = [
   { id: 'qa-out', accountId: 'qa-old', date: '2026-11-02', description: 'QA move', amount: -50, currency: 'EUR', type: 'expense', category: 'Transfer', transferId: 'qa-t' },
   { id: 'qa-in', accountId: 'acc-checking', date: '2026-11-02', description: 'QA move', amount: 50, currency: 'EUR', type: 'income', category: 'Transfer', transferId: 'qa-t' },
   { id: 'qa-pending', accountId: 'acc-checking', date: '2026-12-08', description: 'QA pending coffee', amount: -4.2, currency: 'EUR', type: 'expense', category: 'Coffee', isPending: true },
+  { id: 'qa-uncat', accountId: 'qa-joint', date: '2026-12-01', description: 'QA unsorted', amount: -12, currency: 'EUR', type: 'expense', category: '' },
   { id: 'qa-own', accountId: 'qa-old', date: '2026-11-03', description: 'QA interest', amount: 1.5, currency: 'EUR', type: 'income', category: 'Interest' },
 ];
 
@@ -95,6 +97,29 @@ test('AT-402/403 separate inclusion switches and a share change only net worth; 
 });
 
 // Opt-in visual evidence: AT3_SHOTS=<folder>
+test('AT-404/405 interest paid apart from estimate; a rate change is dated; Transfer and Review from the account', async ({ authedPage: page, user }) => {
+  await seed(user);
+  await goTo(page, '/accounts/qa-old');
+  await expect(page.getByText('Interest paid this year')).toBeVisible();
+  await accountAction(page, /^edit$/i);
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Interest rate (APY %)').fill('3');
+  const saved = waitForSave(page);
+  await dialog.getByRole('button', { name: /^save/i }).last().click();
+  expect((await saved).status()).toBe(200);
+  await expect.poll(async () => {
+    const old = (await serverData(user)).accounts.find((a: { id: string }) => a.id === 'qa-old');
+    return [old?.apy, old?.rateHistory?.length, old?.rateHistory?.at(-1)?.apy];
+  }).toEqual([3, 1, 3]);
+
+  await goTo(page, '/accounts/qa-joint');
+  await accountAction(page, /^transfer$/i);
+  await expect(page.getByRole('dialog').last()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await accountAction(page, /^review 1$/i);
+  await expect(page).toHaveURL(/\/transactions.*review/);
+});
+
 test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
   const dir = process.env.AT3_SHOTS;
   test.skip(!dir || (page.viewportSize()?.width ?? 0) < 1024, 'set AT3_SHOTS to a folder to capture screenshots');
@@ -117,6 +142,7 @@ test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
       await page.getByRole('dialog').getByLabel('Your share (%)').evaluate(el => el.scrollIntoView({ block: 'center' }));
       await settle(); await shot('account-form-counts-in');
       await page.keyboard.press('Escape'); await settle();
+      await goTo(page, '/accounts/qa-old'); await page.getByText('Interest paid this year').first().waitFor(); await settle(); await shot('account-savings-workspace');
     }
   }
 });

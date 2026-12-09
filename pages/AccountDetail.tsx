@@ -19,6 +19,8 @@ import { toast } from 'sonner';
 import PageSkeleton from '../components/PageSkeleton';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { valueAfterValuationChange } from '../utils/accountDetailModel';
+import { isUnreviewedSync } from '../utils/syncedReviewModel';
+import { isUncategorised } from '../utils/overviewSummary';
 
 const AccountPanels = lazyWithRetry(() => import('../components/AccountPanels'));
 
@@ -100,6 +102,9 @@ const AccountDetail: React.FC<{
         updateBalance: boolean;
         targetAccountIds?: string[];
     } | null>(null);
+
+    // AT-404: rows from this account waiting in the Queue (newly synced or without a category).
+    const reviewCount = useMemo(() => transactions.filter(tx => tx.accountId === account.id && (isUnreviewedSync(tx) || isUncategorised(tx))).length, [transactions, account.id]);
 
     const handleOpenTransactionModal = (tx?: Transaction) => {
         setEditingTransaction(tx || null);
@@ -486,6 +491,9 @@ const AccountDetail: React.FC<{
                     showBalanceAdjustments={showBalanceAdjustments}
                     onTransactionClick={handleTransactionClick}
                     onAddTransaction={() => handleOpenTransactionModal()}
+                    onAddTransfer={account.status !== 'closed' ? () => { setEditingTransaction(null); setInitialModalState({ type: 'transfer', from: account.id }); setTransactionModalOpen(true); } : undefined}
+                    reviewCount={reviewCount}
+                    onOpenReview={() => { setViewingAccountId(null); setCurrentPage('Transactions', 'review'); }}
                     onAdjustBalance={handleOpenAdjustModal}
                     onBack={handleBack}
                     onOpenAccount={handleOpenLinkedAccount}

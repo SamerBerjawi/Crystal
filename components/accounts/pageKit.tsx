@@ -16,6 +16,11 @@ export interface AccountPanelProps {
   showBalanceAdjustments: boolean;
   onTransactionClick: (tx: DisplayTransaction) => void;
   onAddTransaction: () => void;
+  /** AT-404: record a transfer out of this account. */
+  onAddTransfer?: () => void;
+  /** AT-404: this account's rows waiting in the Queue, and the way there. */
+  reviewCount?: number;
+  onOpenReview?: () => void;
   onAdjustBalance: () => void;
   onBack: () => void;
   onOpenAccount: (id: string) => void;
@@ -45,6 +50,8 @@ export const pct = (value: number, digits = 0) => `${Number.isFinite(value) ? va
 export const daysUntil = (date: Date, today = new Date()) => Math.round((new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86_400_000);
 
 export const commonActions = (props: AccountPanelProps, withAdjust = true): ShellAction[] => [
+  ...(props.reviewCount && props.onOpenReview ? [{ id: 'review', label: `Review ${props.reviewCount}`, icon: 'tick-02', onPress: props.onOpenReview }] : []),
+  ...(props.onAddTransfer ? [{ id: 'transfer', label: 'Transfer', icon: 'arrow-data-transfer-horizontal', onPress: props.onAddTransfer }] : []),
   ...(props.onSync ? [{ id: 'sync', label: 'Sync', icon: 'refresh', onPress: props.onSync }] : []),
   ...(props.onEditAccount ? [{ id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onPress: props.onEditAccount }] : []),
   ...(withAdjust ? [{ id: 'adjust', label: 'Adjust balance', icon: 'sliders-horizontal', onPress: props.onAdjustBalance }] : []),

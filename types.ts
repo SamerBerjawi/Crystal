@@ -83,6 +83,8 @@ export interface Account {
   accountNumber?: string; // IBAN or local account number
   routingNumber?: string; // BIC, SWIFT, Sort Code, or Routing Number
   apy?: number; // Annual Percentage Yield for savings
+  /** AT-405: the rate from each date on, oldest first; `apy` is the latest. Recorded when you change the rate. */
+  rateHistory?: { from: string; apy: number }[];
   openingDate?: string; // Date account was opened
   /** A fixed term (a bill, bond or term deposit) ends on this date, and the money is paid out or rolled into a new term. */
   maturityDate?: string;

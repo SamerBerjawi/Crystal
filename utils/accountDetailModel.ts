@@ -261,6 +261,20 @@ export interface SavingsMonthYieldPoint {
  * Monthly rate for an APY (effective annual yield, in %): (1 + APY)^(1/12) − 1.
  * APY / 12 compounded monthly overstates growth (5 % → 5.12 % a year).
  */
+/** AT-405: the rate in effect on a day: the latest dated entry on or before it, else today's `apy`. */
+export const apyOn = (account: Pick<Account, 'apy' | 'rateHistory'>, day: string): number => {
+  const entries = (account.rateHistory ?? []).filter(entry => entry.from <= day).sort((a, b) => a.from.localeCompare(b.from));
+  return entries.length ? entries[entries.length - 1].apy : (account.apy ?? 0);
+};
+
+/** Today's rate becomes a dated entry when it changes, so earlier months keep the rate they earned. */
+export const withRateChange = (previous: Pick<Account, 'apy' | 'rateHistory'> | undefined, nextApy: number | undefined, today: string) => {
+  const before = previous?.apy;
+  if (!previous || nextApy === undefined || nextApy === before) return previous?.rateHistory;
+  const history = previous.rateHistory?.length ? previous.rateHistory : before !== undefined ? [{ from: '0000-01-01', apy: before }] : [];
+  return [...history.filter(entry => entry.from !== today), { from: today, apy: nextApy }];
+};
+
 export function monthlyRateFromApy(apyPct: number): number {
   const apy = Math.max(0, apyPct || 0) / 100;
   return apy > 0 ? Math.pow(1 + apy, 1 / 12) - 1 : 0;
@@ -383,8 +397,10 @@ export function computeSavingsAccountMetrics(
 
     const avgActiveBalance = activeDays > 0 ? sumDailyBal / activeDays : 0;
     const activeMonthFraction = activeDays / daysInMonth;
-    const accruedInterest = apy > 0 && activeDays > 0
-      ? safeRound(avgActiveBalance * monthlyRate * activeMonthFraction, 2)
+    // AT-405: each month earns at the rate it had, not today's.
+    const monthApy = apyOn(account, toLocalISOString(monthStart));
+    const accruedInterest = monthApy > 0 && activeDays > 0
+      ? safeRound(avgActiveBalance * monthlyRateFromApy(monthApy) * activeMonthFraction, 2)
       : 0;
 
     // Full-month projected interest for the current month (or historical month if active)

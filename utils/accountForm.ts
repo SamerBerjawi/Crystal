@@ -1,4 +1,5 @@
 import { getMainCurrency, toLocalISOString } from '../utils';
+import { withRateChange } from './accountDetailModel';
 import { countsIn } from './accountScope';
 import { parseAmountInput } from './scheduleModel';
 import { v4 as uuidv4 } from 'uuid';
@@ -194,6 +195,7 @@ export function buildAccount(draft: AccountDraft, { base, isComputed }: BuildOpt
     accountNumber: text(draft.accountNumber),
     routingNumber: text(draft.routingNumber),
     apy: num(draft.apy),
+    rateHistory: withRateChange(base, num(draft.apy), toLocalISOString(new Date())),
     openingDate: draft.openingDate || undefined,
     maturityDate: ['Savings', 'Investment'].includes(type) && draft.maturityDate ? draft.maturityDate : undefined,
     rollsOver: ['Savings', 'Investment'].includes(type) && draft.maturityDate && draft.rollsOver ? true : undefined,

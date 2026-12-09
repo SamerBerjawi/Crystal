@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import type { Account, Category, Transaction } from '../../types';
-import { flattenCategories, getCreditCardStatementDetails, parseLocalDate, safeAdd, safeRound } from '../../utils';
+import { flattenCategories, formatCurrency, getCreditCardStatementDetails, parseLocalDate, safeAdd, safeRound } from '../../utils';
 import { accountHasCard, computeAccountDisplayBalance, isMealVoucherAccount, topMerchantsThisMonth } from '../../utils/accountsModel';
 import { computeOperatingAccountMetrics, computeSavingsAccountMetrics, isSavingsInterestTransaction } from '../../utils/accountDetailModel';
 import { dailyBalanceHistory, isoMonth, lastMonths, monthLabel, monthlyBalanceHistory, monthlyFlows, splitByLabel, statementPeriodFor } from '../../utils/accountPagesModel';
@@ -278,7 +278,8 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
       value={page.todayBalance}
       heroNote={savings.apy > 0 ? `${savings.apy}% APY · about ${Math.round(savings.projectedMonthlyInterest)} ${account.currency} a month in interest` : 'No interest rate set'}
       kpis={[
-        { label: 'Interest this year', value: money(savings.totalInterestYTD, account) },
+        // AT-405: what the bank paid, apart from the estimate of what has built up since and isn't in the balance yet.
+        { label: 'Interest paid this year', value: money(savings.recordedInterestYTD, account), context: savings.accruedInterestYTD > 0 ? `Plus about ${formatCurrency(savings.accruedInterestYTD, account.currency)} earned, not paid yet` : undefined },
         { label: 'Saved this year', value: money(savedThisYear, account), context: 'Deposits less withdrawals' },
         { label: 'In 12 months', value: money(chart.inAYear, account), context: 'At this pace and rate' },
         maturity ? { label: 'Matures', value: shortDay(maturity), context: maturityDays !== null && maturityDays >= 0 ? `In ${maturityDays} days` : 'Matured' } : { label: 'Growth, 90 days', value: savings.growthIndexLabel },
