@@ -139,7 +139,8 @@ export const ReviewProvider: React.FC<{
 
   const value = useMemo<ReviewContextValue>(() => {
     const likelyTransfers = transfers.filter(item => item.matchScore >= HIGH_CONFIDENCE);
-    const likelyBills = billMatches.filter(item => item.matchScore >= HIGH_CONFIDENCE);
+    // A payment that fits two planned items about equally is never approved in bulk (P2-03).
+    const likelyBills = billMatches.filter(item => item.matchScore >= HIGH_CONFIDENCE && !item.alternatives?.length);
     return {
       transfers,
       billMatches,

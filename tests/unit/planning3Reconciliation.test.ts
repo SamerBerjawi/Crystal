@@ -163,3 +163,27 @@ test('P2-03 posting part of a recurring payment keeps the rest open; a second po
   assert.equal(both.find(o => o.originalDate === '2026-12-07'), undefined, 'settled, so no longer listed');
   assert.equal(coversOccurrence({ amount: 120 }, -119.995), true);
 });
+
+test('P2-03 ambiguity: a payment that fits two series about equally carries the other as an alternative', async () => {
+  const { findSyncedBillMatches, AMBIGUITY_MARGIN } = await import('../../hooks/useSyncedBillMatcher');
+  const s1: RecurringTransaction = { id: 's1', accountId: 'chk', description: 'Gym', merchant: 'Gym', amount: 30, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-01-05', nextDueDate: '2026-12-05', weekendAdjustment: 'on' };
+  const s2: RecurringTransaction = { ...s1, id: 's2', description: 'Gym (partner)' };
+  const power: RecurringTransaction = { ...s1, id: 'power', description: 'Power Co', merchant: 'Power Co', amount: 120 };
+  const gymTx = pay('g', 30, '2026-12-05', { merchant: 'Gym', description: 'Gym' });
+  const powerTx = pay('p', 120, '2026-12-05', { merchant: 'Power Co', description: 'Power Co' });
+
+  const [tie] = findSyncedBillMatches([gymTx], [s1, s2], [], [], undefined, TODAY);
+  assert.ok(tie, 'a suggestion is still made');
+  assert.equal(tie.alternatives?.length, 1);
+  assert.ok(Math.abs(tie.matchScore - tie.alternatives![0].score) <= AMBIGUITY_MARGIN);
+  assert.notEqual(tie.alternatives![0].id, tie.id);
+
+  const [clear] = findSyncedBillMatches([powerTx], [s1, s2, power], [], [], undefined, TODAY);
+  assert.equal(clear.recurringItem?.id, 'power');
+  assert.equal(clear.alternatives, undefined);
+
+  // A pairing the user dismissed is not offered as an alternative.
+  const other = tie.alternatives![0].id;
+  const [afterDismiss] = findSyncedBillMatches([gymTx], [s1, s2], [], [other], undefined, TODAY);
+  assert.equal(afterDismiss.alternatives, undefined);
+});

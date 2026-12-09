@@ -303,6 +303,11 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
                             />
                           </span>
                         </div>
+                        {item.match.alternatives?.length ? (
+                          <p className="type-caption mt-2 text-attention-text" role="note">
+                            Also fits {item.match.alternatives.map(alt => `the ${alt.itemType === 'bill' ? 'bill' : 'recurring item'} ${alt.name} (${day(alt.date)})`).join(', ')}. Not included in Approve likely: check it, or dismiss it and match it from the Calendar.
+                          </p>
+                        ) : null}
                       </div>
                     </div>
                   )}

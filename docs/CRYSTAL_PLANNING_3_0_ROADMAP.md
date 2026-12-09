@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–4, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–5, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -458,4 +458,12 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - **Slice 4: posting part of a recurring payment.** Slice 3 committed as `af15c560`. `coversOccurrence(o, paid)` in `utils/scheduleModel.ts` is the one rule both "Post payment" and Match now use: the series moves to its next due date only when the payment covers what is still open (`o.amount`, the remainder once part paid). Otherwise the posted transaction stays linked to that occurrence (`recurringSourceId` + `recurringOccurrenceDate`), and the engine's pass 1 adds the parts together.
 - Tests: `planning3Reconciliation` 12/12 (€40 of €120 leaves €80 open; a second €80 post settles it; the 0.01 tolerance); `npm test` 914 tests, 904 pass, 0 fail, 10 todo; lint passes.
 - Browser (1440, demo): FitLife (overdue €45) → Post payment €20 → still listed, "Part paid, Expected −€25.00, Already paid €20.00". Post payment again → form prefilled €25.00 → Save → December leaves the open list, Dec 7 shows "2 booked", and January 5 FitLife is still scheduled.
+- **Slice 5: ambiguity in the bank-sync suggestions.** Slice 4 committed as `5d0cabb8`. The synced matcher (`hooks/useSyncedBillMatcher.ts`) kept only the best-scoring candidate, and a tie went to list order without telling anyone.
+  - Its scoring moved unchanged into an exported pure function, `findSyncedBillMatches`, so it can be tested. The hook now calls it.
+  - Every candidate that clears the minimum score is recorded. Ones within `AMBIGUITY_MARGIN` (5 points) of the best are attached as `alternatives`; dismissed pairings are excluded.
+  - Pending matches shows "Also fits the bill / recurring item X (date)" on such a card, and "Approve likely" (`contexts/ReviewContext.tsx`, one line) skips them, so a coin flip is never bulk-approved. The single "Match as paid" and "Not this bill" actions are unchanged; the manual Match in the Calendar sheet is the way to pick the other item.
+  - **Merge note:** the main checkout has uncommitted A&T 3.0 edits to `ReviewContext.tsx` in the hunks around the changed `likelyBills` line, so merging the two will need a small conflict resolution there.
+- Tests: `planning3Reconciliation` 13/13 (a tie carries the other series within 5 points; a clear match has none; a dismissed pairing is not offered); `npm test` 915 tests, 905 pass, 0 fail, 10 todo; lint passes.
+- Browser (1440, demo): synthetic one-time bill "Luminus Green Power" €120 due Dec 7 beside the recurring one, plus a synthetic €120 "Luminus Green Power" expense on Dec 7. Dashboard → "Bills to match" → the card reads "Likely, 100%" with "Also fits the recurring item Luminus Green Power (Dec 7, 2026)…", and there is no "Approve likely" button.
+- Seen in passing (existing behaviour, not changed): the synced matcher scores against a series' nearest due date, not its open occurrences, so it can suggest a payment for a cycle that is already settled (FitLife Dec 7 was offered the €45 after it was fully posted). It belongs with P2-03's "reopening after edits" item or P4-06.
 
