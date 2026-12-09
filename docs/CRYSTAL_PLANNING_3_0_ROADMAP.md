@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–5, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–6, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -465,5 +465,8 @@ Current branch/commit and base; task status changes; reproducible test commands;
   - **Merge note:** the main checkout has uncommitted A&T 3.0 edits to `ReviewContext.tsx` in the hunks around the changed `likelyBills` line, so merging the two will need a small conflict resolution there.
 - Tests: `planning3Reconciliation` 13/13 (a tie carries the other series within 5 points; a clear match has none; a dismissed pairing is not offered); `npm test` 915 tests, 905 pass, 0 fail, 10 todo; lint passes.
 - Browser (1440, demo): synthetic one-time bill "Luminus Green Power" €120 due Dec 7 beside the recurring one, plus a synthetic €120 "Luminus Green Power" expense on Dec 7. Dashboard → "Bills to match" → the card reads "Likely, 100%" with "Also fits the recurring item Luminus Green Power (Dec 7, 2026)…", and there is no "Approve likely" button.
-- Seen in passing (existing behaviour, not changed): the synced matcher scores against a series' nearest due date, not its open occurrences, so it can suggest a payment for a cycle that is already settled (FitLife Dec 7 was offered the €45 after it was fully posted). It belongs with P2-03's "reopening after edits" item or P4-06.
+- ~~Seen in passing: the synced matcher can suggest a payment for a cycle that is already settled~~: fixed in slice 6.
+- **Slice 6: no suggestions for settled cycles.** Slice 5 committed as `1549175c`. `getClosestRecurringDueDate` now considers only cycle dates on or after the series' `nextDueDate`. Earlier cycles are paid, skipped or posted, since `nextDueDate` only moves on once a cycle is covered (slice 4). `nextDueDate` is always in the list, so an overdue or part-paid cycle is still matchable.
+- Tests: `planning3Reconciliation` 14/14. The new case fails without the change (checked by reverting it) and passes with it; while December is open, the same payment is still suggested for it. `npm test` 916 tests, 906 pass, 0 fail, 10 todo; lint passes.
+- Browser (demo, state from slice 5): "Bills to match" went from 2 to 1. The €45 suggestion for FitLife's settled December is gone, and the Luminus tie (part paid, so still open) remains.
 

@@ -187,3 +187,14 @@ test('P2-03 ambiguity: a payment that fits two series about equally carries the 
   const [afterDismiss] = findSyncedBillMatches([gymTx], [s1, s2], [], [other], undefined, TODAY);
   assert.equal(afterDismiss.alternatives, undefined);
 });
+
+test('P2-03 bank sync never suggests a payment for a cycle that is already settled', async () => {
+  const { findSyncedBillMatches } = await import('../../hooks/useSyncedBillMatcher');
+  // December was posted, so the series has moved on to January.
+  const fit: RecurringTransaction = { id: 'fit', accountId: 'chk', description: 'FitLife', merchant: 'FitLife', amount: 45, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-01-07', nextDueDate: '2027-01-07', weekendAdjustment: 'on' };
+  const lateDecember = pay('x', 45, '2026-12-08', { merchant: 'FitLife', description: 'FitLife' });
+  assert.deepEqual(findSyncedBillMatches([lateDecember], [fit], [], [], undefined, TODAY), []);
+  // While December is still open, the same payment is suggested for it.
+  const [open] = findSyncedBillMatches([lateDecember], [{ ...fit, nextDueDate: '2026-12-07' }], [], [], undefined, TODAY);
+  assert.equal(open?.matchedDate, '2026-12-07');
+});

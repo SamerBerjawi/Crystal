@@ -166,8 +166,11 @@ function getClosestRecurringDueDate(rt: RecurringTransaction, txDate: Date): { t
   }
 
   // Include weekend-adjusted versions of candidate dates if weekend strategy is active
+  // Cycles before `nextDueDate` are already paid, skipped or posted: a payment is never suggested for them (P2-03).
+  // `nextDueDate` itself is in the list, so there is always at least one open cycle.
+  const openDates = rawDates.filter(d => d.getTime() >= rtNextDate.getTime());
   const datesToCheck: Date[] = [];
-  for (const d of rawDates) {
+  for (const d of openDates) {
     datesToCheck.push(d);
     if (rt.weekendAdjustment && rt.weekendAdjustment !== 'on') {
       const adjStr = adjustDateForWeekend(toLocalISOString(d), rt.weekendAdjustment);
