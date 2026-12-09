@@ -242,8 +242,10 @@ test.describe('W18 Filter & export', () => {
     await goTo(page, '/transactions');
     const dl = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Export', exact: true }).click();
+    // AT-307: Export asks what to save; "Rows shown" is what it used to do.
+    await page.getByRole('menuitem', { name: /^Rows shown/ }).click();
     const file = await dl;
-    expect(file.suggestedFilename()).toMatch(/\.csv$/);
+    expect(file.suggestedFilename()).toMatch(/^crystal-transactions-visible-.*\.csv$/);
     const body = await (await file.createReadStream())!.toArray().then(c => Buffer.concat(c).toString('utf8'));
     expect(body.split('\n').length).toBeGreaterThan(20);
     expect(body).toContain('Netflix');

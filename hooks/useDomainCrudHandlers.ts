@@ -37,9 +37,10 @@ import { applyAssetLoanChoice, normalizeLoanAssetLinks } from '../utils/accountL
 import { upsertEntity, removeEntityById } from '../utils/collection';
 import { withEditLocks } from '../utils/lockedFields';
 import { importUndo, markImportEdit } from '../utils/importReview';
+import { withRevision } from '../utils/transactionHistory';
 import { forgetDeleted, rememberDeleted } from '../utils/deletedSync';
 import { linkIssuesIntroduced } from '../utils/transactionLinks';
-import { applyBalanceChanges, applyTransactionChanges, planTransactionChanges } from '../utils/transactionChanges';
+import { applyBalanceChanges, applyTransactionChanges, expandDeletion, planTransactionChanges } from '../utils/transactionChanges';
 import { collectCategorySubtreeNames, reassignDeletedCategoryAcrossEntities, renameCategoryAcrossEntities } from '../utils/categoryRefactor';
 import { updateActivityStreak } from '../utils/challengesModel';
 import { applyWarrantTaxBillUpdate, isOpenPaymentTermStatus, reconcileLinkedObligationsOnTxChange } from '../utils/forecastModel';
@@ -390,10 +391,11 @@ export function useDomainCrudHandlers({
     }
 
     if (!options?.fromSync && !options?.isNew) {
+      const at = new Date().toISOString();
       finalTxArray.forEach((tx, index) => {
         if (!tx.id) return;
         const previous = transactionsRef.current.find(existing => existing.id === tx.id);
-        finalTxArray[index] = markImportEdit(previous, withEditLocks(previous, tx));
+        finalTxArray[index] = withRevision(previous, markImportEdit(previous, withEditLocks(previous, tx)), at);
       });
     }
 
@@ -439,9 +441,8 @@ export function useDomainCrudHandlers({
 
   const handleDeleteTransactions = useCallback((transactionIds: string[], options?: { resyncable?: boolean }) => {
     if (transactionIds.length === 0) return;
-    // A deleted split purchase takes its parts with it, as the Ledger already does, so no page leaves orphaned parts.
-    const splitParents = new Set(transactionsRef.current.filter(t => t.isSplitParent && transactionIds.includes(t.id)).map(t => t.id));
-    if (splitParents.size > 0) transactionIds = [...new Set([...transactionIds, ...transactionsRef.current.filter(t => t.parentTransactionId && splitParents.has(t.parentTransactionId)).map(t => t.id)])];
+    // A split purchase takes its parts and a transfer both sides, as the Ledger does, so no page leaves half a link (AT-304).
+    transactionIds = expandDeletion(transactionsRef.current, transactionIds);
     const deletedTxs = transactionsRef.current.filter(t => transactionIds.includes(t.id));
     if (handleSaveTransaction([], transactionIds, { resyncable: options?.resyncable }) === false) return;
     toast.success(

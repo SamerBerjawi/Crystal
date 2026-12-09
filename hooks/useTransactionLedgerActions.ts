@@ -350,7 +350,8 @@ export function useTransactionLedgerActions({
     setIsDeleteConfirmOpen(true);
   }, [setIsDeleteConfirmOpen]);
 
-  const handleConfirmBulkDelete = useCallback(() => {
+  /** The stored rows behind the selection: a transfer row is both sides, a parent brings its parts. */
+  const selectionDeletionIds = useCallback(() => {
     const idsSet = new Set<string>();
     selectedIds.forEach((id: string) => {
       if (id.startsWith('transfer-')) {
@@ -362,14 +363,18 @@ export function useTransactionLedgerActions({
       }
     });
 
-    const idsToDelete = Array.from(idsSet);
+    return Array.from(idsSet);
+  }, [selectedIds, transactionsByTransferId, childrenByParentId]);
+
+  const handleConfirmBulkDelete = useCallback(() => {
+    const idsToDelete = selectionDeletionIds();
     if (idsToDelete.length > 0) {
       deleteTransactions(idsToDelete);
     }
 
     setIsDeleteConfirmOpen(false);
     setSelectedIds(new Set());
-  }, [selectedIds, transactionsByTransferId, childrenByParentId, deleteTransactions, setIsDeleteConfirmOpen, setSelectedIds]);
+  }, [selectionDeletionIds, deleteTransactions, setIsDeleteConfirmOpen, setSelectedIds]);
 
   const handleOpenAddModal = useCallback(() => {
     setEditingTransaction(null);
@@ -522,12 +527,13 @@ export function useTransactionLedgerActions({
     }
   }, [transactionById, transactionsByTransferId, saveTransaction]);
 
-  const handleExport = useCallback(() => {
-    if (filteredTransactions.length === 0) {
+  /** AT-307: exports exactly the rows you pick (visible, selected or all); defaults to what the Ledger shows. */
+  const handleExport = useCallback((rows: DisplayTransaction[] = filteredTransactions, scope = 'visible') => {
+    if (rows.length === 0) {
       toast.info('No transactions to export.');
       return;
     }
-    const dataForExport = filteredTransactions.map(tx => {
+    const dataForExport = rows.map(tx => {
       const { id, originalId, accountId, transferId, recurringSourceId, importId, sureId, ...rest } = tx;
       const resolved = resolveTransferDisplay(tx);
       return {
@@ -544,7 +550,7 @@ export function useTransactionLedgerActions({
       };
     });
     const csv = arrayToCSV(dataForExport);
-    downloadCSV(csv, `crystal-transactions-${toLocalISOString(new Date())}.csv`);
+    downloadCSV(csv, `crystal-transactions-${scope}-${toLocalISOString(new Date())}.csv`);
   }, [filteredTransactions, resolveTransferDisplay, tags]);
 
   const menuFor = useCallback((tx: DisplayTransaction): MenuAction[] => {
@@ -585,6 +591,7 @@ export function useTransactionLedgerActions({
     handleSaveBulkEdits,
     handleOpenDeleteModal,
     handleConfirmBulkDelete,
+    selectionDeletionIds,
     handleOpenAddModal,
     handleCloseModal,
     handleDuplicate,

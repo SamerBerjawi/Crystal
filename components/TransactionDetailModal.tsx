@@ -6,7 +6,7 @@ import {
   getMerchantLogoUrl,
 } from '../utils/brandfetch';
 import { getCategoryDetails } from '../utils/categories';
-import { resolveTransferInfo } from '../utils/transferDetails';
+import { resolveTransferInfo, transferExchange } from '../utils/transferDetails';
 import {
   buildGroupedCategoriesForDetail,
   computeCategoryBudgetInsight,
@@ -34,6 +34,11 @@ import Icon from './ui/Icon';
 import { Amount, FormattedAmount, splitAmount } from './ui/Money';
 import { SidePanel } from './ui/Overlays';
 import { cn } from '../lib/utils';
+import { replacePendingWith } from '../utils/syncMatcher';
+import TransactionDocuments from './transactions/TransactionDocuments';
+import type { TrackedField } from '../utils/transactionHistory';
+
+const HISTORY_LABELS: Record<TrackedField, string> = { date: 'Date', amount: 'Amount', currency: 'Currency', accountId: 'Account', merchant: 'Merchant', description: 'Description', category: 'Category', type: 'Type', notes: 'Note' };
 
 const LIST_STEP = 50;
 const LOCK_LABELS: Record<LockableField, string> = { merchant: 'Merchant', description: 'Description', category: 'Category', amount: 'Amount', date: 'Date' };
@@ -410,17 +415,60 @@ const TransactionDetail: React.FC<{
               Pending payments don't count toward the balance, so nothing is counted twice meanwhile.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
-              <Button variant="secondary" size="sm" onPress={() => saveTransaction([{
-                ...tx,
-                settlesPendingId: undefined,
-                ...(pendingTwin.lockedFields?.includes('category') ? { category: pendingTwin.category } : {}),
-                ...(pendingTwin.lockedFields?.includes('merchant') ? { merchant: pendingTwin.merchant } : {}),
-                ...(pendingTwin.notes && !tx.notes ? { notes: pendingTwin.notes } : {}),
-                ...(pendingTwin.tagIds?.length && !tx.tagIds?.length ? { tagIds: pendingTwin.tagIds } : {}),
-              }], [pendingTwin.id])}>Replace the pending one</Button>
+              <Button variant="secondary" size="sm" onPress={() => saveTransaction([replacePendingWith(tx, pendingTwin)], [pendingTwin.id])}>Replace the pending one</Button>
               <Button variant="ghost" size="sm" onPress={() => saveTransaction([{ ...tx, settlesPendingId: undefined }])}>They're different</Button>
             </div>
           </FactSection>
+        </div>
+      )}
+
+      {/* 4c. Your edits (AT-302), newest first. */}
+      {(tx.revisions?.length ?? 0) > 0 && (
+        <div className="px-6 pb-6">
+          <FactSection label="History" icon="clock">
+            <ol className="space-y-3">
+              {[...tx.revisions!].reverse().map(revision => (
+                <li key={revision.at}>
+                  <p className="type-caption text-muted">{new Date(revision.at).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>
+                  <ul className="type-body text-ink">
+                    {revision.changes.map(change => {
+                      const show = (v: string | number | null) => v === null ? 'empty'
+                        : change.field === 'amount' ? <Amount value={Number(v)} currency={tx.currency} />
+                        : change.field === 'accountId' ? (accountOf(String(v))?.name ?? 'a removed account')
+                        : change.field === 'date' ? fullDate(String(v))
+                        : String(v);
+                      return <li key={change.field}>{HISTORY_LABELS[change.field]}: {show(change.from)} → {show(change.to)}</li>;
+                    })}
+                  </ul>
+                </li>
+              ))}
+            </ol>
+          </FactSection>
+        </div>
+      )}
+
+      {/* 4b. A transfer between currencies: what left, what arrived and the rate you got (AT-304). */}
+      {isTransfer && (() => {
+        const exchange = transferExchange(from, to);
+        if (!exchange) return null;
+        return (
+          <div className="px-6 pb-6">
+            <FactSection label="Exchange" icon="arrow-data-transfer-horizontal">
+              <dl className="space-y-1.5 type-body">
+                <div className="flex justify-between gap-3"><dt className="text-muted">Sent</dt><dd><Amount value={exchange.sent} currency={exchange.sentCurrency} /></dd></div>
+                <div className="flex justify-between gap-3"><dt className="text-muted">Arrived</dt><dd><Amount value={exchange.received} currency={exchange.receivedCurrency} /></dd></div>
+                <div className="flex justify-between gap-3"><dt className="text-muted">Rate you got</dt><dd className="tabular-nums text-ink">1 {exchange.sentCurrency} = {exchange.rate.toFixed(4)} {exchange.receivedCurrency}</dd></div>
+              </dl>
+              <p className="type-caption mt-2 text-muted">Any fee is already in this rate.</p>
+            </FactSection>
+          </div>
+        );
+      })()}
+
+      {/* 4a. Receipts and documents (AT-308). Only stored rows: a merged transfer row's id is display-only. */}
+      {allTransactions.some(other => other.id === tx.id) && (
+        <div className="px-6 pb-6">
+          <TransactionDocuments tx={tx} />
         </div>
       )}
 

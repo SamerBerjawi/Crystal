@@ -127,3 +127,45 @@ export function matchSyncedTransactions(
 
   return { created, updates: [...updates.values()], suppressed, suggestions };
 }
+
+/** The booked row taking over its pending twin: what you set on the pending row (locked category/merchant, notes, tags) carries over. */
+export const replacePendingWith = (booked: Transaction, pending: Transaction): Transaction => ({
+  ...booked,
+  settlesPendingId: undefined,
+  ...(pending.lockedFields?.includes('category') ? { category: pending.category } : {}),
+  ...(pending.lockedFields?.includes('merchant') ? { merchant: pending.merchant } : {}),
+  ...(pending.notes && !booked.notes ? { notes: pending.notes } : {}),
+  ...(pending.tagIds?.length && !booked.tagIds?.length ? { tagIds: pending.tagIds } : {}),
+});
+
+/*
+ * A row you entered by hand that the bank later sent too (AT-306). Suggested only when both sides are certain:
+ * one bank row and one manual row on the same account, same amount, at most 3 days apart, neither with another
+ * candidate. Links (transfers, splits) are never touched. Nothing is merged until you choose.
+ */
+export interface ManualDuplicate { id: string; bank: Transaction; manual: Transaction }
+const DUPLICATE_DAYS = 3;
+const linked = (tx: Transaction) => !!(tx.transferId || tx.parentTransactionId || tx.isSplitParent);
+
+export const manualDuplicateSuggestions = (transactions: readonly Transaction[], rejected: readonly string[] = []): ManualDuplicate[] => {
+  const bank = transactions.filter(tx => isSynced(tx) && !tx.isPending && !linked(tx));
+  const manual = transactions.filter(tx => !tx.importId && !tx.isPending && !linked(tx));
+  const near = (a: Transaction, b: Transaction) => a.accountId === b.accountId && a.amount === b.amount && dayDiff(a.date, b.date) <= DUPLICATE_DAYS;
+  const ignored = new Set(rejected);
+  return bank.flatMap(row => {
+    const candidates = manual.filter(other => near(row, other));
+    if (candidates.length !== 1) return [];
+    const [hand] = candidates;
+    if (bank.filter(other => near(other, hand)).length !== 1) return [];
+    const id = `${row.id}:${hand.id}`;
+    return ignored.has(id) ? [] : [{ id, bank: row, manual: hand }];
+  });
+};
+
+/** The bank row keeping what you set by hand: your category (then locked by the save), notes and tags. */
+export const keepBankRow = (bank: Transaction, manual: Transaction): Transaction => ({
+  ...bank,
+  ...(manual.category && manual.category !== 'Uncategorised' ? { category: manual.category } : {}),
+  ...(manual.notes && !bank.notes ? { notes: manual.notes } : {}),
+  ...(manual.tagIds?.length && !bank.tagIds?.length ? { tagIds: manual.tagIds } : {}),
+});

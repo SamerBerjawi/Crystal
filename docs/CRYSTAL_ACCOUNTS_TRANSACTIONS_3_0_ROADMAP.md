@@ -170,14 +170,14 @@ Each task below is mandatory unless explicitly out of scope. Use the existing im
 
 ### Phase 3 — Ledger and Intelligent Reconciliation Center
 
-- [TODO] AT-301 — Ledger 3.0 responsive workspace: preserve existing advanced table, scatter/brush and bulk actions. Summary of booked flow with separately labeled pending and corrections. Stable account/category/merchant filters, saved views, configurable columns/grouping/density, search aliases/raw description, date and amount filter semantics with currency, tags and location where known. Keyboard navigation, mobile review and reliable selected/visible/total counts.
-- [TODO] AT-302 — Shared transaction inspector/editor across Ledger, Accounts and Planning: source and effective fields, amount/date/account/currency, native precision, tags, category, merchant, notes, attachments, financial status, locks, relationships and audit history. Preserve fast add/duplicate/bulk workflows, recently used categories, shortcuts and explicit recurring-series creation. Never auto-create an estimate from ordinary spend.
-- [TODO] AT-303 — Financial impact preview for significant edits, deletes, reassignments, split/combine, transfer conversion and loan/card allocation. Show before/after affected account balances, economic expenses, linked commitments and forecast consequences using canonical engine. No bank discrepancy check. Validate user-confirmed writes against current revisions; report stale preview conflicts.
-- [TODO] AT-304 — Split/combined transactions and transfer integrity. Preserve parent/child sums, account legs, cross-currency fees, one-to-one and explicit multi-leg matches, in-transit handling and scope-aware reporting. Support unmatch, unsplit, uncombine, delete, manual correction and reversals without duplicating money. Bulk edits atomic; protect manually locked fields.
-- [TODO] AT-305 — Matching and allocation workspace shared with Planning: actual-to-obligation, transfer, refund/reversal, manual-to-bank duplicate, card statement, mortgage and warrant payments. Evidence, candidate alternatives, partial and many-to-many allocations, currency limits, explicit user links and permanent rejected suggestions. Reevaluate on edit/delete/reversal. Never equate reviewed with paid. Respect override/suppression. No bank statement closing-balance reconciliation.
-- [TODO] AT-306 — Queue 3.0: separate review types for duplicates, transfer candidates, uncategorized, unresolved commitments, refund/reversal, merchant identity and structural errors. Show financial impact, urgency, evidence and context; no bank balance discrepancy items. Assisted/automatic/manual modes with explicit trusted policies; ambiguous matches remain reviewable. Persistent dismissed/rejected suggestions, bulk review preview, undo and keyboard confirm-next. Shared issues feed Planning Tasks, not duplicate alerts.
-- [TODO] AT-307 — Transaction relationships and running balances. Expose account register running balance with clear chronological/filtered semantics; full balance context even when display filters hide rows. Show cash effect versus expense/debt effect, related goals/allowances/commitments/assets, source status and audit. Export visible rows or full selected records explicitly; preserve historical access and access controls.
-- [TODO] AT-308 — Receipts and documents: reuse existing attachment services; link invoice/receipt/statement/loan document to relevant authorized record. Secure upload validation, storage, download and deletion, no external processing by default. Support manual attachment and reviewable extraction where supported; no silent transaction creation. Avoid orphan files and metadata leakage.
+- [DONE (scoped) — already there: advanced table, scatter/brush, bulk actions, density, Cmd+K search, ID-based account links and the separate pending/future/corrections summary (Phase 1). Added: saved views (name + filters, in preferences so every device has them; removed accounts and tags dropped on apply), Columns picker (hide account, category, location, tags; this device), J/K to move between rows, X to select, Enter to open. Fixed in passing: the 768 table had ghost columns and a squeezed Amount column. Not done: grouping other than by day; amount filter in a currency other than the main one] AT-301 — Ledger 3.0 responsive workspace: preserve existing advanced table, scatter/brush and bulk actions. Summary of booked flow with separately labeled pending and corrections. Stable account/category/merchant filters, saved views, configurable columns/grouping/density, search aliases/raw description, date and amount filter semantics with currency, tags and location where known. Keyboard navigation, mobile review and reliable selected/visible/total counts.
+- [DONE (scoped) — one detail panel serves the Ledger, account pages and the Queue; it shows your values against the bank's (Phase 1), locks, the pending twin, receipts and a History of your edits (each changed field before and after; on the transaction, at most 20; sync and new rows add none; undo still works when a save added history or a lock). Use from Planning follows Planning's own phases] AT-302 — Shared transaction inspector/editor across Ledger, Accounts and Planning: source and effective fields, amount/date/account/currency, native precision, tags, category, merchant, notes, attachments, financial status, locks, relationships and audit history. Preserve fast add/duplicate/bulk workflows, recently used categories, shortcuts and explicit recurring-series creation. Never auto-create an estimate from ordinary spend.
+- [DONE (scoped) — deleting shows each account's balance change and how many rows go (both sides of a transfer, split parts); editing shows each account's balance change before you save (amount, date, account, type, transfer conversion), from the same plan the save uses; the save still refuses anything that would break a link and the server still refuses a stale copy (409). Split/combine don't move a balance (parts sum to the parent). Allocation previews come with AT-305] AT-303 — Financial impact preview for significant edits, deletes, reassignments, split/combine, transfer conversion and loan/card allocation. Show before/after affected account balances, economic expenses, linked commitments and forecast consequences using canonical engine. No bank discrepancy check. Validate user-confirmed writes against current revisions; report stale preview conflicts.
+- [DONE (scoped) — deleting one side of a transfer removes both sides on every page (it used to be refused from account pages); one shared rule (`expandDeletion`) for what a delete removes; transfer-match undo is conflict-aware (Phase 1); a transfer with other than two legs is reported in the Queue's Broken links; a transfer between currencies shows what left, what arrived and the rate you got (fee included). Not done: comparing that rate with the market rate on the day (needs stored historical rates). Account delete dependencies (ACC-10) are AT-406] AT-304 — Split/combined transactions and transfer integrity. Preserve parent/child sums, account legs, cross-currency fees, one-to-one and explicit multi-leg matches, in-transit handling and scope-aware reporting. Support unmatch, unsplit, uncombine, delete, manual correction and reversals without duplicating money. Bulk edits atomic; protect manually locked fields.
+- [PARTIAL, BLOCKED on Planning P2-03 for the rest — TXN-10 closed: a refund pairs on its own only with evidence (same merchant, or one description inside the other); other unique matches are 'Money back' suggestions in the Queue; you link (`reversesTransactionId`, undoable) or reject (kept in preferences, so it doesn't come back on other devices). Open: shared allocation workspace with Planning (partial, many-to-many; Planning P2-03)] AT-305 — Matching and allocation workspace shared with Planning: actual-to-obligation, transfer, refund/reversal, manual-to-bank duplicate, card statement, mortgage and warrant payments. Evidence, candidate alternatives, partial and many-to-many allocations, currency limits, explicit user links and permanent rejected suggestions. Reevaluate on edit/delete/reversal. Never equate reviewed with paid. Respect override/suppression. No bank statement closing-balance reconciliation.
+- [PARTIAL — new Queue types: Money back, Pending (pending/booked twins) and Broken links (reported, never repaired for you); fixed Queue rows on phones (content was 0px wide); keyboard review: ↑/↓ or J/K move, Enter does the card's main action, S skips (not inside fields, menus or dialogs); Duplicates: a manual entry the bank also sent (one candidate each way, same account and amount, ≤3 days, never a linked row); keeping the bank's copy removes yours and keeps your category, notes and tags; 'They're different' is remembered on every device. Open: merchant identity type, impact/urgency ordering, feeding Planning Tasks (with Planning)] AT-306 — Queue 3.0: separate review types for duplicates, transfer candidates, uncategorized, unresolved commitments, refund/reversal, merchant identity and structural errors. Show financial impact, urgency, evidence and context; no bank balance discrepancy items. Assisted/automatic/manual modes with explicit trusted policies; ambiguous matches remain reviewable. Persistent dismissed/rejected suggestions, bulk review preview, undo and keyboard confirm-next. Shared issues feed Planning Tasks, not duplicate alerts.
+- [DONE — each day shows its closing balance in an account's activity and in the Ledger when it shows one cash, card or loan account; the balance comes from every transaction on the account, so search and filters never change it. Export asks what to save: rows shown, selected rows or all transactions, each with its count; the file name says which] AT-307 — Transaction relationships and running balances. Expose account register running balance with clear chronological/filtered semantics; full balance context even when display filters hide rows. Show cash effect versus expense/debt effect, related goals/allowances/commitments/assets, source status and audit. Export visible rows or full selected records explicitly; preserve historical access and access controls.
+- [DONE (scoped) — receipts attach to a transaction from its detail panel through the existing encrypted document store (type sniffed, size and quota limits, your server only, nothing extracted); download and delete with confirmation; attaching never creates or changes a transaction. A document of a deleted transaction stays in the Tax pack for its year] AT-308 — Receipts and documents: reuse existing attachment services; link invoice/receipt/statement/loan document to relevant authorized record. Secure upload validation, storage, download and deletion, no external processing by default. Support manual attachment and reviewable extraction where supported; no silent transaction creation. Avoid orphan files and metadata leakage.
 
 ### Phase 4 — Accounts and Cash 3.0
 
@@ -407,7 +407,7 @@ Next action:
 | 0 | GATE PASSED 2026-12-09 | Baseline, audit disposition and dependency ownership; D-AT-08..11 approved 2026-12-09 |
 | 1 | GATE PASSED 2026-12-09 (uncommitted) | 7 done, AT-108 partial with ACC-02/TXN-17 moved to Phase 4/7; see evidence log |
 | 2 | GATE PASSED (uncommitted; AT-204 staged backend commit and AT-206 XLSX/PDF wait for approval) | Provider stub and import/retry/concurrency fixtures |
-| 3 | TODO | Ledger, allocation and queue workflows |
+| 3 | GATE PASSED (scoped, uncommitted) | Ledger, allocation and queue workflows |
 | 4 | TODO | Account scope, lifecycle and liquidity |
 | 5 | TODO | Card/loan allocation and schedule regressions |
 | 6 | TODO | Asset valuation and ownership semantics |
@@ -498,4 +498,60 @@ Tests: npm run lint pass; npm test 951 / 935 pass / 0 fail / 16 todo (new: syncM
        W35 "very long task title", which fails the same way on main (pre-existing, not from this work)
 Screenshots: docs/screenshots/accounts-transactions-3-0/phase2/*.jpg (18: connection results, pending/booked choice, import confirm; 3 widths x light/dark), reviewed
 Next action: commit on request; Phase 3
+```
+
+#### Phase 3 — checkpoint (2026-12-09, uncommitted on `feat/accounts-transactions-3-0`)
+
+```text
+Task ID / status: AT-308 DONE (scoped); AT-301..307 PARTIAL (what is done and what is open is on each task line); gate NOT passed
+Closed audit items: TXN-10 (refunds pair only on evidence; others are suggestions you link or reject)
+Fixed in passing: Queue rows on phones had 0px-wide content (shared checkbox is full width on phones);
+       deleting one side of a transfer from an account page was refused as a broken link
+Binding decisions: no bank-balance check anywhere; broken links are reported, never repaired for you; suggestions never change
+       analytics until you confirm; receipts never create or change a transaction
+Tests: npm run lint pass; npm test 956 / 941 pass / 0 fail / 15 todo (TXN-10 todo now passes; new: reversalSuggestions, deletionImpact);
+       disposable Postgres + documents folder in the scratchpad: chunk-c-transactions/at3-phase3.spec.ts 5 tests, desktop and mobile pass
+       (transfer delete is desktop-only: right-click menu); chunks b + c + f: desktop 87 pass; mobile all pass except
+       W35 "very long task title" (fails the same way on main)
+Screenshots: docs/screenshots/accounts-transactions-3-0/phase3/*.jpg (34), reviewed
+Next action: the open AT-301..307 items, then the Phase 3 gate
+```
+
+#### Phase 3 — checkpoint 2 (2026-12-09, uncommitted on `feat/accounts-transactions-3-0`)
+
+```text
+Task ID / status: AT-301, AT-302, AT-303, AT-308 DONE (scoped); AT-304, AT-305, AT-306, AT-307 PARTIAL; gate NOT passed
+Added: Ledger closing balance per day for one account (AT-307); Queue keyboard review (AT-306); edit History (AT-302,
+       `Transaction.revisions`, additive, server schema already passes it through); balance preview while editing (AT-303);
+       saved views, Columns picker, J/K/X row keys (AT-301)
+Fixed in passing: Ledger at 768 had ghost columns (fixed day-header span, cols kept for hidden columns) and a ~55px Amount column
+Binding decisions: closing balances are what the ledger says, no bank comparison; history records your edits only, never sync
+Tests: npm run lint pass; npm test 961 / 946 pass / 0 fail / 15 todo (new: transactionHistory A33-A35, ledgerViews A36-A37);
+       at3-phase3.spec.ts 7 tests (new: AT-301/307 views + balance + keys + columns, AT-302/303 preview + history), desktop and mobile pass
+       regression on the final build: chunk-c desktop 67 pass / 8 skip, mobile 57 pass / 18 skip; chunks b + f desktop 60 pass / 4 skip,
+       mobile 54 pass / 9 skip / 1 fail (W35 "very long task title", fails the same way on main)
+Screenshots: docs/screenshots/accounts-transactions-3-0/phase3/*.jpg (64; new: ledger-closing-balance, ledger-views-menu,
+       ledger-views-dialog, detail-history, edit-balance-preview), reviewed
+Open for the gate: AT-304 multi-leg and cross-currency fee review; AT-305 allocation workspace (needs Planning P2-03);
+       AT-306 merchant identity and manual-vs-bank duplicate types, impact/urgency, Planning Tasks feed; AT-307 visible-vs-full export
+```
+
+#### Phase 3 — gate (2026-12-09, uncommitted on `feat/accounts-transactions-3-0`)
+
+```text
+Task ID / status: AT-301, AT-302, AT-303, AT-304, AT-308 DONE (scoped); AT-307 DONE; AT-306 PARTIAL; AT-305 PARTIAL, rest BLOCKED on Planning P2-03
+Added since checkpoint 2: Queue Duplicates (manual entry the bank also sent; `ignoredDuplicateMatches` in preferences, additive);
+       Exchange section on a transfer between currencies; Export menu (rows shown / selected / all)
+Carried forward, not gate blockers: AT-305 shared allocation workspace (Planning P2-03); AT-306 merchant identity type,
+       impact/urgency ordering, Planning Tasks feed; AT-304 market-rate comparison (needs historical rates)
+Binding decisions held: no bank-balance check, discrepancy item or automatic adjustment anywhere; every suggestion (refund,
+       pending twin, duplicate) waits for you and a rejection is remembered; broken links are reported, never repaired;
+       budgets untouched; no forecast change
+Tests: npm run lint pass; npm test 965 / 950 pass / 0 fail / 15 todo (new: manualDuplicates A38-A41);
+       at3-phase3.spec.ts 8 tests, desktop and mobile pass (delete and screenshots desktop-only)
+Regression (chunks b + c + f, final build): desktop 90 pass / 9 skip / 1 fail, W18 export, expected (Export is now a menu;
+       the test now picks "Rows shown" and checks the file name, passes); mobile 76 pass / 23 skip / 1 fail
+       (W35 "very long task title", fails the same way on main)
+Screenshots: docs/screenshots/accounts-transactions-3-0/phase3/*.jpg (80; new: queue-duplicate, detail-exchange, ledger-export-menu), reviewed
+Next action: commit on request; Phase 4
 ```

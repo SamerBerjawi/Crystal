@@ -36,6 +36,8 @@ import {
 import { SmoothTab, type SwipeTabItem } from './ui/smooth-tab';
 import { AmountPad } from './ui/AmountPad';
 import { cn } from '../lib/utils';
+import { planTransactionChanges } from '../utils/transactionChanges';
+import { Amount } from './ui/Money';
 
 interface AddTransactionModalProps {
   onClose: () => void;
@@ -226,6 +228,15 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
       update({ address: value, locationEdited: true, city: parsed.city, country: parsed.country || '' });
     }
   };
+
+  // AT-303: what saving this edit does to each balance, from the same plan the save uses. Only when the full list is known.
+  const editImpact = useMemo(() => {
+    if (!transactionToEdit || !transactions.some(t => t.id === transactionToEdit.id)) return [];
+    const plan = planTransactionSave(form, transactionToEdit, { accounts, transactions });
+    if ('error' in plan) return [];
+    const changes = planTransactionChanges(transactions, plan.toSave as Transaction[], plan.toDelete, accounts).balanceChanges;
+    return Object.entries(changes).filter(([, amount]) => amount !== 0).map(([id, amount]) => ({ account: accounts.find(a => a.id === id), amount }));
+  }, [form, transactionToEdit, transactions, accounts]);
 
   const handleSave = () => {
     const plan = planTransactionSave(form, transactionToEdit, { accounts, transactions });
@@ -617,6 +628,19 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
             </Expander>
           )}
         </div>
+        {editImpact.length > 0 && (
+          <div className="rounded-[var(--radius-lg)] bg-inset p-3" aria-live="polite">
+            <p className="type-label text-ink">Balance change when you save</p>
+            <ul className="mt-1 space-y-1">
+              {editImpact.map(({ account, amount }) => (
+                <li key={account?.id ?? 'unknown'} className="flex items-center justify-between gap-3">
+                  <span className="type-body truncate text-ink">{account?.name ?? 'Account'}</span>
+                  <Amount value={amount} currency={account?.currency ?? 'EUR'} tone="flow" className="type-figure-row" />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </form>
     </SidePanel>
   );

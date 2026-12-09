@@ -396,6 +396,10 @@ export interface Transaction {
   isPending?: boolean;
   /** True when this transaction has been explicitly reversed/returned. */
   isReversed?: boolean;
+  /** You confirmed this row reverses (refunds) that transaction (AT-305). */
+  reversesTransactionId?: string;
+  /** Your edits, oldest first, at most 20 (utils/transactionHistory.ts, AT-302). */
+  revisions?: import('./utils/transactionHistory').TransactionRevision[];
   /** ISO timestamp when this transaction arrived from a bank sync. */
   syncedAt?: string;
   /** Fields you edited on a bank-synced transaction. Sync leaves them alone (utils/lockedFields.ts). */
@@ -774,6 +778,12 @@ export interface AppPreferences {
   ignoredSubscriptions?: string[];
   ignoredBillMatches?: string[];
   ignoredTransferMatches?: string[];
+  /** Reversal suggestions you said are unrelated: `${reversalId}:${originalId}`. */
+  ignoredReversalMatches?: string[];
+  /** Manual-vs-bank duplicates you said are different (AT-306). */
+  ignoredDuplicateMatches?: string[];
+  /** Saved Ledger filters (utils/ledgerViews.ts, AT-301). */
+  ledgerViews?: import('./utils/ledgerViews').LedgerView[];
   /** Financial independence plan (utils/fireCone.ts). Missing values use your own figures or the defaults. */
   fire?: import('./utils/fireCone').FireSettings;
   /** Trip mode (utils/trips.ts): the home country, if detecting it is wrong, and which map tiles to use. */

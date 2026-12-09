@@ -149,3 +149,16 @@ export function resolveTransferInfo(
 
   return null;
 }
+
+/**
+ * What a transfer between two currencies cost you (AT-304): what left, what arrived and the rate that implies, any fee
+ * included. Undefined for a same-currency transfer or a zero leg.
+ * shortcut: no market-rate comparison, it needs the rate on the transfer's day; add it when historical rates are stored.
+ */
+export const transferExchange = (from?: Pick<Transaction, 'amount' | 'currency'>, to?: Pick<Transaction, 'amount' | 'currency'>) => {
+  if (!from || !to || !from.currency || !to.currency || from.currency === to.currency) return undefined;
+  const sent = Math.abs(from.amount);
+  const received = Math.abs(to.amount);
+  if (!sent || !received) return undefined;
+  return { sent, sentCurrency: from.currency, received, receivedCurrency: to.currency, rate: received / sent };
+};

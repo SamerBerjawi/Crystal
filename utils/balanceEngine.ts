@@ -160,22 +160,38 @@ export function buildDailyBalanceDeltas(
 
 const REVERSAL_DESC_RE = /\b(revers|return|bounc|chargeback|failed|undo|cancel|clawback)/i;
 
-/**
- * Detects transactions that have been reversed (either `tx.isReversed` or paired with an explicit
- * opposite-sign reversal entry on the same account and currency within 14 days).
- */
-export const collectReversedTransactionIds = (transactions: readonly Transaction[]): Set<string> => {
+const REVERSAL_WORDS_RE = /\b(revers\w*|return\w*|bounc\w*|chargeback|failed|undo|cancel\w*|clawback|refund\w*)\b/gi;
+const counterpartyText = (value: string | undefined) =>
+  (value || '').toLowerCase().replace(REVERSAL_WORDS_RE, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/** Evidence that a reversal and its original are with the same party: the same merchant, or one description inside the other. */
+export const sameCounterparty = (reversal: Transaction, original: Transaction): boolean => {
+  if (reversal.merchant && original.merchant) return counterpartyText(reversal.merchant) === counterpartyText(original.merchant);
+  const a = counterpartyText(original.merchant || original.description);
+  const b = counterpartyText(reversal.merchant || reversal.description);
+  return !!a && !!b && (a.includes(b) || b.includes(a));
+};
+
+/** A unique equal-amount reversal candidate without same-party evidence: shown for review, never applied (TXN-10, AT-305). */
+export interface ReversalSuggestion { id: string; reversal: Transaction; original: Transaction }
+
+const reversalPairs = (transactions: readonly Transaction[]) => {
   const reversed = new Set<string>();
+  const suggestions: ReversalSuggestion[] = [];
+  const byId = new Map(transactions.map(tx => [tx.id, tx]));
   const byAccount = new Map<string, Transaction[]>();
+  const paired = new Set<string>();
   for (const tx of transactions) {
     if (tx.isReversed) reversed.add(tx.id);
+    // A link you confirmed wins over any guess.
+    const target = tx.reversesTransactionId ? byId.get(tx.reversesTransactionId) : undefined;
+    if (target) { reversed.add(tx.id); reversed.add(target.id); paired.add(tx.id); paired.add(target.id); }
     const list = byAccount.get(tx.accountId);
     if (list) list.push(tx);
     else byAccount.set(tx.accountId, [tx]);
   }
   for (const list of byAccount.values()) {
-    const revCandidates = list.filter(t => !t.isPending && REVERSAL_DESC_RE.test(`${t.description || ''} ${t.category || ''}`));
-    const paired = new Set<string>();
+    const revCandidates = list.filter(t => !t.isPending && !paired.has(t.id) && REVERSAL_DESC_RE.test(`${t.description || ''} ${t.category || ''}`));
     for (const rev of revCandidates) {
       const revAmt = Math.abs(rev.amount);
       const revDate = rev.date.slice(0, 10);
@@ -192,15 +208,30 @@ export const collectReversedTransactionIds = (transactions: readonly Transaction
       );
       const flagged = candidates.filter(t => t.isReversed);
       const matches = flagged.length ? flagged : candidates;
-      if (matches.length === 1) {
-        const match = matches[0];
-        paired.add(match.id);
-        reversed.add(match.id);
-        reversed.add(rev.id);
+      if (matches.length !== 1) continue;
+      const match = matches[0];
+      if (!match.isReversed && !sameCounterparty(rev, match)) {
+        suggestions.push({ id: `${rev.id}:${match.id}`, reversal: rev, original: match });
+        continue;
       }
+      paired.add(match.id);
+      reversed.add(match.id);
+      reversed.add(rev.id);
     }
   }
-  return reversed;
+  return { reversed, suggestions };
+};
+
+/**
+ * Transactions that have been reversed: flagged `isReversed`, linked by you (`reversesTransactionId`), or paired with a
+ * reversal entry on the same account and currency within 14 days that is with the same party.
+ */
+export const collectReversedTransactionIds = (transactions: readonly Transaction[]): Set<string> => reversalPairs(transactions).reversed;
+
+/** Possible reversals to confirm or reject. Rejected ids stay out. */
+export const reversalSuggestions = (transactions: readonly Transaction[], rejected: readonly string[] = []): ReversalSuggestion[] => {
+  const skip = new Set(rejected);
+  return reversalPairs(transactions).suggestions.filter(item => !skip.has(item.id));
 };
 
 /** Booked activity available on the reference day, before account or category filters. */
@@ -240,3 +271,6 @@ export function economicLoanTransactions(rows: Transaction[], accounts: Account[
   }
   return rows.flatMap(tx => replacements.has(tx.id) ? replacements.get(tx.id) ?? [] : tx);
 }
+
+/** Accounts whose balance is the sum of their transactions, so a closing balance per day means something (AT-307). */
+export const hasLedgerBalance = (account: Pick<Account, 'type'>) => ['Checking', 'Savings', 'Credit Card', 'Loan', 'Lending'].includes(account.type);

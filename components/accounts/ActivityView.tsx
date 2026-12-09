@@ -16,6 +16,7 @@ import {
   type ActivityRow,
 } from '../../utils/activityModel';
 import { historyCoverage, isoDay, parseDay } from '../../utils/accountPagesModel';
+import { asOfAccountBalance, collectSplitParentIds, hasLedgerBalance } from '../../utils/balanceEngine';
 import { EntityGlyph, MerchantLogo } from '../EntityIcon';
 import DayCalendar from './DayCalendar';
 import { Button } from '../ui/Actions';
@@ -99,6 +100,10 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
     return pickedDay ? filtered.filter(row => row.date === pickedDay) : filtered;
   }, [inPeriod, kind, query, category, pickedDay]);
   const groups = useMemo(() => groupByDay(visible, today), [visible, todayKey]);
+  // Each day's closing balance comes from every transaction on the account, so search and filters never change it.
+  const allTxs = useMemo(() => accountTransactions.map(({ tx }) => tx), [accountTransactions]);
+  const splitParents = useMemo(() => collectSplitParentIds(allTxs), [allTxs]);
+  const closingBalance = (date: string) => hasLedgerBalance(account) ? asOfAccountBalance(account, allTxs, date, undefined, splitParents) : undefined;
 
   const pageRows = groups.reduce<{ groups: typeof groups; used: number }>((acc, group) => {
     if (acc.used >= shown) return acc;
@@ -195,7 +200,10 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
                 <section key={group.date} aria-label={group.label}>
                   <header className="mb-1 flex items-baseline justify-between gap-3 px-1">
                     <h4 className="type-label text-muted">{group.label}</h4>
-                    <span className="type-caption text-muted">{group.net >= 0 ? '+' : ''}<Amount value={group.net} currency={account.currency} /></span>
+                    <span className="type-caption text-muted">
+                      {group.net >= 0 ? '+' : ''}<Amount value={group.net} currency={account.currency} />
+                      {closingBalance(group.date) !== undefined && <> · balance <Amount value={closingBalance(group.date)!} currency={account.currency} /></>}
+                    </span>
                   </header>
                   <ul className="divide-y divide-line overflow-hidden rounded-[var(--radius-lg)] border border-line">
                     {group.rows.map(row => {

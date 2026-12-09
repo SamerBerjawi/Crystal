@@ -57,7 +57,7 @@ test('TXN-02 canonical actual analytics already exclude pending and future rows'
   assert.deepEqual(actualAnalyticsTransactions(rows, '2026-12-09').map(r => r.id), ['b']);
 });
 
-test('TXN-10 an unrelated equal-amount refund is not auto-paired as a reversal (A49)', { todo: 'AT-305' }, () => {
+test('TXN-10 an unrelated equal-amount refund is not auto-paired as a reversal (A49)', () => {
   const purchase = tx({ id: 'buy', merchant: 'Shop A', description: 'Shop A', amount: -42 });
   const refund = tx({ id: 'ret', merchant: 'Shop B', description: 'Return Shop B', amount: 42, type: 'income', date: '2026-11-05' });
   assert.equal(collectReversedTransactionIds([purchase, refund]).size, 0, 'a different merchant needs review, not a confirmed match');
