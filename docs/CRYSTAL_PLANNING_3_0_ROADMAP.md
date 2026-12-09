@@ -586,3 +586,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/scheduleModel.ts`, `pages/Schedule.tsx` and `tests/unit/planning3Calendar.test.ts`. No migration. Additional source adapters and longer-dated commitments remain open.
 - The regression failed before implementation. Calendar tests passed 13/13. Lint and build passed. `npm test` finished with 927 tests, 918 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, a recorded €200 payable with €50 already paid appeared once, with €150 exposure and no expected date or age. No screenshots were retained.
+
+### Phase 2 — P2-03 slice 11 (2026-12-09)
+
+- **P2-03 IN PROGRESS.** The user explicitly approved formal support for Waived warrant-tax terms and explicit Restore. The original amount and currency stay visible in Archive. A waiver stays terminal until the user restores it. This extends the existing terminal status handling and adds Waived to the grant editor. No migration.
+- Changed files are `types.ts`, `utils/forecastModel.ts`, `utils/scheduleModel.ts`, `components/InvestmentModal.tsx`, `pages/Schedule.tsx` and `tests/unit/planning3TaxArchive.test.ts`.
+- The archive regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 928 tests, 919 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, Waived appeared in Archive and Restore returned the term to Commitments. Phone verification caught a clipped badge and passed after the archive row was allowed to wrap.

@@ -756,7 +756,7 @@ export const isOpenPaymentTermStatus = (status: PaymentTermStatus | undefined): 
   status === 'pending' || status === 'partial' || status === undefined;
 
 export const isArchivedPaymentTermStatus = (status: PaymentTermStatus | undefined): boolean =>
-  status === 'expired' || status === 'withheld' || status === 'cancelled';
+  status === 'expired' || status === 'withheld' || status === 'cancelled' || status === 'waived';
 
 export const billStatusToPaymentTermStatus = (status: BillPaymentStatus): PaymentTermStatus => {
   switch (status) {
@@ -765,6 +765,7 @@ export const billStatusToPaymentTermStatus = (status: BillPaymentStatus): Paymen
     case 'withheld': return 'withheld';
     case 'expired': return 'expired';
     case 'cancelled': return 'cancelled';
+    case 'waived': return 'waived';
     case 'unpaid':
     default:
       return 'pending';
@@ -778,6 +779,7 @@ export const paymentTermStatusToBillStatus = (status: PaymentTermStatus): BillPa
     case 'withheld': return 'withheld';
     case 'expired': return 'expired';
     case 'cancelled': return 'cancelled';
+    case 'waived': return 'waived';
     case 'pending':
     default:
       return 'unpaid';
@@ -820,7 +822,7 @@ export const applyWarrantTaxBillUpdate = (
   const billId = billData.id;
   if (!billId.startsWith('warrant-tax-')) return warrants;
   const nextStatus = billStatusToPaymentTermStatus(billData.status);
-  const isTerminal = nextStatus === 'paid' || nextStatus === 'withheld' || nextStatus === 'expired' || nextStatus === 'cancelled';
+  const isTerminal = nextStatus === 'paid' || isArchivedPaymentTermStatus(nextStatus);
 
   return warrants.map(w => {
     const prefix = `warrant-tax-${w.id}-`;

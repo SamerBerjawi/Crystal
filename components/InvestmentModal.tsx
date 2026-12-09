@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import type { Account, Currency, HoldingSummary, InvestmentSubType, InvestmentTransaction, PaymentTerm, Transaction, Warrant } from '../types';
 import { CURRENCY_OPTIONS } from '../constants';
 import { convertCurrency, formatCurrency, toLocalISOString, getMainCurrency } from '../utils';
+import { isArchivedPaymentTermStatus } from '../utils/forecastModel';
 import { parseAmountInput } from '../utils/scheduleModel';
 import { usePreferencesContext } from '../contexts/DomainProviders';
 import { useDebounce } from '../hooks/useDebounce';
@@ -419,11 +420,12 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
                         { id: 'withheld', label: 'Withheld from income' },
                         { id: 'expired', label: 'Expired' },
                         { id: 'cancelled', label: 'Cancelled' },
+                        { id: 'waived', label: 'Waived' },
                       ]}
                       value={payment.status}
                       onChange={status => updatePayment(payment.id, {
                         status: status as PaymentTerm['status'],
-                        resolvedDate: (status === 'paid' || status === 'withheld' || status === 'expired' || status === 'cancelled')
+                        resolvedDate: (status === 'paid' || isArchivedPaymentTermStatus(status as PaymentTerm['status']))
                           ? (payment.resolvedDate || today)
                           : undefined,
                       })}

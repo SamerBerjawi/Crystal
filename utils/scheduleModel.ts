@@ -818,8 +818,8 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   const settlementTransactions = transactions.filter(tx => tx.date.slice(0, 10) <= settlementThrough);
 
   for (const bill of bills) {
-    // Manual terminal statuses (`expired`, `withheld`, `cancelled`) never project or reopen from tx edits.
-    if (bill.status === 'expired' || bill.status === 'withheld' || bill.status === 'cancelled') continue;
+    // Archived statuses never project or reopen from transaction edits.
+    if (bill.status === 'expired' || bill.status === 'withheld' || bill.status === 'cancelled' || bill.status === 'waived') continue;
     const isTransactionBacked = billLinkIds(bill).length > 0;
 
     // For transaction-backed `paid` or `partial` bills, validate against the live Ledger in `matchPaidDetailed`

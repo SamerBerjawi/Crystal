@@ -31,7 +31,7 @@ import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedCashDays, projectedDay, projectionImpact } from '../utils/forecastModel';
+import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, defaultForecastAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, projectedCashDays, projectedDay, projectionImpact } from '../utils/forecastModel';
 import {
   addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
@@ -233,7 +233,7 @@ const SchedulePage: React.FC = () => {
   const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + convert(item.amount, item.currency), 0), [overdue]);
 
   const expiredBills = useMemo(() => {
-    const savedArchived = allBills.filter(bill => bill.status === 'expired' || bill.status === 'withheld' || bill.status === 'cancelled');
+    const savedArchived = allBills.filter(bill => isArchivedPaymentTermStatus(billStatusToPaymentTermStatus(bill.status)));
     return [...savedArchived, ...archivedWarrantTaxBills(warrants, accounts)].sort((a, b) => (a.dueDate > b.dueDate ? -1 : 1));
   }, [allBills, warrants, accounts]);
   const visibleArchivedBills = tab === 'archive' ? searchArchivedBills(expiredBills, archiveSearch, accountName) : [];
@@ -945,10 +945,10 @@ const SchedulePage: React.FC = () => {
               {visibleArchivedBills.map(bill => (
                 <li key={bill.id} className="group -mx-2 flex min-h-14 flex-wrap items-center gap-3 rounded-[var(--radius-md)] px-2 py-2.5 transition-colors hover:bg-inset/30">
                   <MerchantLogo name={bill.description} size={36} className="shrink-0" />
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-[1_1_10rem]">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="type-body-strong truncate text-ink">{bill.description}</p>
-                      <Badge tone="neutral">{bill.status === 'withheld' ? 'Withheld' : bill.status === 'cancelled' ? 'Cancelled' : 'Archived'}</Badge>
+                      <Badge tone="neutral">{bill.status === 'withheld' ? 'Withheld' : bill.status === 'cancelled' ? 'Cancelled' : bill.status === 'waived' ? 'Waived' : 'Archived'}</Badge>
                       {bill.currencyUnverified && <Badge tone="attention">Unverified currency</Badge>}
                     </div>
                     {(() => {

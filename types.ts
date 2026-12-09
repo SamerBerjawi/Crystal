@@ -835,7 +835,7 @@ export interface AppPreferences {
 }
 
 // New types for Bills & Payments
-export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
+export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled' | 'waived';
 
 export interface BillPayment {
   incomeDetails?: ScheduledIncomeDetails;
@@ -900,7 +900,7 @@ export interface InvoiceItem {
   total: number;
 }
 
-export type PaymentTermStatus = 'pending' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
+export type PaymentTermStatus = 'pending' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled' | 'waived';
 
 export interface PaymentTerm {
   /** Native currency for warrant-tax terms. Older terms may have no recorded currency. */
