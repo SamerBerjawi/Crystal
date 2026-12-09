@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–8, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–8; P2-04..P2-07 TODO; handoff 2026-12-09, see the end of §8); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -361,7 +361,7 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Browser (Playwright, fresh context, demo data, 1440 and 375): Calendar → Edit → Just this one → typed `123.45` cleanly → saved (€49 → €123.45, "Changed"). Leave out: 30-day out €502.97 → €453.97 and overdue 3 → 2. Archive lists it and Restore returns it (€577.42 including the €123.45 edit). Reset to source returns to €502.97. Screenshots: `docs/screenshots/planning-3-0/p1-*.png`.
 - Not done yet: full `npm test` and builds, the Postgres Playwright stack (real persistence across reload), dark-mode and tablet screenshots of the new UI, P1-01 normalized event fields, P1-08 migration note, Forecast-page browser check of derived-event editing.
 
-### Phase 1 — gate and handoff (2026-12-09, uncommitted on `feat/planning-3-0`)
+### Phase 1 — gate and handoff (2026-12-09, committed as `0153008d`)
 
 - **P1-01 IN PROGRESS.** Forecast events now carry normalized `certainty` (confirmed/contractual/scheduled/planned), `lifecycle` (open/overdue/partial), `sourceDomain`, `sourceId` and `overridden`, derived in one place (`describeSource` in `utils/forecastModel.ts`). Still open: rate metadata per event, pending overlay, worst-case same-day ordering for minima.
 - **P1-02 IN PROGRESS.** Unassigned component and valuation bridge are done (day 1). Still open: a missing FX rate still falls back silently in `convertCurrency` and needs to surface as a coverage issue (A40).
@@ -390,7 +390,7 @@ Current branch/commit and base; task status changes; reproducible test commands;
 
 **Next:** Phase 2, starting with P2-01 (Calendar on the Forecast event set) and P2-02 (shared event sheet built from `RecurringOverrideModal`).
 
-### Phase 2 — P2-01 slice 1 (2026-12-09, uncommitted on `feat/planning-3-0`)
+### Phase 2 — P2-01 (2026-12-09, committed as `3b7c13a1`, `58caad95` on `feat/planning-3-0-calendar`)
 
 - **P2-01 IN PROGRESS.** Calendar now runs the same projection as Forecast (`forecastFromData`) in Forecast's default account scope. `defaultForecastAccounts` is the one place that scope is defined, and Forecast uses it too. The day panel shows opening and closing cash (D-09: valuation excluded). It also lists the projection's booked future Ledger rows and goal funding for that day. Goal markers in the month grid come from the projection's goal events (`goalEventDays`), so a goal outside the Forecast scope no longer shows a marker that moves no money in it (PLN-23). The separate `goalMovements` call in Calendar is gone. Changed: `utils/forecastModel.ts` (`defaultForecastAccounts`, `projectedDay`, `goalEventDays`), `pages/Schedule.tsx`, `pages/Forecasting.tsx`.
 - Behaviour change to note: goal markers follow the Calendar's account scope, which starts at Forecast's default (primary accounts, else open liquid ones).
@@ -404,7 +404,7 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - **Slice 5.** Month grid cells show "N booked · N pending" for past days in the selected accounts (`actualsByDay`, one pass per visible range, the same rules as `actualsOnDay`). These counts are also in each cell's accessible label. Desktop has a Month/Week switch: Week reuses the grid as one row, shows every item, and steps a week at a time ("Previous week" / "Next week"). The day panel is the day view. Tests: `planning3Calendar` 8/8; `npm test` 901 tests, 890 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo): Dec 2 reads "1 booked" in both views, and "Week of November 30, 2026" is reached by the arrow.
 - **P2-01 closed.** Every bullet in the requirement has an implementation and tests. Notes: text search stays on the Upcoming tab (the calendar has status, source and account filters). Explicit weekly estimates are ordinary recurring series today and already appear; the allowance type arrives with P3-03. Carried to the Phase 2 gate: phone and dark-mode screenshots of the new controls, and the Postgres Playwright run.
 
-### Phase 2 — P2-02 slice 1 (2026-12-09, uncommitted on `feat/planning-3-0-calendar`)
+### Phase 2 — P2-02 slices 1–5 (2026-12-09, `c8b5661b`..`04f24609` on `feat/planning-3-0-calendar`)
 
 - P2-01 committed as `3b7c13a1` and `58caad95`.
 - **P2-02 IN PROGRESS.** A shared event sheet, `components/EventDetailSheet.tsx`, built on a pure model, `describeOccurrence` in `utils/eventDetail.ts`. It shows:
@@ -428,7 +428,7 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - **Slice 4.** Slice 3 committed as `ff5c6319`. Forecast's move chooser (`EditRecurrenceModal`, which gets an optional `impacts` prop) now shows, under each choice, the lowest point with its date and the closing cash that choice leads to. Each is computed by re-running the page projection with that choice's change: an override date for "Just this one", `moveFuture`'s ended and started series for "This one and later", and `moveSeries` for "The whole series". Nothing is saved until a choice is picked. Tests: `planning3Calendar` 10/10 (moving the Dec 15 rent past the horizon: single +€300, future/series +€600, source series unchanged); `npm test` 908 tests, 897 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo, 1-year horizon): Luminus Jan 5 → +1 week shows "Just this one: lowest €668.75 on Dec 6, 2027, ends €668.75" and "This one and later" / "Whole series": €788.75 (the Dec 5, 2027 payment leaves the horizon). Cancelled, nothing moved.
 - **Slice 5.** Slice 4 committed as `f5c9c15d`. On cash account pages (`CashLayouts.tsx`), "Coming up" already lists the account's projection events. A row that comes from a schedule occurrence now opens the shared sheet, with "Adjust in forecast" going to `RecurringOverrideModal` mounted there. A row with no occurrence still opens the other account. Trade-off: a scheduled transfer row now opens the sheet instead of jumping to the other account; the sheet's "Open account" covers derived card and loan payments only. Tests: no new pure logic; `npm test` 908 tests, 897 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo, Everyday Checking): Luminus row → sheet ("Overdue", due Mon Dec 7, Everyday Checking) → Adjust in forecast → "Change Luminus Green Power" → Cancel, nothing saved.
 
-### Phase 2 — P2-03 slice 1 (2026-12-09, uncommitted on `feat/planning-3-0-calendar`)
+### Phase 2 — P2-03 slices 1–8 (2026-12-09, `252cb6a2`..`75c19715` on `feat/planning-3-0-calendar`)
 
 - P2-02 slice 5 committed as `04f24609`.
 - **Several payments settle one bill (A28).** `BillPayment.linkedTransactionIds?: string[]` holds further payments; `linkedTransactionId` stays the first, so existing data and every single-link reader are unchanged. The server stores bills as generic entity records, so there is no schema change. `billLinkIds(bill)` in `utils/scheduleModel.ts` gives the de-duplicated list.
@@ -485,4 +485,31 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Tests: `planning3Reconciliation` 16/16 (part payments on a bill add up and keep the due date; a series waits until covered, across two matches in one batch; undo clears added link fields through merging saves); `npm test` 918 tests, 908 pass, 0 fail, 10 todo; lint passes.
 - Browser (demo): synthetic €20 "OpenAI ChatGPT Plus" card payment on Dec 8 plus a synthetic €200 Everyday Checking → Rainy Day Savings pair. The Dashboard's "Approve likely (2)" opened "Approve 2 likely matches?" listing both. Approve → toast "Approved 2 matches · Undo", list empty. Undo → both suggestions back (the pair is no longer a transfer; the series is due Dec 8 again).
 - Not changed: the full review queue (`components/ReviewQueue.tsx`, which has uncommitted A&T 3.0 edits in the main checkout) still approves without a preview, but now gets the Undo toast.
+
+### Handoff — 2026-12-09 (Claude Code → next agent)
+
+**Where things are.** Branch `feat/planning-3-0-calendar`, pushed, head `75c19715` (this handoff note is the commit after it); the working tree is clean. It contains Phase 0, Phase 1 (`0153008d`), P2-01, P2-02 slices 1–5 and P2-03 slices 1–8; base is `fc78454f` (PR #369 on `main`). No PR is open yet: https://github.com/SamerBerjawi/Crystal/pull/new/feat/planning-3-0-calendar. No data migrations: every persisted change is an optional additive field (`BillPayment.linkedTransactionIds`), so rollback is a revert.
+
+**Separate checkout.** This work lives in the worktree `../Crystal-planning`. The main checkout `../Crystal` is on `feat/accounts-transactions-3-0` with **uncommitted A&T 3.0 work**; do not commit or reset it. Merging the two will conflict in `contexts/ReviewContext.tsx` (P2-03 slices 5 and 8 change `likelyBills`, `confirmMatches`, `confirmLikely` and add a `sonner` import), and may touch `components/ReviewQueue.tsx`, which this branch deliberately left alone.
+
+**Task status.**
+- P2-01 DONE.
+- P2-02 IN PROGRESS. Done: shared sheet (`components/EventDetailSheet.tsx` + `utils/eventDetail.ts`) from Calendar, Subscriptions, Forecast chart and cash-account "Coming up"; impact preview in the forecast editor and the move chooser. Open: goal variant of the sheet (needs P4-02's goal schedule); the card page's "Recurring on this card" list (series, not occurrences); a preview in the Calendar's single/future chooser before a change is entered.
+- P2-03 IN PROGRESS. Done: several payments per bill; manual match/unlink for bills and recurring items; part payments never skip the rest (`coversOccurrence`); ambiguity flags in bank-sync suggestions, kept out of bulk approval; no suggestions for settled cycles or for payments a bill already holds; bulk preview; Undo for bank-sync and transfer approvals; Dashboard quick approve goes through the preview. Open, in suggested order:
+  1. Forecast impact and ledger evidence on each suggestion before approving (reuse `projectionImpact` in `utils/forecastModel.ts`, as P2-02 slices 3–4 do).
+  2. One payment across several obligations with bounded allocations in the UI (the engine already caps allocation, A29).
+  3. Explain reopening after edits/reversals (a bill or occurrence that a ledger edit reopens should say why).
+  4. Remaining single-link writers: bill pay in `hooks/useDomainCrudHandlers.ts`, warrant tax terms, the orphan-link check in `utils/dataRemediation.ts`, server `alertRules`. Read `billLinkIds` instead of `linkedTransactionId` alone.
+  5. Preview in the full review queue (`components/ReviewQueue.tsx`), after the A&T branch is merged.
+  6. Preserve archived expired/waived/withheld tax terms; distinguish explicit manual resolution (not started).
+- P2-04..P2-07 TODO.
+- Carried to the Phase 2 gate: phone and dark-mode screenshots of the new controls, and the Postgres Playwright run. Carried from Phase 1: P1-01 rate metadata and same-day worst-case order; P1-02 missing-FX coverage; P5-03 safe-to-spend unification.
+
+**Rules that bit during this work.**
+- Saves merge: `saveBillPayment` uses `upsertEntity` (`{...item, ...data}`) and `saveTransaction` uses `planTransactionChanges` (`{...original, ...data}`). A field you clear must be sent as an explicit `undefined` (`explicitBillLinks`, `restoreOf` in `utils/manualMatch.ts`), or it silently comes back.
+- `buildOccurrences` starts at `nextDueDate`, so a past settled occurrence leaves every list (known "Paid filter empty" limit). A series must move on only when `coversOccurrence` says the payments cover it.
+- `validateExplicitTransactionLink` decides which transactions the engine accepts as a payment; candidate lists must use the same rules.
+- Do not mark an unexecuted test as passed. Use synthetic data only: dev IndexedDB may hold the owner's real data, and the backup export file must never be read or committed.
+
+**How to check.** `npm run lint` (tsc, must print no `error TS`); `npm test` (node:test, last run 918 tests, 908 pass, 0 fail, 10 todo; the todos are expected and tagged with their phase); one file: `npx tsx --test tests/unit/planning3Reconciliation.test.ts` (16/16). Planning tests: `tests/unit/planning3*.test.ts`. Browser: `CRYSTAL_MOCK_API=1 PORT=5185 npm run dev`, then open http://localhost:5185 and use demo mode. `npm run build` before each commit (in this worktree it does not bump the version). Conventional Commits, one slice per commit, roadmap log updated in the same commit.
 
