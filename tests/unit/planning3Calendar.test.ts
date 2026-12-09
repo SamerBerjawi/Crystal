@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Account, FinancialGoal, RecurringTransaction, Transaction } from '../../types';
+import type { Account, FinancialGoal, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../../types';
+import { withOverride } from '../../utils/occurrenceOverrides';
 import { inStatusLayer, makeConverter, occurrenceDates, type Occurrence } from '../../utils/scheduleModel';
-import { actualsByDay, actualsOnDay, defaultForecastAccounts, forecastFromData, goalEventDays, projectedDay } from '../../utils/forecastModel';
+import { actualsByDay, actualsOnDay, defaultForecastAccounts, forecastFromData, projectionImpact, goalEventDays, projectedDay } from '../../utils/forecastModel';
 
 /* Planning 3.0 Phase 2 (P2-01, PLN-23): Calendar reads Forecast's own projection. */
 
@@ -119,4 +120,18 @@ test('actualsByDay groups a date range in one pass and agrees with actualsOnDay'
   assert.deepEqual([...map.keys()], ['2026-12-01', '2026-12-03']);
   assert.deepEqual(map.get('2026-12-03'), actualsOnDay(rows, new Set(['chk']), '2026-12-03'));
   assert.deepEqual([map.get('2026-12-03')!.booked.length, map.get('2026-12-03')!.pending.length], [1, 1]);
+});
+
+test('editor preview: a draft override changes lowest point and closing cash by exactly its amount, nothing saved', () => {
+  const data = (overrides: RecurringTransactionOverride[]) => ({ recurring: [rent], overrides, bills: [], accounts: [chk], transactions: [], loanPaymentOverrides: {} });
+  const saved: RecurringTransactionOverride[] = [];
+  const before = forecastFromData(data(saved), [chk], [], [], d('2026-12-09'), d('2027-01-31'), eur);
+  const draft = { recurringTransactionId: 'rent', originalDate: '2026-12-15', amount: 350 };
+  const after = forecastFromData(data(withOverride(saved, 'rent', '2026-12-15', draft)), [chk], [], [], d('2026-12-09'), d('2027-01-31'), eur);
+  const impact = projectionImpact(before, after);
+  assert.equal(impact.endBefore - impact.endAfter, 50);
+  assert.equal(impact.lowestBefore!.value - impact.lowestAfter!.value, 50);
+  assert.equal(saved.length, 0);
+  // Removing the draft (null) gives back the saved list.
+  assert.deepEqual(withOverride([draft], 'rent', '2026-12-15', null), []);
 });

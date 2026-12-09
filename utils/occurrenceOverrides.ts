@@ -96,3 +96,15 @@ export const orphanOverrides = (overrides: RecurringTransactionOverride[], liveK
   overrides
     .filter(o => !liveKeys.has(`${o.recurringTransactionId}|${o.originalDate}`))
     .map(o => ({ override: o, reason: liveSourceIds.has(o.recurringTransactionId) ? 'date-moved' as const : 'source-deleted' as const }));
+
+/** The override list with one occurrence's override replaced by `next` (or removed when `null`), for what-if previews. */
+export const withOverride = (
+  overrides: RecurringTransactionOverride[],
+  sourceId: string,
+  originalDate: string,
+  next: RecurringTransactionOverride | null,
+): RecurringTransactionOverride[] => [
+  ...overrides.filter(o => !(o.recurringTransactionId === sourceId && o.originalDate === originalDate)),
+  ...(next ? [next] : []),
+];
+

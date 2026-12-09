@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–2, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–3, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -423,6 +423,6 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Still open in P2-02:
   - Goals: goal funding events are not schedule occurrences, so they need a goal variant of the sheet (with P4-02's canonical goal schedule).
   - Account pages: they list series, not occurrences (the card page's recurring list, loan schedules), so they need occurrences first.
-  - An impact preview inside the editor before saving.
   - Previewing single vs. future-series edits.
+- **Slice 3.** Slice 2 committed as `5605934c`. The forecast editor (`RecurringOverrideModal`) gets an optional `preview` prop. The form builds its edit once (`editAction`, the same one Save uses), runs `applyOccurrenceAction` as a dry run, and the page recomputes its own projection with that draft (`withOverride` in `utils/occurrenceOverrides.ts`). The page then compares before and after (`projectionImpact` in `utils/forecastModel.ts`): lowest cash point with its date, and closing cash, for the page's selected accounts. Nothing is written until Save. It is wired on Calendar and Forecast; Subscriptions has no projection, so its editor shows no preview. Tests: `planning3Calendar` 9/9 (a +€50 draft lowers the low and the close by exactly €50; nothing saved); `npm test` 907 tests, 896 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo): Luminus €120 → €170 shows "Lowest point €668.75 → €618.75 on Dec 6, 2027" and "End of horizon €668.75 → €618.75"; the draft was then discarded unsaved.
 

@@ -13,6 +13,7 @@ import ForecastList from '../components/ForecastList';
 import GoalScenarioModal from '../components/GoalScenarioModal';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import EventDetailSheet from '../components/EventDetailSheet';
+import { withOverride } from '../utils/occurrenceOverrides';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
 import { Button, IconButton } from '../components/ui/Actions';
@@ -31,7 +32,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
 import {
-  defaultForecastAccounts, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
+  defaultForecastAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
 import { addDays, iso, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
@@ -843,6 +844,10 @@ const Forecasting: React.FC = () => {
           onClose={() => setOverrideItem(null)}
           onSave={saveRecurringOverride}
           onDelete={deleteRecurringOverride}
+          preview={draft => projectionImpact(projection, forecastFromData(
+            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, accounts, transactions, loanPaymentOverrides },
+            selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
+          ))}
         />
       )}
 

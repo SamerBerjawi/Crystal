@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { parseLocalDate, safeRound } from '../utils';
+import { getMainCurrency, parseLocalDate, safeRound } from '../utils';
+import type { ProjectionImpact } from '../utils/forecastModel';
 import type { Account, RecurringTransactionOverride } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
 import { parseAmountInput } from '../utils/scheduleModel';
@@ -19,8 +20,14 @@ interface RecurringOverrideModalProps {
   onClose: () => void;
   onSave: (override: RecurringTransactionOverride) => void;
   onDelete: (recurringTransactionId: string, originalDate: string) => void;
+  /** What the draft does to the page's forecast before saving (P2-02). Pages without a projection leave it out. */
+  preview?: (draft: RecurringTransactionOverride | null) => ProjectionImpact | null;
 }
 
+const shortDay = (date: string) => {
+  const day = parseLocalDate(date);
+  return day.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(day.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
+};
 const longDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 
 /**
@@ -28,7 +35,7 @@ const longDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefi
  * account, skip it, leave it out of the forecast, or mark it resolved without a transaction. The source (series,
  * loan schedule, card statement, tax term) and the Ledger are never changed here. Reset brings back the source values.
  */
-const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurrence: o, accounts, recurringTransactionOverrides, onClose, onSave, onDelete }) => {
+const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurrence: o, accounts, recurringTransactionOverrides, onClose, onSave, onDelete, preview }) => {
   const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === o.sourceId && item.originalDate === o.originalDate);
   const source = o.sourceValues ?? { amount: o.originalAmount ?? o.amount, date: o.date, accountId: o.accountId };
   const openedRevision = useMemo(() => existing?.revision ?? 0, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -52,12 +59,27 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
     onClose();
   };
 
-  const save = () => {
+  // The edit the form describes; shared by Save and the preview so both mean the same thing.
+  const editAction = (): OccurrenceAction | null => {
     const typed = parseAmountInput(amount);
-    if (!Number.isFinite(typed)) { setError('Enter an amount.'); return; }
+    if (!Number.isFinite(typed)) return null;
     const amountChanged = Math.abs(typed - source.amount) > 0.005 || existing?.amount !== undefined;
-    run({ type: 'edit', ...(amountChanged ? { amount: typed } : {}), date, accountId: accountId || undefined, reason });
+    return { type: 'edit', ...(amountChanged ? { amount: typed } : {}), date, accountId: accountId || undefined, reason };
   };
+
+  const save = () => {
+    const action = editAction();
+    if (!action) { setError('Enter an amount.'); return; }
+    run(action);
+  };
+
+  const impact = useMemo(() => {
+    if (!preview || !isDirty) return null;
+    const action = editAction();
+    if (!action) return null;
+    const result = applyOccurrenceAction(existing, { sourceId: o.sourceId, originalDate: o.originalDate, source }, action, new Date(), openedRevision);
+    return result.ok ? preview(result.override) : null;
+  }, [preview, isDirty, amount, date, accountId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isSkipped = !!existing?.isSkipped;
   const isSuppressed = !!existing?.suppressed;
@@ -110,6 +132,24 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
           <Select label="Paying account" options={accountOptions({ selected: accountId })} value={accountId || null} onChange={setAccountId} placeholder="No account" />
         )}
         <TextInput label="Reason (optional)" value={reason} onChange={setReason} />
+        {impact && (
+          <div className="rounded-[var(--radius-md)] bg-inset/50 p-3" aria-live="polite" aria-label="Effect on the forecast">
+            <p className="type-caption text-muted">If you save, for the selected accounts:</p>
+            <dl className="mt-1 grid grid-cols-2 gap-2">
+              <div>
+                <dt className="type-caption text-muted">Lowest point</dt>
+                <dd className="type-body text-ink">
+                  {impact.lowestBefore && <><Amount value={impact.lowestBefore.value} currency={getMainCurrency()} /> → </>}
+                  {impact.lowestAfter && <><Amount value={impact.lowestAfter.value} currency={getMainCurrency()} /> <span className="type-caption text-muted">on {shortDay(impact.lowestAfter.date)}</span></>}
+                </dd>
+              </div>
+              <div>
+                <dt className="type-caption text-muted">End of horizon</dt>
+                <dd className="type-body text-ink"><Amount value={impact.endBefore} currency={getMainCurrency()} /> → <Amount value={impact.endAfter} currency={getMainCurrency()} /></dd>
+              </div>
+            </dl>
+          </div>
+        )}
         {error && <p role="alert" className="type-caption text-negative">{error}</p>}
       </form>
     </Dialog>

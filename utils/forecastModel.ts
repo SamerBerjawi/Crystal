@@ -1126,6 +1126,19 @@ export const goalEventDays = (projection: Projection): Map<string, string[]> => 
   return map;
 };
 
+/** What a draft change does to a projection, before it is saved (P2-02): lowest cash point and closing cash. */
+export interface ProjectionImpact {
+  lowestBefore: { value: number; date: string } | null;
+  lowestAfter: { value: number; date: string } | null;
+  endBefore: number;
+  endAfter: number;
+}
+
+export const projectionImpact = (before: Projection, after: Projection): ProjectionImpact => {
+  const end = (p: Projection) => { const last = p.days.at(-1); return last ? (last.cash ?? last.total) : p.start; };
+  return { lowestBefore: lowestPoint(before.days), lowestAfter: lowestPoint(after.days), endBefore: end(before), endAfter: end(after) };
+};
+
 export interface HorizonTile { period: string; lowestBalance: number; date: string }
 
 const TILE_LABELS: Record<string, string> = {

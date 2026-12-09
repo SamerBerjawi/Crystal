@@ -12,7 +12,7 @@ import PageHeader, { type PageStat } from '../components/PageHeader';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import EventDetailSheet from '../components/EventDetailSheet';
 import ForecastChangesList from '../components/ForecastChangesList';
-import { applyOccurrenceAction } from '../utils/occurrenceOverrides';
+import { applyOccurrenceAction, withOverride } from '../utils/occurrenceOverrides';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Badge, DayGroup } from '../components/ui/Display';
@@ -30,7 +30,7 @@ import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedDay } from '../utils/forecastModel';
+import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedDay, projectionImpact } from '../utils/forecastModel';
 import {
   addDays, buildOccurrences, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
@@ -907,6 +907,10 @@ const SchedulePage: React.FC = () => {
           onClose={() => setOverrideItem(null)}
           onSave={saveRecurringOverride}
           onDelete={deleteRecurringOverride}
+          preview={draft => projectionImpact(projection, forecastFromData(
+            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, accounts, transactions, loanPaymentOverrides },
+            forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
+          ))}
         />
       )}
 
