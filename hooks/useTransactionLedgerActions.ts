@@ -5,6 +5,7 @@ import type { Account, Category, DisplayTransaction, RecurringTransaction, Tag, 
 import { arrayToCSV, downloadCSV, safeRound, toLocalISOString } from '../utils';
 import { buildTransferPairUpdates, resolveManualTransferPair } from '../utils/transferMatcher';
 import { undoUnlessChanged } from '../utils/transactionChanges';
+import { bankSourceColumns } from '../utils/lockedFields';
 import type { MenuAction } from '../components/ui/Menu';
 
 interface UseTransactionLedgerActionsParams {
@@ -539,6 +540,7 @@ export function useTransactionLedgerActions({
         type: rest.isTransfer ? 'transfer' : rest.type,
         account: rest.accountName || (rest.isTransfer ? `${rest.fromAccountName} → ${rest.toAccountName}` : 'N/A'),
         tags: rest.tagIds?.map(tid => tags.find(t => t.id === tid)?.name).join(' | ') || '',
+        ...bankSourceColumns(rest),
       };
     });
     const csv = arrayToCSV(dataForExport);

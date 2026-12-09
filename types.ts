@@ -236,6 +236,8 @@ export interface EnableBankingAccount {
   lastSyncedAt?: string;
   /** The bank's ids of synced transactions you deleted; sync skips them (utils/deletedSync.ts). */
   deletedTransactionIds?: string[];
+  /** What the last sync of this account did (AT-201/204): counts, or why it failed. Failed data never advances lastSyncedAt. */
+  lastResult?: { at: string; added: number; updated: number; skippedDeleted: number; error?: string; balanceError?: string };
 }
 
 export interface EnableBankingConnection {
@@ -398,6 +400,10 @@ export interface Transaction {
   syncedAt?: string;
   /** Fields you edited on a bank-synced transaction. Sync leaves them alone (utils/lockedFields.ts). */
   lockedFields?: ('merchant' | 'description' | 'category' | 'amount' | 'date')[];
+  /** A row from a file import that you changed afterwards; undoing the import keeps it (AT-207). */
+  editedAfterImport?: boolean;
+  /** Synced booked row that may be the settled version of this pending row (AT-203). A suggestion, never merged by itself. */
+  settlesPendingId?: string;
   /** Synced rows: the bank's own values, kept as evidence apart from the values you edit (AT-105). */
   bankSource?: { merchant: string; description: string; amount: number; date: string };
 }
@@ -776,6 +782,8 @@ export interface AppPreferences {
   /** Insight card ids you dismissed on the Overview (utils/insightsModel.ts). */
   dismissedInsights?: string[];
   matcherConfig?: import('./utils/matcherConfig').MatcherConfig;
+  /** Import column choices per file layout (utils/importReview.ts). */
+  importMappings?: Record<string, import('./utils/importReview').SavedImportMapping>;
   /** Goals counted in the forecast. Unset until the first time goals are known. */
   activeGoalIds?: string[];
   knownGoalIds?: string[];

@@ -88,6 +88,7 @@ const TransactionDetail: React.FC<{
   );
   const allTransactions = useTransactionSelector(all => all);
   const { saveTransaction } = useTransactionsContext();
+  const pendingTwin = tx.settlesPendingId ? allTransactions.find(other => other.id === tx.settlesPendingId && other.isPending) : undefined;
   const brandfetchClientId = usePreferencesSelector(p => (p.brandfetchClientId || '').trim());
   const merchantLogoOverrides = usePreferencesSelector(p => p.merchantLogoOverrides || {});
   const merchantRules = usePreferencesSelector(p => p.merchantRules || {}) as Record<
@@ -399,6 +400,29 @@ const TransactionDetail: React.FC<{
         parts={parts}
         onEdit={onEdit}
       />
+
+      {/* 4a. A booked row that may settle a pending one (AT-203): you decide */}
+      {pendingTwin && (
+        <div className="px-6 pb-6">
+          <FactSection label="Pending payment" icon="clock">
+            <p className="type-body text-ink">
+              This may be the booked version of the pending <Amount value={pendingTwin.amount} currency={pendingTwin.currency} /> on {fullDate(pendingTwin.date)}.
+              Pending payments don't count toward the balance, so nothing is counted twice meanwhile.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button variant="secondary" size="sm" onPress={() => saveTransaction([{
+                ...tx,
+                settlesPendingId: undefined,
+                ...(pendingTwin.lockedFields?.includes('category') ? { category: pendingTwin.category } : {}),
+                ...(pendingTwin.lockedFields?.includes('merchant') ? { merchant: pendingTwin.merchant } : {}),
+                ...(pendingTwin.notes && !tx.notes ? { notes: pendingTwin.notes } : {}),
+                ...(pendingTwin.tagIds?.length && !tx.tagIds?.length ? { tagIds: pendingTwin.tagIds } : {}),
+              }], [pendingTwin.id])}>Replace the pending one</Button>
+              <Button variant="ghost" size="sm" onPress={() => saveTransaction([{ ...tx, settlesPendingId: undefined }])}>They're different</Button>
+            </div>
+          </FactSection>
+        </div>
+      )}
 
       {/* 4b. Your changes to a synced row, with the bank's own value (AT-105, A29) */}
       {(tx.lockedFields?.length ?? 0) > 0 && (

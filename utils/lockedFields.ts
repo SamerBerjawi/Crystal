@@ -62,6 +62,14 @@ export const syncFill = (existing: Transaction, incoming: Pick<Transaction, 'mer
 export const bankSourceOf = (tx: Partial<Transaction>): Transaction['bankSource'] | undefined =>
   tx.amount === undefined || !tx.date ? undefined : { merchant: tx.merchant ?? '', description: tx.description ?? '', amount: tx.amount, date: tx.date };
 
+/** Export columns that keep the bank's values apart from yours (AT-207). Empty for rows the bank never sent. */
+export const bankSourceColumns = (tx: Pick<Transaction, 'bankSource'>) => ({
+  bankMerchant: tx.bankSource?.merchant ?? '',
+  bankDescription: tx.bankSource?.description ?? '',
+  bankAmount: tx.bankSource?.amount ?? '',
+  bankDate: tx.bankSource?.date ?? '',
+});
+
 /** Puts one locked field back to the bank's value and unlocks it. Other locks stay. Undefined when there is no bank value. */
 export const resetToSource = (tx: Transaction, field: LockableField): Transaction | undefined => {
   if (field === 'category') return { ...tx, lockedFields: tx.lockedFields?.filter(f => f !== field) };

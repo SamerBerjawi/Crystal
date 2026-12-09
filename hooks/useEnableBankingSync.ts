@@ -32,8 +32,14 @@ import {
   resolveEnableBankingBalance,
 } from '../utils/enableBankingMapper';
 import { normalizeMerchantKey } from '../utils/brandfetch';
-import { bankSourceOf, syncFill } from '../utils/lockedFields';
+import { matchSyncedTransactions } from '../utils/syncMatcher';
 import { clearDeleted, deletedIdsByAccount } from '../utils/deletedSync';
+
+/** Errors that stop the whole connection (consent, sign-in, rate limit); anything else fails only the account it hit. */
+const isConnectionWideError = (error: unknown) => {
+  const parsed = parseApiError(error, '');
+  return !!parsed.requiresReauth || parsed.errorCode === 'ASPSP_RATE_LIMIT_EXCEEDED';
+};
 
 interface UseEnableBankingSyncParams {
   isAuthenticated: boolean;
@@ -55,7 +61,7 @@ interface UseEnableBankingSyncParams {
     transactionDataArray: (Omit<Transaction, 'id'> & { id?: string })[],
     transactionIdsToDelete?: string[],
     options?: { autoSpareChange?: boolean; skipRules?: boolean; applyRules?: boolean; isNew?: boolean; fromSync?: boolean; resyncable?: boolean }
-  ) => void;
+  ) => boolean | void;
   setCurrentPage: (page: Page, tab?: string | null) => void;
   onOpenSyncedReview?: () => void;
 }
@@ -236,8 +242,11 @@ export function useEnableBankingSync({
     syncingConnectionIdsRef.current.add(connectionId);
     let newTransactionCount = 0;
     let updatedTransactionCount = 0;
+    let settleSuggestionCount = 0;
     const syncTimestamp = new Date().toISOString();
     const truncatedAccountNames: string[] = [];
+    const failedAccountNames: string[] = [];
+    const balanceFailedNames: string[] = [];
     try {
       setEnableBankingConnections(prev => prev.map(conn => conn.id === connectionId ? { ...conn, lastError: undefined } : conn));
       const session = await fetchWithAuth('/api/enable-banking/session/fetch', { method: 'POST', body: JSON.stringify({ sessionId: connection.sessionId, applicationId: connection.applicationId, requiredPsuHeaders: connection.requiredPsuHeaders }), }).then(res => res.json());
@@ -297,7 +306,8 @@ export function useEnableBankingSync({
             needsDetailsFetch
               ? fetchWithAuth(`/api/enable-banking/accounts/${encodeURIComponent(providerAccountId)}/details`, { method: 'POST', body: JSON.stringify({ applicationId: connection.applicationId, sessionId: connection.sessionId, requiredPsuHeaders: connection.requiredPsuHeaders }) }).then(res => res.json()).catch(() => null)
               : Promise.resolve(null),
-            fetchWithAuth(`/api/enable-banking/accounts/${encodeURIComponent(providerAccountId)}/balances`, { method: 'POST', body: JSON.stringify({ applicationId: connection.applicationId, sessionId: connection.sessionId, requiredPsuHeaders: connection.requiredPsuHeaders }) }).then(res => res.json()),
+            fetchWithAuth(`/api/enable-banking/accounts/${encodeURIComponent(providerAccountId)}/balances`, { method: 'POST', body: JSON.stringify({ applicationId: connection.applicationId, sessionId: connection.sessionId, requiredPsuHeaders: connection.requiredPsuHeaders }) }).then(res => res.json())
+              .catch(error => { if (isConnectionWideError(error)) throw error; return { balanceError: parseApiError(error, 'Balance unavailable').message }; }),
           ]);
           return { account, providerAccountId, preMatchedAccount, details, balances };
         }
@@ -307,7 +317,8 @@ export function useEnableBankingSync({
         if (!prefetched) continue;
         const { account, providerAccountId, details, balances } = prefetched;
         const identifiers = extractProviderAccountIdentifiers(account, details);
-        const resolvedBalance = resolveEnableBankingBalance(balances);
+        const balanceError: string | undefined = balances?.balanceError;
+        const resolvedBalance = balanceError ? { amount: 0, currency: undefined, balanceType: undefined } : resolveEnableBankingBalance(balances);
         const reportedCurrency = account?.currency || details?.currency || resolvedBalance.currency;
         const existingLinkedAccount = matchExistingProviderAccount(connection.accounts || [], identifiers, {
           exclude: claimedProviderAccountIds,
@@ -334,7 +345,7 @@ export function useEnableBankingSync({
           name: accountName,
           bankName: connection.selectedBank || 'Enable Banking',
           currency,
-          balance: resolvedBalance.amount,
+          balance: balanceError ? existingLinkedAccount?.balance ?? 0 : resolvedBalance.amount,
           linkedAccountId,
           syncStartDate: existingLinkedAccount?.syncStartDate,
           deletedTransactionIds: existingLinkedAccount?.deletedTransactionIds,
@@ -369,6 +380,8 @@ export function useEnableBankingSync({
         let continuationKey: string | undefined;
         const seenPageKeys = new Set<string>();
         let pageCapReached = true;
+        let accountError: string | undefined;
+        try {
         for (let page = 0; page < 100; page += 1) {
           const txResponse = await fetchWithAuth(`/api/enable-banking/accounts/${encodeURIComponent(providerAccountId)}/transactions`, {
             method: 'POST',
@@ -408,6 +421,18 @@ export function useEnableBankingSync({
           seenPageKeys.add(nextContinuationKey);
           continuationKey = nextContinuationKey;
         }
+        } catch (error) {
+          if (isConnectionWideError(error)) throw error;
+          // Pages already read are kept (matching is idempotent); lastSyncedAt stays, so the next sync reads this range again.
+          accountError = parseApiError(error, 'Transactions unavailable').message;
+          failedAccountNames.push(accountName);
+          updatedAccounts[updatedAccounts.length - 1] = { ...updatedAccounts[updatedAccounts.length - 1], lastSyncedAt: existingLinkedAccount?.lastSyncedAt, lastResult: { at: syncTimestamp, added: 0, updated: 0, skippedDeleted: 0, error: accountError } };
+          continue;
+        }
+        if (balanceError) {
+          balanceFailedNames.push(accountName);
+          updatedAccounts[updatedAccounts.length - 1] = { ...updatedAccounts[updatedAccounts.length - 1], lastResult: { at: syncTimestamp, added: 0, updated: 0, skippedDeleted: 0, balanceError } };
+        }
 
         if (pageCapReached) {
           truncatedAccountNames.push(updatedAccounts[updatedAccounts.length - 1].name);
@@ -424,65 +449,20 @@ export function useEnableBankingSync({
       }
 
       if (importedTransactions.length > 0) {
-        const latestTransactions = transactionsRef.current;
-        const existingTxMapCountId = new Map<string, Transaction>(latestTransactions.map(tx => [tx.id, tx]));
-        const accountSureKey = (accId: string, sId: string) => `${accId}::${sId}`;
-        const existingTxMapSureId = new Map<string, Transaction>();
-        for (const tx of latestTransactions) {
-          if (tx.sureId) {
-            existingTxMapSureId.set(accountSureKey(tx.accountId, tx.sureId), tx);
-          }
-        }
-        const fingerprintOf = (tx: Transaction) => `${tx.accountId}|${tx.date}|${tx.amount}|${(tx.description || '').trim().toLowerCase()}|${(tx.merchant || '').trim().toLowerCase()}`;
-        const existingByFingerprint = new Map<string, Transaction[]>();
-        for (const tx of latestTransactions) {
-          const key = fingerprintOf(tx);
-          const list = existingByFingerprint.get(key);
-          if (list) list.push(tx); else existingByFingerprint.set(key, [tx]);
-        }
-
-        const deletedByAccount = deletedIdsByAccount(connection);
-        const deduped: Transaction[] = [];
-        const updatesById = new Map<string, Transaction>();
-        const occurrencesOfFallbackId = new Map<string, number>();
-
-        for (let candidate of importedTransactions) {
-          const hasBankIdentifier = !!candidate.sureId && !candidate.sureId.startsWith('fallback-');
-          if (!hasBankIdentifier) {
-            const seen = occurrencesOfFallbackId.get(candidate.id) || 0;
-            occurrencesOfFallbackId.set(candidate.id, seen + 1);
-            if (seen > 0) candidate = { ...candidate, id: `${candidate.id}-${seen}`, sureId: candidate.sureId ? `${candidate.sureId}-${seen}` : candidate.sureId };
-          }
-          const tx = candidate;
-
-          let existing = existingTxMapCountId.get(tx.id) || (tx.sureId ? existingTxMapSureId.get(accountSureKey(tx.accountId, tx.sureId)) : undefined);
-          if (!existing && !hasBankIdentifier) {
-            const matches = existingByFingerprint.get(fingerprintOf(tx));
-            existing = matches?.shift();
-          }
-
-          if (existing) {
-            const filled = syncFill(updatesById.get(existing.id) ?? existing, tx);
-            if (filled) updatesById.set(existing.id, filled);
-          } else if (tx.sureId && deletedByAccount.get(tx.accountId)?.has(tx.sureId)) {
-            continue;
-          } else {
-            const stampedTx: Transaction = { ...tx, needsReview: true, syncedAt: syncTimestamp, bankSource: bankSourceOf(tx) };
-            deduped.push(stampedTx);
-            existingTxMapCountId.set(stampedTx.id, stampedTx);
-            if (stampedTx.sureId) {
-              existingTxMapSureId.set(accountSureKey(stampedTx.accountId, stampedTx.sureId), stampedTx);
-            }
-            if (!hasBankIdentifier) {
-              const key = fingerprintOf(stampedTx);
-              const list = existingByFingerprint.get(key);
-              if (list) list.push(stampedTx); else existingByFingerprint.set(key, [stampedTx]);
-            }
-          }
-        }
-        const toUpdate = [...updatesById.values()];
+        const matched = matchSyncedTransactions(transactionsRef.current, importedTransactions, { deleted: deletedIdsByAccount(connection), syncedAt: syncTimestamp });
+        const deduped = matched.created;
+        const toUpdate = matched.updates;
         newTransactionCount = deduped.length;
         updatedTransactionCount = toUpdate.length;
+        settleSuggestionCount = matched.suggestions;
+        const countBy = (rows: Transaction[]) => rows.reduce((m, tx) => m.set(tx.accountId, (m.get(tx.accountId) ?? 0) + 1), new Map<string, number>());
+        const addedBy = countBy(deduped);
+        const updatedBy = countBy(toUpdate);
+        for (let k = 0; k < updatedAccounts.length; k += 1) {
+          const acc = updatedAccounts[k];
+          if (!acc.linkedAccountId || acc.lastResult?.error) continue;
+          updatedAccounts[k] = { ...acc, lastResult: { at: syncTimestamp, added: addedBy.get(acc.linkedAccountId) ?? 0, updated: updatedBy.get(acc.linkedAccountId) ?? 0, skippedDeleted: matched.suppressed.get(acc.linkedAccountId) ?? 0, ...(acc.lastResult?.balanceError ? { balanceError: acc.lastResult.balanceError } : {}) } };
+        }
 
         const brandUpdates: Record<string, string> = {};
         for (const tx of [...deduped, ...toUpdate]) {
@@ -506,8 +486,9 @@ export function useEnableBankingSync({
           });
         }
 
-        if (deduped.length > 0) {
-          handleSaveTransaction(deduped, [], { autoSpareChange: true, isNew: true });
+        if (deduped.length > 0 && handleSaveTransaction(deduped, [], { autoSpareChange: true, isNew: true }) === false) {
+          // Refused (it would break a link): report it, and keep lastSyncedAt so the next sync offers these rows again (ACC-07).
+          throw new Error('New transactions could not be saved.');
         }
 
         if (toUpdate.length > 0) {
@@ -547,11 +528,15 @@ export function useEnableBankingSync({
         lastSyncedAt: toLocalDateTimeString(new Date()),
       } : conn));
       const bankName = connection.selectedBank || 'your bank';
-      if (truncatedAccountNames.length > 0) {
+      if (failedAccountNames.length > 0) {
+        toast.warning(`${bankName}: ${failedAccountNames.join(', ')} not synced`, { description: `${newTransactionCount} new transaction${newTransactionCount === 1 ? '' : 's'} from the other accounts were saved. Sync again to retry; nothing from the failed range is skipped.` });
+      } else if (balanceFailedNames.length > 0) {
+        toast.warning(`${bankName}: balance not updated for ${balanceFailedNames.join(', ')}`, { description: 'The bank didn’t return a balance this time. Transactions were synced; your balance is unchanged.' });
+      } else if (truncatedAccountNames.length > 0) {
         toast.warning(`${bankName}: sync incomplete`, { description: `Very long history for ${truncatedAccountNames.join(', ')}. Sync again to fetch the rest.` });
       } else if (!syncOptions?.silent) {
         toast.success(`${bankName} synced`, {
-          description: `${newTransactionCount} new transaction${newTransactionCount === 1 ? '' : 's'}${updatedTransactionCount ? `, ${updatedTransactionCount} updated` : ''}.`,
+          description: `${newTransactionCount} new transaction${newTransactionCount === 1 ? '' : 's'}${updatedTransactionCount ? `, ${updatedTransactionCount} updated` : ''}.${settleSuggestionCount ? ` ${settleSuggestionCount} may settle a pending one; check them in the Queue.` : ''}`,
           ...(newTransactionCount > 0 && onOpenSyncedReview ? { action: { label: 'Review new', onClick: onOpenSyncedReview } } : {}),
         });
       }

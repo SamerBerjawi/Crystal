@@ -36,6 +36,7 @@ import { applySavedRules, spareChangeFor } from '../utils/rules';
 import { applyAssetLoanChoice, normalizeLoanAssetLinks } from '../utils/accountLinks';
 import { upsertEntity, removeEntityById } from '../utils/collection';
 import { withEditLocks } from '../utils/lockedFields';
+import { importUndo, markImportEdit } from '../utils/importReview';
 import { forgetDeleted, rememberDeleted } from '../utils/deletedSync';
 import { linkIssuesIntroduced } from '../utils/transactionLinks';
 import { applyBalanceChanges, applyTransactionChanges, planTransactionChanges } from '../utils/transactionChanges';
@@ -186,6 +187,8 @@ export function useDomainCrudHandlers({
     const accountWithDefaults = { ...accountData, includeInAnalytics: accountData.includeInAnalytics ?? true } as Omit<Account, 'id'> & { id?: string };
     const finalAccountId = accountData.id || `acc-${uuidv4()}`;
     const savedAccount = { ...accountWithDefaults, id: finalAccountId } as Account;
+    // Rows saved in the same step (an import that creates the account) must see it before React re-renders.
+    if (!accountsRef.current.some(acc => acc.id === finalAccountId)) accountsRef.current = [...accountsRef.current, { ...savedAccount, status: 'open' }];
 
     setAccounts(prev => {
       const isNew = !prev.some(acc => acc.id === finalAccountId);
@@ -389,7 +392,8 @@ export function useDomainCrudHandlers({
     if (!options?.fromSync && !options?.isNew) {
       finalTxArray.forEach((tx, index) => {
         if (!tx.id) return;
-        finalTxArray[index] = withEditLocks(transactionsRef.current.find(existing => existing.id === tx.id), tx);
+        const previous = transactionsRef.current.find(existing => existing.id === tx.id);
+        finalTxArray[index] = markImportEdit(previous, withEditLocks(previous, tx));
       });
     }
 
@@ -863,6 +867,7 @@ export function useDomainCrudHandlers({
 
   const handlePublishImport = useCallback(async (items: any[], dataType: ImportDataType, fileName: string, originalData: Record<string, any>[], errors: Record<number, Record<string, string>>, newAccountsArg?: Account[]) => {
     const importId = `imp-${uuidv4()}`;
+    let refused = false;
     if (newAccountsArg && newAccountsArg.length > 0) {
       newAccountsArg.forEach(acc => {
         const netForAccount = dataType === 'transactions'
@@ -901,11 +906,13 @@ export function useDomainCrudHandlers({
       if (newExpenseCats.length > 0) setExpenseCategories(prev => [...prev, ...newExpenseCats]);
 
       const txsWithImportId = items.map(t => ({ ...t, importId }));
-      handleSaveTransaction(txsWithImportId, [], { autoSpareChange: true });
+      if (handleSaveTransaction(txsWithImportId, [], { autoSpareChange: true }) === false) refused = true;
     }
     setUserStats(prev => updateActivityStreak(prev, toLocalISOString(new Date())));
 
-    const details = `Imported ${items.length} ${dataType}${newAccountsArg?.length ? ` and created ${newAccountsArg.length} new accounts` : ''}.`;
+    const details = refused
+      ? `Not imported: the ${dataType} would have broken a linked transaction.`
+      : `Imported ${items.length} ${dataType}${newAccountsArg?.length ? ` and created ${newAccountsArg.length} new accounts` : ''}.`;
 
     setImportExportHistory(prev => [{
       id: importId,
@@ -913,8 +920,8 @@ export function useDomainCrudHandlers({
       dataType,
       fileName,
       date: toLocalDateTimeString(new Date()),
-      status: Object.keys(errors).length > 0 ? 'Failed' : 'Complete',
-      itemCount: items.length,
+      status: refused || Object.keys(errors).length > 0 ? 'Failed' : 'Complete',
+      itemCount: refused ? 0 : items.length,
       details,
       importedData: originalData,
       errors,
@@ -940,8 +947,9 @@ export function useDomainCrudHandlers({
   }, [setImportExportHistory]);
 
   const handleDeleteImportedTransactions = useCallback((importId: string) => {
-    const idsToDelete = transactionsRef.current.filter(t => t.importId === importId).map(t => t.id);
-    if (idsToDelete.length > 0) handleDeleteTransactions(idsToDelete, { resyncable: true });
+    const { remove, kept } = importUndo(importId, transactionsRef.current);
+    if (remove.length > 0) handleDeleteTransactions(remove, { resyncable: true });
+    if (kept > 0) toast.info(`${kept} ${kept === 1 ? 'transaction you edited was' : 'transactions you edited were'} kept`, { description: 'Delete them yourself if they should go too.' });
   }, [handleDeleteTransactions]);
 
   return {

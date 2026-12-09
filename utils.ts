@@ -623,14 +623,15 @@ export const flattenCategories = (categories: Category[], parentId?: string): Om
 
 export const arrayToCSV = (data: any[]): string => {
     if (data.length === 0) return '';
-    const headers = Object.keys(data[0]);
+    // Every row's columns, not just the first row's, so no field is dropped.
+    const headers = [...new Set(data.flatMap(row => Object.keys(row)))];
     const csvRows = [];
     csvRows.push(headers.join(','));
 
     for (const row of data) {
         const values = headers.map(header => {
             const val = row[header];
-            const value = typeof val === 'object' && val !== null ? JSON.stringify(val) : val;
+            const value = typeof val === 'object' && val !== null ? JSON.stringify(val) : (val ?? '');
             const escaped = ('' + value).replace(/"/g, '""');
             return `"${escaped}"`;
         });
