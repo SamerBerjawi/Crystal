@@ -1,4 +1,4 @@
-import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, isCorrection } from './balanceEngine';
 import { getMainCurrency } from '../utils';
 import { ASSET_TYPES, DEBT_TYPES, LIQUID_ACCOUNT_TYPES } from '../constants';
 import { Account, AccountType, Currency, LoanPaymentOverrides, Transaction } from '../types';
@@ -390,7 +390,7 @@ export const topMerchantsThisMonth = (transactions: Transaction[], count = 3, to
   const month = toLocalISOString(today).slice(0, 7);
   const totals = new Map<string, number>();
   transactions
-    .filter(tx => tx.type === 'expense' && !tx.transferId && !tx.isBalanceAdjustment && !tx.isSplitParent && !tx.isCombinedParent && tx.date.startsWith(month))
+    .filter(tx => tx.type === 'expense' && !tx.transferId && !isCorrection(tx) && !tx.isSplitParent && !tx.isCombinedParent && tx.date.startsWith(month))
     .forEach(tx => {
       const name = tx.merchant || tx.description;
       const raw = Math.abs(tx.amount);
@@ -579,7 +579,7 @@ export const computeAccountsHeroModel = (
   const liquidIds = new Set(liquidAccounts.map((a) => a.id));
   const monthlyExpenseBurnEur = analyticsTxs
     .filter((t) => {
-      if (!liquidIds.has(t.accountId) || t.transferId || t.isBalanceAdjustment) return false;
+      if (!liquidIds.has(t.accountId) || t.transferId || isCorrection(t)) return false;
       const d = parseLocalDate(t.date);
       return t.amount < 0 && d >= cutoff30d && d <= todayEnd;
     })

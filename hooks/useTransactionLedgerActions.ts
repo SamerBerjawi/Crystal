@@ -1,9 +1,10 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
 import type { Account, Category, DisplayTransaction, RecurringTransaction, Tag, Transaction } from '../types';
 import { arrayToCSV, downloadCSV, safeRound, toLocalISOString } from '../utils';
 import { buildTransferPairUpdates, resolveManualTransferPair } from '../utils/transferMatcher';
+import { undoUnlessChanged } from '../utils/transactionChanges';
 import type { MenuAction } from '../components/ui/Menu';
 
 interface UseTransactionLedgerActionsParams {
@@ -22,7 +23,7 @@ interface UseTransactionLedgerActionsParams {
     transactionsToSave: (Omit<Transaction, 'id'> & { id?: string })[],
     idsToDelete?: string[],
     options?: { skipRules?: boolean },
-  ) => void;
+  ) => boolean | void;
   deleteTransactions: (ids: string[]) => void;
   resolveTransferDisplay: (tx: DisplayTransaction) => { amount: number; currency: DisplayTransaction['currency'] };
   setExpandedParentIds: React.Dispatch<React.SetStateAction<Set<string>>>;
@@ -84,6 +85,8 @@ export function useTransactionLedgerActions({
   setTransactionToMakeRecurring,
   setIsRecurringModalOpen,
 }: UseTransactionLedgerActionsParams) {
+  const transactionsRef = useRef(transactions);
+  transactionsRef.current = transactions;
   const selectedTransactions = useMemo(() => {
     const resolved: Transaction[] = [];
     const seen = new Set<string>();
@@ -155,12 +158,17 @@ export function useTransactionLedgerActions({
     const { expenseTx, incomeTx } = manualTransferPair;
     const originals: [Transaction, Transaction] = [{ ...expenseTx }, { ...incomeTx }];
     const updates = buildTransferPairUpdates(expenseTx, incomeTx, accounts, `xfer-${uuidv4()}`);
-    saveTransaction(updates, [], { skipRules: true });
+    if (saveTransaction(updates, [], { skipRules: true }) === false) return;
     setSelectedIds(new Set());
     toast.success('Matched as internal transfer', {
       action: {
         label: 'Undo',
-        onClick: () => saveTransaction(originals, [], { skipRules: true }),
+        onClick: () => {
+          // Both legs go back together, and only if neither was edited since (A103).
+          const { restore, conflicts } = undoUnlessChanged(originals, updates as Transaction[], transactionsRef.current);
+          if (conflicts.length > 0) return void toast.error('Not undone: a leg changed since you matched it', { description: 'Unmatch it from the transfer instead.' });
+          saveTransaction(restore, [], { skipRules: true });
+        },
       },
     });
   }, [manualTransferPair, accounts, saveTransaction, setSelectedIds]);

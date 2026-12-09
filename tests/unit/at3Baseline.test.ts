@@ -24,7 +24,7 @@ const tx = (over: Partial<Transaction>): Transaction => ({
 } as Transaction);
 const row = (over: Partial<Transaction>) => tx(over) as unknown as DisplayTransaction;
 
-test('TXN-01 split parent is counted once in ledger category totals (A38)', { todo: 'AT-101' }, () => {
+test('TXN-01 split parent is counted once in ledger category totals (A38)', () => {
   const parent = row({ id: 'p', amount: -100, isSplitParent: true, category: 'Split' });
   const a = row({ id: 'c1', amount: -80, parentTransactionId: 'p', category: 'Groceries' });
   const b = row({ id: 'c2', amount: -20, parentTransactionId: 'p', category: 'Household' });
@@ -41,11 +41,15 @@ test('TXN-01 flow totals already exclude split parents (baseline that must survi
   assert.equal(computeLedgerSummaryTotals([parent, a, b]).totalExpense, 100);
 });
 
-test('TXN-02 ledger summary separates pending and balance corrections from booked flow (A23, A09)', { todo: 'AT-101' }, () => {
+test('TXN-02 ledger summary separates pending, future and balance corrections from booked flow (A23, A09)', () => {
   const booked = row({ amount: -50 });
   const pending = row({ amount: -30, isPending: true });
   const correction = row({ amount: -7, isBalanceAdjustment: true });
-  assert.equal(computeLedgerSummaryTotals([booked, pending, correction]).totalExpense, 50);
+  const ahead = row({ amount: -4, date: '2027-02-01' });
+  const totals = computeLedgerSummaryTotals([booked, pending, correction, ahead], '2026-12-09');
+  assert.equal(totals.totalExpense, 50);
+  assert.deepEqual([totals.pending, totals.corrections, totals.future], [-30, -7, -4]);
+  assert.deepEqual(totals.topCategories, [['Groceries', 50]]);
 });
 
 test('TXN-02 canonical actual analytics already exclude pending and future rows', () => {
@@ -79,13 +83,16 @@ test('A86 latest dated valuation wins for a date after it (baseline)', () => {
   assert.equal(valuedAssetAt(account, '2025-06-01'), 375000);
 });
 
-test('TXN-04 undoing a rule run keeps a later manual category edit (A65)', { todo: 'AT-107' }, () => {
+test('TXN-04 undoing a rule run keeps a later manual category edit (A65)', () => {
   const run = { id: 'r', batchId: 'r', timestamp: '2026-11-01T00:00:00Z', ruleName: 'Rules run',
-    transactions: [{ id: 't', originalCategory: 'Other', originalMerchant: 'Shop', originalDescription: 'x', originalAssetId: '' }] };
+    transactions: [{ id: 't', originalCategory: 'Other', originalMerchant: 'Shop', originalDescription: 'x', originalAssetId: '', applied: { category: 'Groceries' } }] };
   // The rule set Groceries; the user later changed it to Dining by hand.
   const current = [tx({ id: 't', category: 'Dining' })];
-  const { payload } = buildRevert(run, current, '2026-11-02T00:00:00Z');
-  assert.equal(payload[0]?.category ?? 'Dining', 'Dining');
+  const { payload, protectedFields } = buildRevert(run, current, '2026-11-02T00:00:00Z');
+  assert.equal(payload.length, 0);
+  assert.deepEqual(protectedFields, [{ id: 't', field: 'category' }]);
+  // Untouched since the run: reverted.
+  assert.equal(buildRevert(run, [tx({ id: 't', category: 'Groceries' })], 'x').payload[0].category, 'Other');
 });
 
 test('TXN-05 a EUR amount rule does not match a USD transaction of the same number (A59)', { todo: 'AT-701' }, () => {
@@ -137,7 +144,7 @@ test('A26/A28 edited or cleared merchant on a synced row stays locked; sync fill
   assert.equal(syncFill(cleared as Transaction, { ...synced, merchant: 'Bank Name' }), undefined);
 });
 
-test('A27 locks cover only merchant/description today; category, amount, date and account are unprotected', { todo: 'AT-105' }, () => {
+test('A27 editing category or amount on a synced row locks it', () => {
   const synced = tx({ id: 's', importId: 'enable-banking-c1' });
   const edited = withEditLocks(synced, { ...synced, category: 'Dining', amount: -9 });
   assert.ok(edited.lockedFields?.includes('category' as never));

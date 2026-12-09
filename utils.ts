@@ -1,4 +1,4 @@
-import { asOfAccountBalance, collectReversedTransactionIds } from './utils/balanceEngine';
+import { asOfAccountBalance, collectReversedTransactionIds, isCorrection } from './utils/balanceEngine';
 
 
 import { currencyDigits, currencySymbol } from './utils/currencies';
@@ -692,7 +692,7 @@ export function getCreditCardStatementDetails(
 
     const transactionsInPeriod = allTransactions.filter(tx => {
         if (tx.accountId !== creditCardAccount.id) return false;
-        if (tx.isSplitParent || tx.isCombinedParent || tx.isBalanceAdjustment) return false;
+        if (tx.isSplitParent || tx.isCombinedParent || isCorrection(tx)) return false;
         const txDate = parseLocalDate(tx.date);
         return txDate >= statementStart && txDate <= statementEnd;
     });

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { Transaction, Account, DisplayTransaction, RecurringTransaction, MerchantRule, User } from '../types';
-import { parseLocalDate, getMainCurrency } from '../utils';
+import { parseLocalDate, getMainCurrency, missingRates } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
 import TransactionDetailModal from '../components/TransactionDetailModal';
 import BulkCategorizeModal from '../components/BulkCategorizeModal';
@@ -148,7 +148,8 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     const lastApplied = appliedInitialFiltersRef.current;
     if (!lastApplied || lastApplied.account !== nextAccount || lastApplied.tag !== nextTag) {
       if (nextAccount) {
-        const account = accounts.find(a => a.name === nextAccount);
+        // An id first (ACC-11, stable across renames); a name from an older link still works.
+        const account = accounts.find(a => a.id === nextAccount) ?? accounts.find(a => a.name === nextAccount);
         if (account) setSelectedAccountIds([account.id]);
       }
       if (nextTag) {
@@ -325,7 +326,8 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     });
   }, []);
 
-  const { totalIncome, totalExpense, netFlow, topCategories } = useMemo(
+  const unconvertedCurrencies = useMemo(() => missingRates(filteredTransactions.map(tx => tx.currency)), [filteredTransactions]);
+  const { totalIncome, totalExpense, netFlow, topCategories, pending: pendingTotal, future: futureTotal, corrections: correctionsTotal } = useMemo(
     () => computeLedgerSummaryTotals(filteredTransactions),
     [filteredTransactions],
   );
@@ -724,6 +726,10 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
           <div className="flex justify-between gap-3"><dt className="type-body text-muted">Income</dt><dd className="type-figure-row text-ink">{money(totalIncome, 'flow')}</dd></div>
           <div className="flex justify-between gap-3"><dt className="type-body text-muted">Spending</dt><dd className="type-figure-row text-ink">{money(-Math.abs(totalExpense))}</dd></div>
           <div className="flex justify-between gap-3 border-t border-line pt-2"><dt className="type-body-strong text-ink">Net</dt><dd className="type-figure-row text-ink">{money(netFlow, 'flow')}</dd></div>
+          {pendingTotal !== 0 && <div className="flex justify-between gap-3"><dt className="type-body text-muted">Pending, not booked yet</dt><dd className="type-figure-row text-muted">{money(pendingTotal, 'flow')}</dd></div>}
+          {futureTotal !== 0 && <div className="flex justify-between gap-3"><dt className="type-body text-muted">Dated ahead</dt><dd className="type-figure-row text-muted">{money(futureTotal, 'flow')}</dd></div>}
+          {unconvertedCurrencies.length > 0 && <p className="type-caption text-muted">Not in these totals: {unconvertedCurrencies.join(', ')} amounts, no exchange rate.</p>}
+          {correctionsTotal !== 0 && <div className="flex justify-between gap-3"><dt className="type-body text-muted">Balance corrections</dt><dd className="type-figure-row text-muted">{money(correctionsTotal, 'flow')}</dd></div>}
         </dl>
       </div>
       {topCategories.length > 0 && (

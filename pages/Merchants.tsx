@@ -26,6 +26,7 @@ import { branchesOf, branchName, googleMapsUrl, hasCoordinates, keywordOf, keywo
 import { computeSpendTrends } from '../utils/merchantTrends';
 import { guessBrandDomain } from '../utils/enableBankingMapper';
 import { NO_BRANCH_MERCHANTS } from '../utils/transactionForm';
+import { isCorrection } from '../utils/balanceEngine';
 
 interface MerchantsProps {
   setCurrentPage: (page: Page) => void;
@@ -131,7 +132,7 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
   }, [hiddenMerchants, merchantRules, setPreferences]);
 
   const missingMerchantCount = useMemo(() => 
-    transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent && !tx.transferId && !tx.isBalanceAdjustment && (!tx.merchant || !tx.merchant.trim())).length,
+    transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent && !tx.transferId && !isCorrection(tx) && (!tx.merchant || !tx.merchant.trim())).length,
   [transactions]);
 
   const entities = useMemo(() => {

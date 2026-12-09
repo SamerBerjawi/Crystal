@@ -21,6 +21,7 @@ import { addAction, bankDetails, commonActions, day, daysUntil, detailsTab, mone
 import { activityTab } from './ActivityView';
 import AccountMoneyFlow from './AccountMoneyFlow';
 import { useAccountPage, useAccountProjection, useBalanceChange } from './useAccountPage';
+import { isCorrection } from '../../utils/balanceEngine';
 
 const categoryLookup = (categories: Category[]) => {
   const flat = flattenCategories(categories);
@@ -40,7 +41,7 @@ const useCategorySplit = (own: Transaction[], convert: (tx: Transaction) => numb
     const month = thisMonth();
     const colours = new Map<string, string | undefined>();
     const items = own
-      .filter(tx => tx.date.startsWith(month) && convert(tx) < 0 && !tx.transferId && !tx.isBalanceAdjustment)
+      .filter(tx => tx.date.startsWith(month) && convert(tx) < 0 && !tx.transferId && !isCorrection(tx))
       .map(tx => {
         const { label, color } = lookup(tx.category);
         colours.set(label, color);

@@ -15,20 +15,21 @@ import Icon from '../components/ui/Icon';
 import { cn } from '../lib/utils';
 import { isAlwaysFile, ordinaryRules, ruleMatches } from '../utils/rules';
 import { useAccountsContext } from '../contexts/DomainProviders';
-import { accountNameOf, buildRevert, buildRun, moveRule, previewChanges, RuleChange, ruleSuggestions, sentenceText, shiftRule } from '../utils/rulesModel';
+import { accountNameOf, buildRevert, buildRun, moveRule, previewChanges, retainHistory, RuleChange, ruleSuggestions, sentenceText, shiftRule } from '../utils/rulesModel';
 
 interface RulesProps {
   preferences: AppPreferences;
   setPreferences: React.Dispatch<React.SetStateAction<AppPreferences>>;
   transactions: Transaction[];
-  saveTransaction: (updatedTxs: any[], transactionsToDelete?: string[], options?: any) => void;
+  saveTransaction: (updatedTxs: any[], transactionsToDelete?: string[], options?: any) => boolean | void;
   incomeCategories: Category[];
   expenseCategories: Category[];
   setCurrentPage: (page: Page) => void;
 }
 
-const MAX_LOGS = 500;
-const MAX_RUNS = 10;
+// Retention: 90 days, never fewer than the newest 10 runs / 500 lines, never more than 100 runs / 5,000 lines (TXN-15).
+const keepRuns = <T extends { timestamp: string }>(runs: T[]) => retainHistory(runs, new Date().toISOString(), 10, 100);
+const keepLogs = <T extends { timestamp: string }>(logs: T[]) => retainHistory(logs, new Date().toISOString(), 500, 5000);
 const FILING_PAGE = 25;
 const SUGGESTION_PAGE = 5;
 const EMPTY_RULES: TransactionRule[] = [];
@@ -163,28 +164,30 @@ const Rules: React.FC<RulesProps> = ({
 
   const applyChanges = (changes: RuleChange[]) => {
     const { payload, backup, logs } = buildRun(changes, new Date().toISOString(), nameOf);
+    // History is written only after the transactions saved, so a refused save leaves no run to undo (TXN-03, A64).
+    if (saveTransaction(payload, [], { skipRules: true }) === false) return;
     setPreferences(prev => ({
       ...prev,
       lastRuleRunBackup: backup,
-      ruleExecutionHistory: [backup, ...(prev.ruleExecutionHistory ?? [])].slice(0, MAX_RUNS),
-      ruleExecutionLogs: [...logs, ...(prev.ruleExecutionLogs ?? [])].slice(0, MAX_LOGS),
+      ruleExecutionHistory: keepRuns([backup, ...(prev.ruleExecutionHistory ?? [])]),
+      ruleExecutionLogs: keepLogs([...logs, ...(prev.ruleExecutionLogs ?? [])]),
     }));
-    saveTransaction(payload, [], { skipRules: true });
     toast.success(`${payload.length} ${payload.length === 1 ? 'transaction' : 'transactions'} updated`);
   };
 
   const undoRun = (run: RuleRunBackup) => {
-    const { payload, logs } = buildRevert(run, transactions, new Date().toISOString());
-    if (payload.length === 0) return void toast.error('Those transactions no longer exist.');
-    saveTransaction(payload, [], { skipRules: true });
+    const { payload, logs, protectedFields } = buildRevert(run, transactions, new Date().toISOString());
+    const kept = protectedFields.length > 0 ? ` ${protectedFields.length} ${protectedFields.length === 1 ? 'field you changed since was' : 'fields you changed since were'} kept.` : '';
+    if (payload.length === 0) return void toast.info(protectedFields.length ? `Nothing to undo.${kept}` : 'Those transactions no longer exist.');
+    if (saveTransaction(payload, [], { skipRules: true }) === false) return;
     const runId = run.batchId ?? run.id ?? run.timestamp;
     setPreferences(prev => ({
       ...prev,
       lastRuleRunBackup: (prev.lastRuleRunBackup?.batchId ?? prev.lastRuleRunBackup?.timestamp) === runId ? undefined : prev.lastRuleRunBackup,
       ruleExecutionHistory: (prev.ruleExecutionHistory ?? []).filter(item => (item.batchId ?? item.id ?? item.timestamp) !== runId),
-      ruleExecutionLogs: [...logs, ...(prev.ruleExecutionLogs ?? []).map(log => (log.batchId === run.batchId ? { ...log, isReverted: true } : log))].slice(0, MAX_LOGS),
+      ruleExecutionLogs: keepLogs([...logs, ...(prev.ruleExecutionLogs ?? []).map(log => (log.batchId === run.batchId ? { ...log, isReverted: true } : log))]),
     }));
-    toast.success(`${payload.length} ${payload.length === 1 ? 'transaction' : 'transactions'} restored`);
+    toast.success(`${payload.length} ${payload.length === 1 ? 'transaction' : 'transactions'} restored`, kept ? { description: kept.trim() } : undefined);
   };
 
   const endDrag = () => {

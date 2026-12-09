@@ -1,6 +1,7 @@
 import type { Account, Budget, Category, Currency, FinancialGoal, GoalProjectionStatus, Transaction } from '../types';
 import { parseAmount as parseTypedAmount } from './parseAmount';
 import { safeAdd } from '../utils';
+import { isCorrection } from './balanceEngine';
 
 /*
  * Budget logic. Pure and strict-typed, so it is unit tested
@@ -132,7 +133,7 @@ export const spendByCategory = (
   for (const t of transactions) {
     const day = t.date.slice(0, 10);
     if (day < range.from || day > range.to) continue;
-    if (t.transferId || t.isBalanceAdjustment || t.isSplitParent || t.excludeFromBudget) continue;
+    if (t.transferId || isCorrection(t) || t.isSplitParent || t.excludeFromBudget) continue;
     if (t.parentTransactionId && !splitParents.has(t.parentTransactionId)) continue;
     if (!options.accountIds.has(t.accountId)) continue;
     const parent = parentCategoryName(t.category, options.categories);

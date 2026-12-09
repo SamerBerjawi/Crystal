@@ -3,6 +3,7 @@ import { Transaction, RecurringTransaction, BillPayment, Account, Currency } fro
 import { parseLocalDate, toLocalISOString, adjustDateForWeekend, advanceRecurrenceDate, convertToMain } from '../utils';
 import { MatcherConfig, DEFAULT_MATCHER_CONFIG } from './useMatcherConfig';
 import { warnIgnored } from '../utils/logging';
+import { isCorrection } from '../utils/balanceEngine';
 
 export interface SyncedBillMatchSuggestion {
   id: string; // unique identifier for the match suggestion
@@ -215,7 +216,7 @@ export const useSyncedBillMatcher = (
 
     // Candidate transactions: non-transfer, non-recurring-linked, non-restated transactions within lookback window
     const candidateTxs = transactions.filter(tx => {
-      if (tx.transferId || tx.recurringSourceId || tx.isBalanceAdjustment || tx.isSplitParent || tx.isCombinedParent) return false;
+      if (tx.transferId || tx.recurringSourceId || isCorrection(tx) || tx.isSplitParent || tx.isCombinedParent) return false;
 
       const txDate = parseLocalDate(tx.date);
       const daysOld = (refTime - txDate.getTime()) / ONE_DAY_MS;

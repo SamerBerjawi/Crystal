@@ -1,7 +1,7 @@
 import type { SortDescriptor } from 'react-aria-components';
 import type { Account, Category, DisplayTransaction, Transaction, User } from '../types';
 import type { LedgerItem } from '../components/LedgerTable';
-import { convertToMain, fuzzySearch, parseLocalDate, safeRound } from '../utils';
+import { convertToMain, fuzzySearch, parseLocalDate, safeAdd, safeRound, toLocalISOString } from '../utils';
 import { formatTransactionLocation } from './locationFormat';
 import { resolveTransferInfo } from './transferDetails';
 
@@ -446,35 +446,51 @@ export function buildLedgerTableRenderItems(
   return items;
 }
 
-export function computeLedgerSummaryTotals(filteredTransactions: DisplayTransaction[]): {
+/**
+ * Ledger summary for the rows in view. Booked flow counts each movement once: split and combined parents are restated by
+ * their rows, pending rows have not booked, rows dated after `today` are confirmed future movements, and balance
+ * corrections or market updates are not income or spending (ACC-09). Those three are totalled separately so the page
+ * can show them next to the flow instead of inside it. Transfers stay out of every figure.
+ */
+export function computeLedgerSummaryTotals(filteredTransactions: DisplayTransaction[], today = toLocalISOString(new Date())): {
   totalIncome: number;
   totalExpense: number;
   netFlow: number;
   topCategories: [string, number][];
+  pending: number;
+  future: number;
+  corrections: number;
 } {
   let income = 0;
   let expense = 0;
+  let pending = 0;
+  let future = 0;
+  let corrections = 0;
   const categoryTotals = new Map<string, number>();
 
   filteredTransactions.forEach(tx => {
-    if (tx.isTransfer) return;
+    if (tx.isTransfer || tx.isSplitParent || tx.isCombinedParent) return;
     const amount = convertToMain(tx.amount, tx.currency);
-    if (!tx.isSplitParent && !tx.isCombinedParent) {
-      if (tx.type === 'income') income += amount;
-      else expense += Math.abs(amount);
-    }
-    if (tx.type === 'expense') {
+    if (tx.isPending) { pending = safeAdd(pending, amount); return; }
+    if (tx.date.slice(0, 10) > today) { future = safeAdd(future, amount); return; }
+    if (tx.isBalanceAdjustment || tx.isMarketAdjustment) { corrections = safeAdd(corrections, amount); return; }
+    if (tx.type === 'income') income = safeAdd(income, amount);
+    else {
+      expense = safeAdd(expense, Math.abs(amount));
       const cat = tx.category || 'Uncategorised';
-      categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + Math.abs(amount));
+      categoryTotals.set(cat, safeAdd(categoryTotals.get(cat) ?? 0, Math.abs(amount)));
     }
   });
 
-  const topCategories = [...categoryTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const topCategories = [...categoryTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => [k, safeRound(v, 2)] as [string, number]);
   return {
     totalIncome: safeRound(income, 2),
     totalExpense: safeRound(expense, 2),
-    netFlow: safeRound(income - expense, 2),
+    netFlow: safeRound(safeAdd(income, -expense), 2),
     topCategories,
+    pending: safeRound(pending, 2),
+    future: safeRound(future, 2),
+    corrections: safeRound(corrections, 2),
   };
 }
 

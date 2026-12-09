@@ -96,7 +96,7 @@ export function useAppRouter(isAuthenticated: boolean, isDataLoaded: boolean) {
 
   const [viewingAccountId, setViewingAccountId] = useState<string | null>(initialRoute.accountId ?? null);
   const [viewingHoldingSymbol, setViewingHoldingSymbol] = useState<string | null>(initialRoute.holdingSymbol ?? null);
-  const transactionsViewFilters = useRef<{ accountName?: string | null; tagId?: string | null }>({});
+  const transactionsViewFilters = useRef<{ accountId?: string | null; accountName?: string | null; tagId?: string | null }>({});
 
   const navigateToPath = useCallback((path: string, replace = false, state?: any) => {
     if (typeof window === 'undefined') return;
@@ -197,8 +197,10 @@ export function useAppRouter(isAuthenticated: boolean, isDataLoaded: boolean) {
     navigateToPath(pageToPath('HoldingDetail', holdingSymbol), false);
   }, [navigateToPath]);
 
-  const navigateToTransactions = useCallback((filters?: { accountName?: string | null; tagId?: string | null }) => {
+  // Account links use the stable id (ACC-11); a name is still accepted from older callers.
+  const navigateToTransactions = useCallback((filters?: { accountId?: string | null; accountName?: string | null; tagId?: string | null }) => {
     transactionsViewFilters.current = {
+      accountId: filters?.accountId ?? null,
       accountName: filters?.accountName ?? null,
       tagId: filters?.tagId ?? null,
     };

@@ -5,6 +5,7 @@ import { BarChart, Bar, Grid, BarYAxis, ChartTooltip } from '@/src/components/ch
 import { EmptyState } from './ui/States';
 import { fitRows, useWidgetBox } from './ui/WidgetGrid';
 import { Amount } from './ui/Money';
+import { isCorrection } from '../utils/balanceEngine';
 
 interface MerchantParetoWidgetProps {
   transactions: Transaction[];
@@ -22,7 +23,7 @@ const MerchantParetoWidget: React.FC<MerchantParetoWidgetProps> = ({
     const totals = new Map<string, number>();
     let total = 0;
     for (const tx of transactions) {
-      if (tx.isSplitParent || tx.isCombinedParent || tx.isBalanceAdjustment) continue;
+      if (tx.isSplitParent || tx.isCombinedParent || isCorrection(tx)) continue;
       if (tx.type !== 'expense' || tx.transferId || !tx.merchant) continue;
       const amount = Math.abs(toDisplay(convertToMain(tx.amount, tx.currency)));
       const merchant = tx.merchant.trim();

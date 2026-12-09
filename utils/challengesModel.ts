@@ -1,4 +1,4 @@
-import { actualAnalyticsTransactions, economicLoanTransactions } from './balanceEngine';
+import { actualAnalyticsTransactions, economicLoanTransactions, isCorrection } from './balanceEngine';
 import type { Account, Budget, Category, FinancialGoal, InvestmentTransaction, LoanPaymentOverrides, Membership, Prediction, RecurringTransaction, BillPayment, Transaction, UserStats } from '../types';
 import { LIQUID_ACCOUNT_TYPES, DEBT_TYPES } from '../constants';
 import { calculateAccountTotals, convertCurrency, convertToEur, formatCurrency, getMainCurrency, generateAmortizationSchedule, parseLocalDate, toLocalISOString } from '../utils';
@@ -6,7 +6,7 @@ import { categoryMatches } from './reportsModel';
 
 const eurOf = (amount: number, currency: Transaction['currency']) => convertToEur(amount, currency);
 const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
-const isSpend = (tx: Transaction) => tx.type === 'expense' && !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment;
+const isSpend = (tx: Transaction) => tx.type === 'expense' && !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && !isCorrection(tx);
 const openAccounts = (accounts: Account[]) => accounts.filter(account => account.status !== 'closed');
 
 export const analyticsOnly = (accounts: Account[], transactions: Transaction[]) => {
@@ -14,7 +14,7 @@ export const analyticsOnly = (accounts: Account[], transactions: Transaction[]) 
   const ids = new Set(included.map(account => account.id));
   return {
     accounts: included,
-    transactions: transactions.filter(tx => ids.has(tx.accountId) && !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment),
+    transactions: transactions.filter(tx => ids.has(tx.accountId) && !tx.isSplitParent && !tx.isCombinedParent && !isCorrection(tx)),
   };
 };
 

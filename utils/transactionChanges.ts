@@ -60,3 +60,20 @@ export const applyBalanceChanges = (accounts: Account[], balanceChanges: Record<
   if (!change) return account;
   return { ...account, balance: roundForCurrency(safeAdd(account.balance, change), account.currency) };
 });
+
+/**
+ * Conflict-aware undo (AT-106/107, A103). Puts each row back to `before` only if it still looks exactly as the action
+ * left it (`after`); a row edited or deleted since is reported as a conflict and left alone, never blindly replaced.
+ */
+export const undoUnlessChanged = (before: readonly Transaction[], after: readonly Transaction[], current: readonly Transaction[]) => {
+  const now = new Map(current.map(tx => [tx.id, tx]));
+  const restore: Transaction[] = [];
+  const conflicts: string[] = [];
+  before.forEach(original => {
+    const applied = after.find(tx => tx.id === original.id);
+    const present = now.get(original.id);
+    if (!applied || !present || JSON.stringify(present) !== JSON.stringify(applied)) conflicts.push(original.id);
+    else restore.push(original);
+  });
+  return { restore, conflicts };
+};

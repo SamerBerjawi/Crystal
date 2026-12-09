@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { useLocalDate } from '../../hooks/useLocalDay';
 import type { Account, Category, Transaction } from '../../types';
 import { convertCurrency, flattenCategories, getCreditCardStatementDetails, safeAdd, safeRound } from '../../utils';
 import { reconcileCreditCardStatements } from '../../utils/creditCardModel';
@@ -13,9 +14,10 @@ import { Amount } from '../ui/Money';
 import AccountShell from './AccountShell';
 import { Bars, Board, Donut, Figures, Section, TimeSeries } from './charts';
 import { useLiveBalance } from './ConnectionsStrip';
-import { addAction, commonActions, day, daysUntil, detailsTab, Grid2, money, pct, shortDay, type AccountPanelProps } from './pageKit';
+import { addAction, bankObservationDetails, commonActions, day, daysUntil, detailsTab, Grid2, money, pct, shortDay, type AccountPanelProps } from './pageKit';
 import { activityTab } from './ActivityView';
 import { useAccountPage, useAccountProjection } from './useAccountPage';
+import { isCorrection } from '../../utils/balanceEngine';
 
 /** A card statement as the page shows it: what was charged, what was paid, and whether it was paid in time. */
 interface StatementRow extends StatementPeriod {
@@ -86,7 +88,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
     [account, props.accountTransactions, page.conversionRates, props.showBalanceAdjustments]
   );
   const settlement = account.settlementAccountId ? page.accounts.find(item => item.id === account.settlementAccountId) : undefined;
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const hasCycle = !!(account.statementStartDate && account.paymentDate);
   const startDay = account.statementStartDate || 1;
   const dueDay = account.paymentDate || 25;
@@ -100,7 +102,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
   const nextDue = toPay ? toPay.due : current.due;
   const nextAmount = toPay ? Math.max(0, toPay.charged - toPay.paid) : metrics.balanceOwed;
 
-  const spend = useMemo(() => toDatedAmounts(page.own.filter(tx => !tx.transferId && !tx.isBalanceAdjustment), page.convert), [page.own, page.convert]);
+  const spend = useMemo(() => toDatedAmounts(page.own.filter(tx => !tx.transferId && !isCorrection(tx)), page.convert), [page.own, page.convert]);
   const pace = useMemo(() => {
     const now = cumulativeSpend(spend, current, today);
     const previous = periods[1] ? cumulativeSpend(spend, periods[1]) : [];
@@ -122,7 +124,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
     const lookup = categoryName(props.categories);
     const colours = new Map<string, string | undefined>();
     const items = page.own
-      .filter(tx => !tx.transferId && !tx.isBalanceAdjustment && tx.date >= isoDay(current.start) && page.convert(tx) < 0)
+      .filter(tx => !tx.transferId && !isCorrection(tx) && tx.date >= isoDay(current.start) && page.convert(tx) < 0)
       .map(tx => {
         const { label, color } = lookup(tx.category);
         colours.set(label, color);
@@ -266,6 +268,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
           { label: 'Annual fee', value: account.annualFee ? money(account.annualFee, account) : undefined },
           { label: 'Minimum payment', value: account.minimumPayment ? money(account.minimumPayment, account) : undefined },
           { label: 'Bank', value: account.financialInstitution },
+          ...bankObservationDetails(account),
           { label: 'Opened', value: day(account.openingDate) },
         ]),
       ]}

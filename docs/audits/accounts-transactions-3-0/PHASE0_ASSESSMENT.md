@@ -84,7 +84,7 @@ Evidence key: `src` = source location on current tree; `fx` = fixture in `tests/
 | TXN-17 | CONFIRMED — account filter and links by name; transactions store category **names** | src `transactionsLedgerModel.ts:314`, `App.tsx:1275` | AT-108 |
 | TXN-18 | CONFIRMED — one `needsReview` boolean covers review, categorisation and reconciliation | src `types.ts:385` | AT-306 |
 
-Additional observation: `budgetModel.ts:135` excludes split parents but not combined parents (possible double count with their underlying rows) → AT-101.
+Additional observation (corrected in Phase 1): `budgetModel.ts:135` counts a combined parent once and skips its underlying rows, so there is no double count. The Ledger summary had the double count (TXN-01) and is fixed in AT-101.
 
 **Prior fixes (mandatory gates) — all hold:** TX-001 mixed-currency queue total 199 (`syncedReview.test.ts`), TX-002 strict/decimal-comma amount (fx pass), TX-003 precedence documented (fx pass), TX-004 branch evidence (fx pass), mortgage economic split 1650 = 1149 + 501 (fx pass, A78), decimal P/I entry, terminal expired warrant installments, installment by actual date and partial reconciliation (financial-core and Planning suites, green).
 

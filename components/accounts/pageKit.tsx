@@ -82,7 +82,18 @@ export const bankDetails = (account: Account) => [
   { label: 'Routing number', value: account.routingNumber, copy: account.routingNumber },
   { label: 'Website', value: account.website },
   { label: 'Last synced', value: account.balanceLastSyncedAt ? day(account.balanceLastSyncedAt.slice(0, 10)) : undefined },
+  ...bankObservationDetails(account),
 ];
+
+/** Neutral bank report for a linked account (binding decision A): shown as information, never as a difference to fix. */
+export const bankObservationDetails = (account: Account) => {
+  const seen = account.bankObservation;
+  if (!seen && account.balanceSource !== 'enable_banking') return [];
+  return [
+    { label: 'Balance set by', value: account.balancePolicy === 'manual' ? 'You' : 'Bank sync' },
+    ...(seen ? [{ label: 'Bank reported', value: <><Amount value={seen.amount} currency={seen.currency} /> on {day(seen.observedAt.slice(0, 10))}</> }] : []),
+  ];
+};
 
 export const closureBanner = (account: Account, title: string, accounts: Account[], onOpenAccount: (id: string) => void) => {
   if (account.status !== 'closed' || !account.closureDetails) return undefined;

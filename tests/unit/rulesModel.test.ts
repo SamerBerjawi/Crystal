@@ -4,6 +4,7 @@ import { RuleRunBackup, Transaction, TransactionRule } from '../../types';
 import { alwaysFileRule } from '../../utils/rules';
 import {
   accountNameOf, blankDraft, buildRevert, describeChange, buildRun, draftFromRule, findRuleProblem, matchingTransactions, moveRule, previewChanges, ruleFromDraft, ruleSentence, ruleSuggestions, sentenceText, shiftRule,
+  retainHistory,
 } from '../../utils/rulesModel';
 
 const tx = (id: string, extra: Partial<Transaction> = {}) => ({ id, description: 'UBER trip', merchant: '', category: 'Other', amount: -9, type: 'expense', date: '2026-10-01', ...extra }) as Transaction;
@@ -36,7 +37,7 @@ test('a run saves changes, a backup and a readable log', () => {
   const rules = [rule('r', 1)];
   const { payload, backup, logs } = buildRun(previewChanges([tx('1')], rules), NOW);
   assert.equal(payload[0].category, 'Transport');
-  assert.deepEqual(backup.transactions, [{ id: '1', originalCategory: 'Other', originalMerchant: '', originalDescription: 'UBER trip', originalAssetId: '' }]);
+  assert.deepEqual(backup.transactions, [{ id: '1', originalCategory: 'Other', originalMerchant: '', originalDescription: 'UBER trip', originalAssetId: '', applied: { category: 'Transport' } }]);
   assert.equal(logs[0].batchId, backup.batchId);
   assert.equal(logs[0].changeDetails, 'Category: Other → Transport');
 });
@@ -141,4 +142,13 @@ test('a rule can file transactions to a property or vehicle, by name', () => {
 test('undoing a run saved before rules set assets leaves the asset alone', () => {
   const old: RuleRunBackup = { timestamp: NOW, transactions: [{ id: '1', originalCategory: 'Other', originalMerchant: '', originalDescription: 'x' }] };
   assert.equal(buildRevert(old, [tx('1', { assetId: 'car' })], NOW).payload[0].assetId, 'car');
+});
+
+test('TXN-15 history keeps 90 days, at least the floor, never past the ceiling', () => {
+  const now = '2026-12-09T00:00:00.000Z';
+  const at = (daysAgo: number) => ({ timestamp: new Date(Date.parse(now) - daysAgo * 86_400_000).toISOString() });
+  const items = [at(1), at(30), at(89), at(120), at(200)];
+  assert.equal(retainHistory(items, now, 1, 100).length, 3);
+  assert.equal(retainHistory(items, now, 4, 100).length, 4);
+  assert.equal(retainHistory(items, now, 1, 2).length, 2);
 });

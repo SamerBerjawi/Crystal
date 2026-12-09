@@ -13,7 +13,7 @@ import IconPicker from './IconPicker';
 import Icon from './ui/Icon';
 import { Button, IconButton } from './ui/Actions';
 import { AmountInput, DateInput, Switch, Textarea, TextInput } from './ui/Fields';
-import { FullPanel } from './ui/Overlays';
+import { ConfirmDialog, FullPanel } from './ui/Overlays';
 import { Select, type PickerOption } from './ui/Pickers';
 
 const NONE = 'none';
@@ -116,13 +116,20 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
     reader.readAsDataURL(file);
   };
 
+  const [confirmBankBalance, setConfirmBankBalance] = useState(false);
+  const isBankLinked = !!(account?.bankObservation || account?.balanceSource === 'enable_banking');
+  const submit = () => {
+    onSave(buildAccount(draft, { base: account, isComputed }));
+    onClose();
+  };
   const handleSubmit = () => {
     if (!draft.name.trim()) {
       toast.error('Enter a name for this account');
       return;
     }
-    onSave(buildAccount(draft, { base: account, isComputed }));
-    onClose();
+    // Handing the balance back to the bank replaces a value you chose to keep, so it asks first (D-AT-10).
+    if (account?.balancePolicy === 'manual' && !draft.keepMyBalance) return setConfirmBankBalance(true);
+    submit();
   };
 
   const isLoan = type === 'Loan' || type === 'Lending';
@@ -367,6 +374,16 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
         <div className="flex flex-col gap-2 md:col-span-2">
           {toggle('isPrimary', 'Primary account of this type')}
           {toggle('includeInAnalytics', 'Include in net worth and reports')}
+          {isBankLinked && (
+            <>
+              {toggle('keepMyBalance', 'Keep my balance when the bank syncs')}
+              <p className="type-caption text-muted">
+                {draft.keepMyBalance
+                  ? 'Syncs still bring in transactions. The bank\'s balance is only shown in Details.'
+                  : 'A balance sync sets this account to the balance the bank reports.'}
+              </p>
+            </>
+          )}
         </div>
         <Textarea className="md:col-span-2" label="Notes" value={draft.notes} onChange={value => set({ notes: value })} />
       </Section>
@@ -396,6 +413,16 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
       >
         {isChoosingType ? typeTiles : sections}
       </FullPanel>
+      <ConfirmDialog
+        isOpen={confirmBankBalance}
+        onClose={() => setConfirmBankBalance(false)}
+        onConfirm={() => { setConfirmBankBalance(false); submit(); }}
+        title="Let the bank set this balance?"
+        message={account?.bankObservation
+          ? `The next balance sync replaces your balance with the bank's (last reported ${account.bankObservation.amount.toLocaleString(undefined, { style: 'currency', currency: account.bankObservation.currency })}). No transaction is created.`
+          : "The next balance sync replaces your balance with the bank's. No transaction is created."}
+        confirmLabel="Let the bank set it"
+      />
       {isIconPickerOpen && <IconPicker onClose={() => setIconPickerOpen(false)} onSelect={icon => { setDraft(prev => ({ ...prev, icon })); setIconPickerOpen(false); }} selectedIcon={draft.icon} />}
     </>
   );

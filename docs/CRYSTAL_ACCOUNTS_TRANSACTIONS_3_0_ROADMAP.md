@@ -149,14 +149,14 @@ Each task below is mandatory unless explicitly out of scope. Use the existing im
 
 ### Phase 1 — Financial Core 3.0
 
-- [TODO] AT-101 — Centralize balance and actual analytics semantics using balanceEngine, account models and existing shared helpers. Fix TXN-01/02 and ACC-09. Separate booked, pending, future, valuation and correction views. Parent/child filters do not multiply effects. Cover reversals and economic loan spending. Provide canonical account totals and traceable daily movements.
-- [TODO] AT-102 — Model stable transaction and relationship identities with native legs, source aliases, status dimensions and allocation limits. Validate split/combined/transfer/refund/loan/card/goal links. Reuse existing storage; additive migration only if required. Reject broken or cross-owner links. Do not silently detach links on edits.
-- [TODO] AT-103 — Establish effective balance/observation policy, ACC-05 revised, ACC-08 and ACC-09. Preserve manual adjustments, explicit sync behavior and intentional discrepancies. Neutral source metadata, no balance difference alerts. Safe preview for manual anchor changes and source refresh; historical coverage indicators, no mandatory checkpoints.
-- [TODO] AT-104 — Implement currency-safe arithmetic and reporting provenance across account and transaction models. Fix ACC-06/12, TXN-05 and prior TX-001. Preserve native currency and actual settlement; explicit missing rates; validate cross-currency transfers/fees, statement and loan allocations, amount input and precision.
-- [TODO] AT-105 — Consolidate protected effective fields, source evidence, durable tombstones and restoration. Reuse existing lockedFields/deletedSync; test amount/date/account/category/merchant/location corrections, explicit clearing, reconnect and resync. Coordinate projected overrides with Planning rather than replicate them.
-- [TODO] AT-106 — Atomic mutation service for transaction save/edit/delete/post, split/combine, transfer conversion, match/unmatch and bulk operations. Version checks, idempotency, permissions, consistent derived invalidation and truthful success/error. Verify all save paths including account detail and imports; no duplicated write paths.
-- [TODO] AT-107 — Shared durable audit trail and conflict-aware undo (TXN-03/04/15). Migrate bounded rule history only with evidence, preserve useful existing entries. Document retention, version-aware field undo, failure rollback, actor/source and operation links. Do not require immutable history to prevent explicit correction.
-- [TODO] AT-108 — Shared lifecycle and stable scope contracts. Separate financial ownership/share, access permission, display, analytics and forecast/net-worth inclusion. Refresh as-of date at local midnight and visibility. ID-based deep links, backward compatibility. Add cross-module test helpers and deterministic synthetic fixtures.
+- [DONE — TXN-01/02: Ledger summary counts split/combined once, pending/future/corrections apart; ACC-09: one `isCorrection` test (balance or market adjustment) now used by 22 spending/income analytics that skipped only balance adjustments] AT-101 — Centralize balance and actual analytics semantics using balanceEngine, account models and existing shared helpers. Fix TXN-01/02 and ACC-09. Separate booked, pending, future, valuation and correction views. Parent/child filters do not multiply effects. Cover reversals and economic loan spending. Provide canonical account totals and traceable daily movements.
+- [DONE (scoped) — `validateTransactionLinks` refuses saves/deletes that would break split/combined/transfer/loan links; existing ids (transferId, parentTransactionId, importId/sureId) are the native legs and source aliases, no new storage; single-user document so no cross-owner case] AT-102 — Model stable transaction and relationship identities with native legs, source aliases, status dimensions and allocation limits. Validate split/combined/transfer/refund/loan/card/goal links. Reuse existing storage; additive migration only if required. Reject broken or cross-owner links. Do not silently detach links on edits.
+- [DONE — D-AT-10 per-account balance policy; bank report kept as neutral `bankObservation` shown in Details; switching back to bank asks first; ACC-08 "Recorded from … / opened earlier" coverage note in Activity] AT-103 — Establish effective balance/observation policy, ACC-05 revised, ACC-08 and ACC-09. Preserve manual adjustments, explicit sync behavior and intentional discrepancies. Neutral source metadata, no balance difference alerts. Safe preview for manual anchor changes and source refresh; historical coverage indicators, no mandatory checkpoints.
+- [DONE (scoped) — ACC-06 sync never rewrites account currency or applies a foreign-currency balance; ACC-12 "shown at today's exchange rates" note; missing rates listed in Ledger summary (no 1:1 guess). TXN-05 stays with AT-701 per Phase 0 disposition] AT-104 — Implement currency-safe arithmetic and reporting provenance across account and transaction models. Fix ACC-06/12, TXN-05 and prior TX-001. Preserve native currency and actual settlement; explicit missing rates; validate cross-currency transfers/fees, statement and loan allocations, amount input and precision.
+- [DONE — locks cover merchant/description/category/amount/date; bank values kept in `bankSource`; "Your changes" panel with "Use bank value"; explicit unlock is not re-locked; rules skip locked fields and say so. Account moves are never overwritten by sync (syncFill does not touch accountId)] AT-105 — Consolidate protected effective fields, source evidence, durable tombstones and restoration. Reuse existing lockedFields/deletedSync; test amount/date/account/category/merchant/location corrections, explicit clearing, reconnect and resync. Coordinate projected overrides with Planning rather than replicate them.
+- [DONE (scoped) — one write path (`handleSaveTransaction`) confirmed for all saves; it returns false when it refuses; rule apply/undo and transfer match succeed only after the save; server optimistic concurrency (409) unchanged. Account delete orphaning legs (ACC-10) stays with AT-304] AT-106 — Atomic mutation service for transaction save/edit/delete/post, split/combine, transfer conversion, match/unmatch and bulk operations. Version checks, idempotency, permissions, consistent derived invalidation and truthful success/error. Verify all save paths including account detail and imports; no duplicated write paths.
+- [DONE — TXN-03/04: rule undo reverts only fields still holding what the run set; transfer-match undo refuses if a leg changed; TXN-15 retention 90 days, floor 10 runs / 500 lines, ceiling 100 / 5,000] AT-107 — Shared durable audit trail and conflict-aware undo (TXN-03/04/15). Migrate bounded rule history only with evidence, preserve useful existing entries. Document retention, version-aware field undo, failure rollback, actor/source and operation links. Do not require immutable history to prevent explicit correction.
+- [PARTIAL — ID-based account→Ledger links (names still accepted); card page date refreshes at local midnight; at3.spec helpers and synthetic fixtures. ACC-02 inclusion fields moved to AT-402 (Phase 4) where D-AT-08 needs them; TXN-17 category ids need a migration, proposed for AT-402/701] AT-108 — Shared lifecycle and stable scope contracts. Separate financial ownership/share, access permission, display, analytics and forecast/net-worth inclusion. Refresh as-of date at local midnight and visibility. ID-based deep links, backward compatibility. Add cross-module test helpers and deterministic synthetic fixtures.
 
 ### Phase 2 — Bank sync and universal imports
 
@@ -405,7 +405,7 @@ Next action:
 | Phase | Status | Gate / evidence |
 |---|---|---|
 | 0 | GATE PASSED 2026-12-09 | Baseline, audit disposition and dependency ownership; D-AT-08..11 approved 2026-12-09 |
-| 1 | TODO | Financial core invariants and durable overrides |
+| 1 | GATE PASSED 2026-12-09 (uncommitted) | 7 done, AT-108 partial with ACC-02/TXN-17 moved to Phase 4/7; see evidence log |
 | 2 | TODO | Provider stub and import/retry/concurrency fixtures |
 | 3 | TODO | Ledger, allocation and queue workflows |
 | 4 | TODO | Account scope, lifecycle and liquidity |
@@ -441,4 +441,45 @@ Known limitations: sync dedupe and pending matching live inside useEnableBanking
        768 width has no Playwright project (screenshots only)
 Decisions: D-AT-08..11 approved by the user 2026-12-09 (recommended options); no Phase 0 blockers remain
 Next action: start AT-101 on feat/accounts-transactions-3-0 (TXN-01/02, ACC-09)
+```
+
+#### Phase 1 — checkpoint (2026-12-09, uncommitted on `feat/accounts-transactions-3-0`)
+
+```text
+Task ID / status: AT-101..AT-108 PARTIAL (see task lines); gate NOT passed
+Audit IDs fixed: TXN-01, TXN-02, TXN-03, TXN-04, ACC-05 (as D-AT-10), ACC-06, ACC-11, ACC-13; partial: TXN-11, TXN-17
+Acceptance IDs covered: A01, A02, A03, A04, A07, A09, A23, A27, A29, A30, A38, A60, A64, A65, A103
+Files: utils/{balancePolicy,transactionLinks}.ts (new); utils/{lockedFields,rulesModel,transactionChanges,transactionsLedgerModel,accountForm}.ts;
+       hooks/{useEnableBankingSync,useDomainCrudHandlers,useTransactionLedgerActions,useAppRouter}.ts; pages/{Transactions,Rules,Accounts}.tsx;
+       components/{AccountForm,accounts/pageKit,accounts/CreditCardLayout}.tsx; types.ts; contexts/DomainProviders.tsx; App.tsx
+Data: additive optional fields only (Account.balancePolicy, Account.bankObservation, Transaction.bankSource, RuleRunBackup.transactions[].applied,
+      wider lockedFields); no migration; older rule runs fall back to the old undo
+No-reconciliation check: bank report stored as observation only; no difference, warning, task or adjustment transaction (unit A07, e2e text check)
+Tests: npm run lint pass; npm test 927 / 911 pass / 0 fail / 16 todo;
+       new: tests/unit/{balancePolicy,transactionLinks,undoUnlessChanged}.test.ts, lockedFields +3, at3Baseline todos 9 -> 6 (TXN-01, A27, TXN-04 now pass);
+       disposable Postgres + built backend + vite preview: tests/e2e/chunk-c-transactions/at3.spec.ts desktop-1440 2/2, mobile-375 1 pass 1 skipped (desktop-only panel);
+       chunk-b + chunk-c desktop-1440 57 pass / 5 skipped / 0 fail
+Screenshots: not yet (taken at the phase gate)
+Next action: superseded by the gate entry below
+```
+
+#### Phase 1 — gate (2026-12-09, uncommitted on `feat/accounts-transactions-3-0`)
+
+```text
+Task ID / status: AT-101..107 DONE (102, 104, 106 scoped as noted on the task lines); AT-108 PARTIAL
+Moved with reason: ACC-02 scope fields -> AT-402 (needs D-AT-08 net-worth grouping); TXN-17 category ids -> AT-402/701 (semantic migration, needs approval);
+       TXN-05 -> AT-701 (Phase 0 disposition); ACC-10 -> AT-304
+Audit IDs fixed this phase: TXN-01, TXN-02, TXN-03, TXN-04, TXN-15, ACC-05 (D-AT-10), ACC-06, ACC-08, ACC-09, ACC-11, ACC-12, ACC-13; partial TXN-11, TXN-17
+Acceptance IDs covered: A01, A02, A03, A04, A07, A09, A23, A27, A29, A30, A38, A60, A64, A65, A103
+Added since checkpoint: utils/balanceEngine.isCorrection (+22 call sites); utils/accountPagesModel.historyCoverage + Activity note;
+       TransactionDetailModal "Your changes" panel; withEditLocks explicit unlock; rulesModel.retainHistory
+Data: additive optional fields only; no migration; rollback = revert the commit, older documents load unchanged
+No-reconciliation check: bank report is information only (Details "Bank reported"), no difference, warning, task, penalty or adjustment;
+       no budget enters the forecast (no Planning code touched); no automation overrides a lock or a "Keep my balance" policy
+Tests: npm run lint pass; npm test 929 / 913 pass / 0 fail / 16 todo;
+       disposable Postgres + built backend + vite preview: at3.spec desktop-1440 3/3, mobile-375 2 pass / 1 skipped (desktop-only panel)
+       chunk-b + chunk-c regression (includes at3.spec): desktop-1440 58 pass / 5 skipped / 0 fail; mobile-375 49 pass / 15 skipped / 0 fail
+Screenshots: docs/screenshots/accounts-transactions-3-0/phase1/*.jpg (30): ledger-summary, details-bank-reported, activity-coverage,
+       form-keep-my-balance, detail-your-changes x 375/768/1440 x light/dark, synthetic seed (before = baseline/ set)
+Next action: commit Phase 1 on request, then Phase 2 (AT-201..)
 ```

@@ -37,6 +37,7 @@ import { applyAssetLoanChoice, normalizeLoanAssetLinks } from '../utils/accountL
 import { upsertEntity, removeEntityById } from '../utils/collection';
 import { withEditLocks } from '../utils/lockedFields';
 import { forgetDeleted, rememberDeleted } from '../utils/deletedSync';
+import { linkIssuesIntroduced } from '../utils/transactionLinks';
 import { applyBalanceChanges, applyTransactionChanges, planTransactionChanges } from '../utils/transactionChanges';
 import { collectCategorySubtreeNames, reassignDeletedCategoryAcrossEntities, renameCategoryAcrossEntities } from '../utils/categoryRefactor';
 import { updateActivityStreak } from '../utils/challengesModel';
@@ -87,7 +88,7 @@ interface UseDomainCrudHandlersParams {
   viewingHoldingSymbol: string | null;
   setViewingHoldingSymbol: React.Dispatch<React.SetStateAction<string | null>>;
   setCurrentPage: (page: Page, tab?: string | null) => void;
-  transactionsViewFilters: React.MutableRefObject<{ accountName?: string | null; tagId?: string | null }>;
+  transactionsViewFilters: React.MutableRefObject<{ accountId?: string | null; accountName?: string | null; tagId?: string | null }>;
   markSliceDirty: (slice?: keyof FinancialData) => void;
 }
 
@@ -403,6 +404,12 @@ export function useDomainCrudHandlers({
 
     const changes = planTransactionChanges(transactionsRef.current, finalTxArray, transactionIdsToDelete, currentAccounts);
     const nextTransactions = applyTransactionChanges(transactionsRef.current, changes);
+    // AT-102: refuse a change that would break a transfer, split or combined link. Problems that already existed don't block.
+    const broken = linkIssuesIntroduced(transactionsRef.current, nextTransactions, currentAccounts);
+    if (broken.length > 0) {
+      toast.error('Not saved: this would break a linked transaction', { description: broken.map(issue => issue.detail).slice(0, 2).join('. ') });
+      return false;
+    }
     transactionsRef.current = nextTransactions;
     setTransactions(prev => applyTransactionChanges(prev, changes));
     if (Object.keys(changes.balanceChanges).length > 0) setAccounts(prev => applyBalanceChanges(prev, changes.balanceChanges));
@@ -423,12 +430,16 @@ export function useDomainCrudHandlers({
       warrantsRef.current = linkedReconciled.warrants;
       setWarrants(linkedReconciled.warrants);
     }
+    return true;
   }, [loanPaymentOverrides, setAccounts, setBillsAndPayments, setEnableBankingConnections, setTransactions, setWarrants]);
 
   const handleDeleteTransactions = useCallback((transactionIds: string[], options?: { resyncable?: boolean }) => {
     if (transactionIds.length === 0) return;
+    // A deleted split purchase takes its parts with it, as the Ledger already does, so no page leaves orphaned parts.
+    const splitParents = new Set(transactionsRef.current.filter(t => t.isSplitParent && transactionIds.includes(t.id)).map(t => t.id));
+    if (splitParents.size > 0) transactionIds = [...new Set([...transactionIds, ...transactionsRef.current.filter(t => t.parentTransactionId && splitParents.has(t.parentTransactionId)).map(t => t.id)])];
     const deletedTxs = transactionsRef.current.filter(t => transactionIds.includes(t.id));
-    handleSaveTransaction([], transactionIds, { resyncable: options?.resyncable });
+    if (handleSaveTransaction([], transactionIds, { resyncable: options?.resyncable }) === false) return;
     toast.success(
       deletedTxs.length === 1 
         ? `Deleted "${deletedTxs[0].description}"`

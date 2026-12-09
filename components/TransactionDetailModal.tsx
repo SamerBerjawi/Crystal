@@ -20,13 +20,15 @@ import {
 import {
   CategoryBudgetMicroGauge,
   CategoryQuickPickerPill,
+  FactSection,
   TransactionFactSections,
 } from './transactions/TransactionDetailParts';
+import { resetToSource, type LockableField } from '../utils/lockedFields';
 import { useBudgetsContext, useCategoryContext } from '../contexts/FinancialDataContext';
-import { usePreferencesSelector, useTransactionSelector } from '../contexts/DomainProviders';
+import { usePreferencesSelector, useTransactionSelector, useTransactionsContext } from '../contexts/DomainProviders';
 import { accountIcon } from './AccountCard';
 import PlaceMap from './PlaceMap';
-import { HoldButton } from './ui/Actions';
+import { Button, HoldButton } from './ui/Actions';
 import { Badge, Row, ShowMore } from './ui/Display';
 import Icon from './ui/Icon';
 import { Amount, FormattedAmount, splitAmount } from './ui/Money';
@@ -34,6 +36,7 @@ import { SidePanel } from './ui/Overlays';
 import { cn } from '../lib/utils';
 
 const LIST_STEP = 50;
+const LOCK_LABELS: Record<LockableField, string> = { merchant: 'Merchant', description: 'Description', category: 'Category', amount: 'Amount', date: 'Date' };
 
 interface TransactionDetailModalProps {
   isOpen: boolean;
@@ -84,6 +87,7 @@ const TransactionDetail: React.FC<{
     [incomeCategories, expenseCategories]
   );
   const allTransactions = useTransactionSelector(all => all);
+  const { saveTransaction } = useTransactionsContext();
   const brandfetchClientId = usePreferencesSelector(p => (p.brandfetchClientId || '').trim());
   const merchantLogoOverrides = usePreferencesSelector(p => p.merchantLogoOverrides || {});
   const merchantRules = usePreferencesSelector(p => p.merchantRules || {}) as Record<
@@ -395,6 +399,33 @@ const TransactionDetail: React.FC<{
         parts={parts}
         onEdit={onEdit}
       />
+
+      {/* 4b. Your changes to a synced row, with the bank's own value (AT-105, A29) */}
+      {(tx.lockedFields?.length ?? 0) > 0 && (
+        <div className="px-6 pb-6">
+          <FactSection label="Your changes" icon="lock">
+            <p className="type-caption mb-1 text-muted">Bank sync and rules leave these alone.</p>
+            <div className="divide-y divide-line">
+              {tx.lockedFields!.map(field => {
+                const bank = field === 'category' ? undefined : tx.bankSource?.[field];
+                const canReset = field === 'category' || bank !== undefined;
+                return (
+                  <Row
+                    key={field}
+                    title={LOCK_LABELS[field]}
+                    context={field === 'category' ? 'Rules can set it again once you let them' : bank === undefined ? 'No bank value kept for this row' : <>Bank: {field === 'amount' ? <Amount value={Number(bank)} currency={tx.currency} /> : field === 'date' ? fullDate(String(bank)) : String(bank) || 'empty'}</>}
+                    trailing={canReset ? (
+                      <Button variant="secondary" size="sm" onPress={() => { const next = resetToSource(tx, field); if (next) saveTransaction([next]); }}>
+                        {field === 'category' ? 'Let rules set it' : 'Use bank value'}
+                      </Button>
+                    ) : undefined}
+                  />
+                );
+              })}
+            </div>
+          </FactSection>
+        </div>
+      )}
 
       {/* 5. Sticky Bottom Action Bar */}
       <div className="sticky bottom-0 z-20 shrink-0 border-t border-line bg-solid/95 px-6 py-4 backdrop-blur-md">

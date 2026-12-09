@@ -671,3 +671,19 @@ export function computeAmortizationTrajectory(params: {
     monthsSaved,
   };
 }
+
+/**
+ * What an account's history actually covers (ACC-08, ACC-12): the first recorded day, whether the account was opened
+ * earlier than that, and which foreign currencies are shown at today's rates. Information only, nothing to fix.
+ */
+export function historyCoverage(account: Pick<Account, 'currency' | 'openingDate'>, transactions: readonly Pick<Transaction, 'date' | 'currency'>[]) {
+  let from: string | undefined;
+  const foreign = new Set<string>();
+  for (const tx of transactions) {
+    const date = tx.date.slice(0, 10);
+    if (!from || date < from) from = date;
+    if (tx.currency && tx.currency !== account.currency) foreign.add(tx.currency);
+  }
+  const opened = account.openingDate?.slice(0, 10);
+  return { from, openedEarlier: !!(from && opened && opened < from), opened, foreign: [...foreign].sort() };
+}

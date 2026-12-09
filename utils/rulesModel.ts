@@ -78,6 +78,8 @@ export interface RuleChange {
   updates: Partial<Record<RuleFieldAction, string>>;
   ruleName: string;
   ruleId: string;
+  /** Fields the rule would set but you locked by editing them. They are left alone (A60). */
+  protectedFields?: RuleFieldAction[];
 }
 
 /** What running your rules on past transactions would change. It changes nothing itself. */
@@ -86,13 +88,16 @@ export const previewChanges = (transactions: Transaction[], rules: TransactionRu
     const before = { description: tx.description || '', merchant: tx.merchant || '', category: tx.category || '', assetId: tx.assetId || '' };
     const after = applyRules({ ...before, amount: Number(tx.amount) || 0, type: tx.type || 'expense', notes: tx.notes }, rules);
     const updates: RuleChange['updates'] = {};
+    const protectedFields: RuleFieldAction[] = [];
     (['merchant', 'description', 'category', 'assetId'] as const).forEach(field => {
       const next = after[field] ?? '';
-      if (next !== before[field]) updates[field] = next;
+      if (next === before[field]) return;
+      if (field !== 'assetId' && tx.lockedFields?.includes(field)) protectedFields.push(field);
+      else updates[field] = next;
     });
     if (Object.keys(updates).length === 0) return [];
     const ruleId = after.appliedRuleId ?? after.filingRuleId ?? '';
-    return [{ transaction: tx, updates, ruleId, ruleName: rules.find(rule => rule.id === ruleId)?.name ?? 'Rule' }];
+    return [{ transaction: tx, updates, ruleId, ruleName: rules.find(rule => rule.id === ruleId)?.name ?? 'Rule', ...(protectedFields.length ? { protectedFields } : {}) }];
   });
 
 const FIELD_NAMES: Record<RuleFieldAction, string> = { merchant: 'Merchant', description: 'Description', category: 'Category', assetId: 'Property or vehicle' };
@@ -110,12 +115,13 @@ export const buildRun = (changes: RuleChange[], now: string, nameOf: NameOf = ow
     batchId,
     timestamp: now,
     ruleName: 'Rules run',
-    transactions: changes.map(({ transaction }) => ({
+    transactions: changes.map(({ transaction, updates }) => ({
       id: transaction.id,
       originalCategory: transaction.category || '',
       originalMerchant: transaction.merchant || '',
       originalDescription: transaction.description || '',
       originalAssetId: transaction.assetId || '',
+      applied: { ...updates },
     })),
   };
   const logs: RuleExecutionLog[] = changes.map(change => ({
@@ -132,14 +138,31 @@ export const buildRun = (changes: RuleChange[], now: string, nameOf: NameOf = ow
   return { payload: changes.map(({ transaction, updates }) => ({ ...transaction, ...updates })), backup, logs };
 };
 
+/**
+ * Undo of a rule run (AT-107, A65). A field goes back only if it still holds what the run set; a field you changed since
+ * is protected and reported, never overwritten. Runs saved before `applied` existed fall back to restoring the field only
+ * when it differs from the original, which is the old behaviour.
+ */
 export const buildRevert = (backup: RuleRunBackup, transactions: Transaction[], now: string) => {
+  const byId = new Map(transactions.map(tx => [tx.id, tx]));
+  const protectedFields: { id: string; field: RuleFieldAction }[] = [];
+  const originalOf = (saved: RuleRunBackup['transactions'][number], field: RuleFieldAction) =>
+    field === 'category' ? saved.originalCategory : field === 'merchant' ? saved.originalMerchant : field === 'description' ? saved.originalDescription : saved.originalAssetId;
   const payload = backup.transactions.flatMap(saved => {
-    const current = transactions.find(tx => tx.id === saved.id);
+    const current = byId.get(saved.id);
     if (!current) return [];
-    const restored: Transaction = { ...current, category: saved.originalCategory, merchant: saved.originalMerchant, description: saved.originalDescription };
-    // Runs saved before rules could set a property or vehicle leave it alone.
-    if (saved.originalAssetId !== undefined) restored.assetId = saved.originalAssetId || undefined;
-    return [restored];
+    const restored: Transaction = { ...current };
+    let changed = false;
+    const fields: RuleFieldAction[] = saved.applied ? (Object.keys(saved.applied) as RuleFieldAction[]) : ['category', 'merchant', 'description', ...(saved.originalAssetId !== undefined ? ['assetId' as const] : [])];
+    for (const field of fields) {
+      const original = originalOf(saved, field) ?? '';
+      const now = current[field] ?? '';
+      if (now === original) continue;
+      if (saved.applied && now !== (saved.applied[field] ?? '')) { protectedFields.push({ id: saved.id, field }); continue; }
+      (restored as unknown as Record<string, unknown>)[field] = field === 'assetId' ? original || undefined : original;
+      changed = true;
+    }
+    return changed ? [restored] : [];
   });
   const logs: RuleExecutionLog[] = payload.map(tx => ({
     id: `log-${uuidv4()}`,
@@ -151,7 +174,7 @@ export const buildRevert = (backup: RuleRunBackup, transactions: Transaction[], 
     txAmount: Number(tx.amount) || 0,
     changeDetails: 'Restored what the rules changed',
   }));
-  return { payload, logs };
+  return { payload, logs, protectedFields };
 };
 
 const reprioritise = (rules: TransactionRule[], ordered: TransactionRule[]) => {
@@ -316,3 +339,12 @@ export const RULE_TEMPLATES: { id: string; label: string; keyword: string; categ
   { id: 'salary', label: 'Salary', keyword: 'payroll', category: 'Income & Salary' },
   { id: 'transfers', label: 'Transfers', keyword: 'transfer', category: 'Transfer' },
 ];
+
+/**
+ * Rule history retention (AT-107, TXN-15): everything from the last 90 days stays, with at least the newest `floor`
+ * entries, and never more than `ceiling` so the saved document stays bounded. Newest first in, newest first out.
+ */
+export const retainHistory = <T extends { timestamp: string }>(items: T[], now: string, floor: number, ceiling: number): T[] => {
+  const cutoff = new Date(new Date(now).getTime() - 90 * 86_400_000).toISOString();
+  return items.filter((item, index) => index < floor || item.timestamp >= cutoff).slice(0, ceiling);
+};

@@ -45,7 +45,7 @@ interface AccountsProps {
     initialSortBy: 'name' | 'balance' | 'manual';
     warrants: Warrant[];
     onToggleAccountStatus: (accountId: string) => void;
-    onNavigateToTransactions: (filters?: { accountName?: string | null }) => void;
+    onNavigateToTransactions: (filters?: { accountId?: string | null; accountName?: string | null }) => void;
     linkedEnableBankingAccountIds: Set<string>;
     onSyncBanks?: () => void;
     isSyncingBanks?: boolean;
@@ -165,7 +165,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
     const isComputed = account.type === 'Investment' && !!account.symbol && warrants.some(w => w.isin === account.symbol);
     return [
       { id: 'open', label: 'Open account', icon: 'link-square-02', onAction: () => handleAccountClick(account.id) },
-      { id: 'transactions', label: 'See transactions', icon: 'arrow-data-transfer-horizontal', onAction: () => onNavigateToTransactions({ accountName: account.name }) },
+      { id: 'transactions', label: 'See transactions', icon: 'arrow-data-transfer-horizontal', onAction: () => onNavigateToTransactions({ accountId: account.id }) },
       { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', startsGroup: true, onAction: () => openEditModal(account) },
       { id: 'adjust', label: 'Adjust balance', icon: 'sliders-horizontal', isDisabled: isComputed, onAction: () => openAdjustModal(account) },
       { id: 'delete', label: 'Delete', icon: 'delete-02', isDestructive: true, startsGroup: true, onAction: () => setDeletingAccount(account) },
@@ -317,7 +317,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
             onSelect={() => undefined}
             menuFor={menuFor}
             onOpen={handleAccountClick}
-            onSeeTransactions={account => onNavigateToTransactions({ accountName: account.name })}
+            onSeeTransactions={account => onNavigateToTransactions({ accountId: account.id })}
             onAddCard={() => setAddModalOpen(true)}
             onReorder={handleReorderCards}
           />
@@ -340,7 +340,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
           onSelect={setSelectedCardId}
           menuFor={menuFor}
           onOpen={handleAccountClick}
-          onSeeTransactions={account => onNavigateToTransactions({ accountName: account.name })}
+          onSeeTransactions={account => onNavigateToTransactions({ accountId: account.id })}
           onAddCard={() => setAddModalOpen(true)}
           onReorder={handleReorderCards}
         />

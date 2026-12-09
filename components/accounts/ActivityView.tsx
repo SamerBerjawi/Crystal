@@ -15,7 +15,7 @@ import {
   type ActivityRange,
   type ActivityRow,
 } from '../../utils/activityModel';
-import { isoDay, parseDay } from '../../utils/accountPagesModel';
+import { historyCoverage, isoDay, parseDay } from '../../utils/accountPagesModel';
 import { EntityGlyph, MerchantLogo } from '../EntityIcon';
 import DayCalendar from './DayCalendar';
 import { Button } from '../ui/Actions';
@@ -27,7 +27,7 @@ import SegmentedControl from '../ui/SegmentedControl';
 import { EmptyState } from '../ui/States';
 import { Bars, Board, Donut, Figures, Section } from './charts';
 import type { ShellTab } from './AccountShell';
-import { shortDay, type AccountPanelProps } from './pageKit';
+import { day, shortDay, type AccountPanelProps } from './pageKit';
 
 interface ActivityViewProps {
   account: Account;
@@ -70,6 +70,7 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
   const [shown, setShown] = useState(PAGE);
 
   const details = useMemo(() => categoryDetails(categories), [categories]);
+  const coverage = useMemo(() => historyCoverage(account, accountTransactions.map(({ tx }) => tx)), [account, accountTransactions]);
 
   const rows = useMemo<ActivityRow<Transaction>[]>(() => accountTransactions
     .filter(({ tx }) => !tx.isSplitParent && !tx.isCombinedParent)
@@ -127,6 +128,13 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
         <SegmentedControl items={RANGES} activeId={range} onChange={id => { setRange(id as ActivityRange); setPickedDay(undefined); resetPaging(); }} />
         <Button variant="secondary" size="sm" icon="add-01" onPress={onAdd}>Add transaction</Button>
       </div>
+      {coverage.from && (
+        <p className="type-caption text-muted">
+          Recorded from {day(coverage.from)}
+          {coverage.openedEarlier && coverage.opened ? `; the account opened ${day(coverage.opened)}, so earlier history isn't here` : ''}
+          {coverage.foreign.length > 0 ? `. ${coverage.foreign.join(', ')} amounts are shown at today's exchange rates` : ''}.
+        </p>
+      )}
 
       <Board>
         <Section span="side" title="At a glance" subtitle={range === 'all' ? 'Everything on this account' : `Last ${RANGE_NAMES[range]}`}>

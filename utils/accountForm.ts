@@ -23,7 +23,7 @@ const NUMBER_FIELDS = [
 const SWITCH_FIELDS = ['isPrimary', 'rollsOver', 'hasBasement', 'hasAttic', 'hasGarden', 'hasTerrace', 'isRental'] as const;
 
 export type TextField = (typeof TEXT_FIELDS)[number] | (typeof NUMBER_FIELDS)[number] | 'currentMileage';
-export type SwitchField = (typeof SWITCH_FIELDS)[number] | 'includeInAnalytics' | 'hasCard';
+export type SwitchField = (typeof SWITCH_FIELDS)[number] | 'includeInAnalytics' | 'hasCard' | 'keepMyBalance';
 
 export type AccountDraft = Record<TextField, string> & Record<SwitchField, boolean> & {
   type: AccountType;
@@ -58,6 +58,7 @@ export const emptyDraft = (type: AccountType = 'Checking'): AccountDraft => {
     currentMileage: '',
     loanStartDate: toLocalISOString(new Date()),
     includeInAnalytics: true,
+    keepMyBalance: false,
     hasCard: type === 'Credit Card',
     type,
     currency: getMainCurrency(),
@@ -92,6 +93,7 @@ export const draftFromAccount = (account: Account): AccountDraft => {
     currency: account.currency,
     icon: account.icon || ACCOUNT_TYPE_STYLES[account.type]?.icon || 'wallet',
     includeInAnalytics: account.includeInAnalytics ?? true,
+    keepMyBalance: account.balancePolicy === 'manual',
     hasCard: !!(account.cardNetwork || account.last4 || account.expirationDate || account.cardholderName || account.type === 'Credit Card'),
     subType: isLegacyCrypto ? 'Crypto' : account.subType || 'Stock',
     otherAssetSubType: (account.otherSubType as OtherAssetSubType) || 'Other',
@@ -169,6 +171,7 @@ export function buildAccount(draft: AccountDraft, { base, isComputed }: BuildOpt
     financialInstitution: ['Checking', 'Savings', 'Credit Card'].includes(type) ? text(draft.financialInstitution) : undefined,
     isPrimary: draft.isPrimary,
     includeInAnalytics: draft.includeInAnalytics,
+    balancePolicy: draft.keepMyBalance ? 'manual' : base?.balancePolicy ? 'bank' : undefined,
     accountNumber: text(draft.accountNumber),
     routingNumber: text(draft.routingNumber),
     apy: num(draft.apy),

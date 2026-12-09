@@ -18,6 +18,7 @@ import { toLocalDateTimeString, toLocalISOString } from '../utils';
 import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from '../utils/balanceEngine';
 import { parseApiError } from '../utils/apiError';
 import { mapWithConcurrency } from '../utils/concurrency';
+import { applyBankBalance, type BankBalanceReport } from '../utils/balancePolicy';
 import { getConsentExpiry, describeConsentExpiry } from '../utils/consentExpiry';
 import { persistPendingConnection, removePendingConnection } from '../utils/enableBankingStorage';
 import {
@@ -31,7 +32,7 @@ import {
   resolveEnableBankingBalance,
 } from '../utils/enableBankingMapper';
 import { normalizeMerchantKey } from '../utils/brandfetch';
-import { syncFill } from '../utils/lockedFields';
+import { bankSourceOf, syncFill } from '../utils/lockedFields';
 import { clearDeleted, deletedIdsByAccount } from '../utils/deletedSync';
 
 interface UseEnableBankingSyncParams {
@@ -245,7 +246,7 @@ export function useEnableBankingSync({
       const importedTransactions: Transaction[] = [];
       const shouldSyncTransactions = (syncOptions?.transactionMode || 'full') !== 'none';
       const shouldUpdateLinkedAccountBalances = syncOptions?.updateBalance ?? true;
-      const linkedAccountBalanceUpdates = new Map<string, { balance: number; currency: Currency }>();
+      const linkedAccountBalanceUpdates = new Map<string, BankBalanceReport>();
 
       const currentTransactions = transactionsRef.current;
       const existingMerchantNames = Array.from(
@@ -340,10 +341,13 @@ export function useEnableBankingSync({
           lastSyncedAt: existingLinkedAccount?.lastSyncedAt,
         });
 
-        if (shouldUpdateLinkedAccountBalances && linkedAccountId && ['CLBD', 'closingBooked', 'ITBD', 'interimBooked'].includes(resolvedBalance.balanceType ?? '')) {
+        // Every booked balance report is recorded; whether it changes the balance is decided per account (applyBankBalance).
+        if (linkedAccountId && ['CLBD', 'closingBooked', 'ITBD', 'interimBooked'].includes(resolvedBalance.balanceType ?? '')) {
           linkedAccountBalanceUpdates.set(linkedAccountId, {
-            balance: resolvedBalance.amount,
+            amount: resolvedBalance.amount,
             currency,
+            type: resolvedBalance.balanceType,
+            observedAt: toLocalDateTimeString(new Date()),
           });
         }
 
@@ -463,7 +467,7 @@ export function useEnableBankingSync({
           } else if (tx.sureId && deletedByAccount.get(tx.accountId)?.has(tx.sureId)) {
             continue;
           } else {
-            const stampedTx: Transaction = { ...tx, needsReview: true, syncedAt: syncTimestamp };
+            const stampedTx: Transaction = { ...tx, needsReview: true, syncedAt: syncTimestamp, bankSource: bankSourceOf(tx) };
             deduped.push(stampedTx);
             existingTxMapCountId.set(stampedTx.id, stampedTx);
             if (stampedTx.sureId) {
@@ -511,28 +515,21 @@ export function useEnableBankingSync({
         }
       }
 
+      const currencyConflicts: string[] = [];
       if (linkedAccountBalanceUpdates.size > 0) {
         const todayIso = toLocalISOString(new Date());
         const currentTxs = transactionsRef.current;
-        const splitParents = collectSplitParentIds(currentTxs);
+        for (const acc of accounts) {
+          const report = linkedAccountBalanceUpdates.get(acc.id);
+          if (report && report.currency !== acc.currency) currencyConflicts.push(`${acc.name} is in ${acc.currency}, the bank reports ${report.currency}`);
+        }
         setAccounts(prev => prev.map(acc => {
-          const update = linkedAccountBalanceUpdates.get(acc.id);
-          if (!update) return acc;
-          // Preserve confirmed future-dated ledger movements on top of the bank's live balance
-          // so `asOfAccountBalance(acc, transactions, today)` matches the live bank balance.
-          let futureOffset = 0;
-          for (const tx of currentTxs) {
-            if (tx.accountId !== acc.id || isRestatedForBalance(tx, splitParents)) continue;
-            if (tx.date.slice(0, 10) > todayIso) {
-              futureOffset += effectiveBalanceEffect(tx, { type: acc.type, currency: update.currency });
-            }
-          }
-          return {
-            ...acc,
-            balance: roundForCurrency(update.balance + futureOffset, update.currency),
-            currency: update.currency,
-          };
+          const report = linkedAccountBalanceUpdates.get(acc.id);
+          return report ? applyBankBalance(acc, report, currentTxs, { todayIso, updateBalance: shouldUpdateLinkedAccountBalances }).account : acc;
         }));
+      }
+      if (currencyConflicts.length > 0) {
+        toast.warning('Balance not updated: currency differs', { description: `${currencyConflicts.join('. ')}. Crystal keeps the account's own currency and amounts; change the currency in Edit if the bank is right.` });
       }
 
       setEnableBankingConnections(prev => prev.map(conn => conn.id === connectionId ? {

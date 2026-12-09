@@ -30,6 +30,9 @@ export function collectSplitParentIds(transactions: readonly Pick<Transaction, '
  * - A split child whose parent exists as a split parent restates the parent's balance effect.
  * - A pending bank-synchronized authorization (`isPending`) has not booked yet.
  */
+/** A balance or market-value correction: it moves a balance but is not spending or income (ACC-09). One test for every analytic. */
+export const isCorrection = (tx: Pick<Transaction, 'isBalanceAdjustment' | 'isMarketAdjustment'>): boolean => !!(tx.isBalanceAdjustment || tx.isMarketAdjustment);
+
 export function isRestatedForBalance(
   tx: Pick<Transaction, 'isCombinedParent' | 'parentTransactionId' | 'isPending'>,
   splitParentIds: ReadonlySet<string>,

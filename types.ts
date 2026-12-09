@@ -89,6 +89,13 @@ export interface Account {
   rollsOver?: boolean;
   balanceLastSyncedAt?: string;
   balanceSource?: 'enable_banking' | 'manual';
+  /**
+   * Who sets the balance of a bank-linked account (D-AT-10). Unset or `bank`: a balance sync replaces it (the long-standing
+   * behaviour). `manual`: your balance is kept and the bank's figure is only recorded in `bankObservation`.
+   */
+  balancePolicy?: 'bank' | 'manual';
+  /** The last balance the bank reported. Neutral information: it is never compared with the effective balance or used to correct it. */
+  bankObservation?: { amount: number; currency: Currency; type?: string; observedAt: string };
 
   // Card specific
   expirationDate?: string; // MM/YY
@@ -390,7 +397,9 @@ export interface Transaction {
   /** ISO timestamp when this transaction arrived from a bank sync. */
   syncedAt?: string;
   /** Fields you edited on a bank-synced transaction. Sync leaves them alone (utils/lockedFields.ts). */
-  lockedFields?: ('merchant' | 'description')[];
+  lockedFields?: ('merchant' | 'description' | 'category' | 'amount' | 'date')[];
+  /** Synced rows: the bank's own values, kept as evidence apart from the values you edit (AT-105). */
+  bankSource?: { merchant: string; description: string; amount: number; date: string };
 }
 
 export interface DisplayTransaction extends Transaction {
@@ -683,6 +692,8 @@ export interface RuleRunBackup {
     originalDescription: string;
     /** Only on runs that could set a property or vehicle. Older runs never changed it. */
     originalAssetId?: string;
+    /** What the run set, per field (AT-107). Undo only reverts a field that still holds this value. Older runs lack it. */
+    applied?: Partial<Record<'category' | 'merchant' | 'description' | 'assetId', string>>;
   }[];
 }
 
