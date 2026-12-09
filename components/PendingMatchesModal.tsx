@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import type { Suggestion } from '../hooks/useTransactionMatcher';
 import type { SyncedBillMatchSuggestion } from '../hooks/useSyncedBillMatcher';
 import type { Account, Transaction } from '../types';
@@ -21,6 +22,8 @@ export interface PendingMatchesModalProps {
   onClose: () => void;
   initialFilter?: 'all' | 'transfer' | 'bill';
   onOpenFullQueue?: () => void;
+  /** Open straight on the "Approve likely" preview (the Dashboard's quick approve goes through it too). */
+  previewLikely?: boolean;
 }
 
 type MatchItem =
@@ -68,6 +71,7 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   onClose,
   initialFilter = 'all',
   onOpenFullQueue,
+  previewLikely = false,
 }) => {
   const review = useReview();
   const { accounts } = useAccountsContext();
@@ -141,13 +145,21 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   const likelyItems = allItems.filter(isBulkLikely);
   const applyBulk = () => {
     if (!bulk) return;
-    review.confirmMatches(
+    const undo = review.confirmMatches(
       bulk.items.flatMap(item => (item.kind === 'transfer' ? [item.match] : [])),
       bulk.items.flatMap(item => (item.kind === 'bill' ? [item.match] : [])),
     );
+    const n = bulk.items.length;
+    toast.success(`Approved ${n} ${n === 1 ? 'match' : 'matches'}`, { action: { label: 'Undo', onClick: undo } });
     if (bulk.clearSelection) setSelected(new Set());
     setBulk(null);
   };
+  const openLikelyPreview = () => setBulk({ title: `Approve ${likelyItems.length} likely ${likelyItems.length === 1 ? 'match' : 'matches'}?`, items: likelyItems, clearSelection: false });
+  useEffect(() => {
+    if (isOpen && previewLikely && likelyItems.length) openLikelyPreview();
+    // Only when the modal opens: the list changing under an open preview must not reopen it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, previewLikely]);
   const handleConfirmSelected = () => setBulk({ title: `Approve ${selectedItems.length} selected?`, items: selectedItems, clearSelection: true });
 
   const handleDismissSelected = () => {
@@ -184,7 +196,7 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
           </div>
           <div className="flex items-center gap-2">
             {likelyItems.length > 0 && (
-              <Button size="sm" variant="soft" onPress={() => setBulk({ title: `Approve ${likelyItems.length} likely ${likelyItems.length === 1 ? 'match' : 'matches'}?`, items: likelyItems, clearSelection: false })}>
+              <Button size="sm" variant="soft" onPress={openLikelyPreview}>
                 Approve likely ({likelyItems.length})
               </Button>
             )}
@@ -347,7 +359,7 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
                         <Button size="sm" variant="ghost" onPress={() => review.dismissBill(item.match)}>
                           Not this bill
                         </Button>
-                        <Button size="sm" variant="primary" onPress={() => review.confirmBill(item.match)}>
+                        <Button size="sm" variant="primary" onPress={() => { const undo = review.confirmBill(item.match); toast.success('Matched as paid', { action: { label: 'Undo', onClick: undo } }); }}>
                           Match as paid
                         </Button>
                       </>

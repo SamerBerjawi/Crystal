@@ -44,6 +44,12 @@ const withLinks = (bill: BillPayment, links: string[]): BillPayment => {
 };
 
 // saveBillPayment merges into the stored bill, so a cleared field must be sent as `undefined`, not left out.
+/** What to save to put `original` back after `changed` was merged over it: fields the change added are cleared explicitly (saves merge). */
+export const restoreOf = <T extends object>(original: T, changed: T): T => ({
+  ...Object.fromEntries(Object.keys(changed).filter(key => !(key in original)).map(key => [key, undefined])),
+  ...original,
+}) as T;
+
 export const explicitBillLinks = (bill: BillPayment): BillPayment => ({ linkedTransactionId: undefined, linkedTransactionIds: undefined, paidAmount: undefined, resolvedDate: undefined, ...bill });
 
 /** The bill with `txId` added to its payments, and its status, paid amount and date as the Ledger now settles them. */

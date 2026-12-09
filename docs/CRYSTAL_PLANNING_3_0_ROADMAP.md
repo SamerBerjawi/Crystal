@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–7, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–8, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -473,5 +473,16 @@ Current branch/commit and base; task status changes; reproducible test commands;
   - Found while checking it: after a payment was approved for the one-time bill, the same payment was then offered for the tied recurring item, so one payment could be applied twice. `findSyncedBillMatches` now skips any transaction a bill already holds (`billLinkIds`, including second and later payments).
 - Tests: `planning3Reconciliation` 15/15. The held-payment case fails without the change (checked by reverting it). Lint passes.
 - Browser (1440, demo, state from slice 6): selected the Luminus tie → "Approve 1 selected?" listed "Dec 7, 2026 · Luminus Green Power → Luminus Green Power", with "Also fits another planned item" on its own line. Cancel kept the card; Approve applied it. Before the held-payment fix the same €120 came back as a recurring-item suggestion; after it, "Bills to match" is gone.
-- Not done: undo after a bulk approval (approval applies through the existing confirm handlers, which have no undo yet).
+- ~~Not done: undo after a bulk approval~~: done in slice 8.
+- **Slice 8: Undo after approving matches.** Slice 7 committed as `c8a82851`.
+  - Approving bank-sync matches now goes through a pure planner, `planBillMatches` (`hooks/useSyncedBillMatcher.ts`), worked out in one pass so matches in the same batch build on each other. This replaces the old single-link path:
+    - A bill takes the payment as one more link (`linkBillPayment`), so part payments add up. Its due date is no longer overwritten with the payment date.
+    - A series moves on to its next date only once the payments on that occurrence cover it (`coversOccurrence`). Before, any match advanced it.
+  - `confirmSelectedBillMatches` and the transfer matcher's `confirmSelectedMatches` return an undo. It puts every transaction, bill and series back, clearing added fields explicitly through the merging saves (`restoreOf` in `utils/manualMatch.ts`), and restores the dismissed list so the suggestions return. `ReviewContext.confirmMatches` and `confirmBill` return the combined undo.
+  - Pending matches shows "Approved N matches" / "Matched as paid" toasts with Undo. `confirmLikely`, used by the full review queue, shows the same toast.
+  - Found while checking it: the Dashboard's quick "Approve likely" (`DashboardWidgets`) called `confirmLikely` directly, skipping the slice 7 preview, and silently applied a match during this check. It now opens Pending matches straight on the preview (`previewLikely`).
+  - Merge note: `ReviewContext.tsx` changes a few more lines here (`confirmMatches`, `confirmLikely`, the `sonner` import), adding to the slice 5 conflict.
+- Tests: `planning3Reconciliation` 16/16 (part payments on a bill add up and keep the due date; a series waits until covered, across two matches in one batch; undo clears added link fields through merging saves); `npm test` 918 tests, 908 pass, 0 fail, 10 todo; lint passes.
+- Browser (demo): synthetic €20 "OpenAI ChatGPT Plus" card payment on Dec 8 plus a synthetic €200 Everyday Checking → Rainy Day Savings pair. The Dashboard's "Approve likely (2)" opened "Approve 2 likely matches?" listing both. Approve → toast "Approved 2 matches · Undo", list empty. Undo → both suggestions back (the pair is no longer a transfer; the series is due Dec 8 again).
+- Not changed: the full review queue (`components/ReviewQueue.tsx`, which has uncommitted A&T 3.0 edits in the main checkout) still approves without a preview, but now gets the Undo toast.
 

@@ -210,3 +210,35 @@ test('P2-03 bank sync never offers a payment a bill already holds for another it
   const second = bill({ id: 'lum-bill', status: 'paid', linkedTransactionId: 'other', linkedTransactionIds: ['t'] });
   assert.deepEqual(findSyncedBillMatches([tx], [series], [second], [], undefined, TODAY), []);
 });
+
+test('P2-03 approving bank-sync matches: part payments add up, due date stays, series waits until covered, undo restores', async () => {
+  const { planBillMatches } = await import('../../hooks/useSyncedBillMatcher');
+  const { restoreOf, explicitBillLinks } = await import('../../utils/manualMatch');
+  const { upsertEntity } = await import('../../utils/collection');
+  const held = bill({ linkedTransactionId: 'p40', status: 'partial' as BillPayment['status'] });
+  const p40 = pay('p40', 40, '2026-12-06');
+  const p60 = pay('p60', 60, '2026-12-07', { category: '' });
+  const s = (over: object) => ({ id: 's', transaction: p60, itemType: 'bill' as const, billItem: held, matchScore: 90, amountDiff: 0, amountDiffPercent: 0, daysDiff: 0, matchedDate: '2026-12-20', matchedAmount: 100, matchedName: 'Water Co', ...over });
+  const plan = planBillMatches([s({})], [p40, p60], [], [held], [chk], TODAY);
+  assert.deepEqual([plan.bills[0].linkedTransactionId, plan.bills[0].linkedTransactionIds, plan.bills[0].status, plan.bills[0].dueDate], ['p40', ['p60'], 'paid', '2026-12-20']);
+  assert.equal(plan.transactions[0].category, 'Bills & Utilities');
+  // Undo through the merging save puts the bill back exactly (the second link is cleared).
+  const restored = upsertEntity([plan.bills[0]], explicitBillLinks(held))[0];
+  assert.deepEqual(billLinksOf(restored), ['p40']);
+
+  const gym: RecurringTransaction = { id: 'gym', accountId: 'chk', description: 'Gym', amount: 45, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-01-07', nextDueDate: '2026-12-07', weekendAdjustment: 'on' };
+  const part = pay('g20', 20, '2026-12-07');
+  const rest = pay('g25', 25, '2026-12-08');
+  const r = (tx: Transaction) => s({ id: tx.id, transaction: tx, itemType: 'recurring', billItem: undefined, recurringItem: gym, matchedDate: '2026-12-07' });
+  const partPlan = planBillMatches([r(part)], [part], [gym], [], [chk], TODAY);
+  assert.equal(partPlan.series.length, 0, 'a part payment leaves the occurrence open');
+  const both = planBillMatches([r(part), r(rest)], [part, rest], [gym], [], [chk], TODAY);
+  assert.equal(both.series[0].nextDueDate, '2027-01-07');
+  // Undo: the added link fields are cleared even though saves merge.
+  const linked = both.transactions.find(t => t.id === 'g20')!;
+  const back = { ...linked, ...restoreOf(part, linked) };
+  assert.equal(back.recurringSourceId, undefined);
+  assert.equal(back.recurringOccurrenceDate, undefined);
+});
+
+const billLinksOf = (b: BillPayment) => [b.linkedTransactionId, ...(b.linkedTransactionIds ?? [])].filter(Boolean);

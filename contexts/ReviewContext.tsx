@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import { liveSeries } from '../utils/scheduleModel';
 import type { Transaction } from '../types';
 import { useAccountsContext, usePreferencesContext, useTransactionsContext } from './DomainProviders';
@@ -26,9 +27,10 @@ interface ReviewContextValue {
   clearIgnoredMatches: () => void;
   confirmTransfer: (suggestion: Suggestion) => void;
   dismissTransfer: (suggestion: Suggestion) => void;
-  confirmBill: (suggestion: SyncedBillMatchSuggestion) => void;
+  confirmBill: (suggestion: SyncedBillMatchSuggestion) => () => void;
   dismissBill: (suggestion: SyncedBillMatchSuggestion) => void;
-  confirmMatches: (transfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => void;
+  /** Returns an undo for everything it applied. */
+  confirmMatches: (transfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => () => void;
   dismissMatches: (transfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => void;
   confirmLikely: () => void;
   dismissAll: () => void;
@@ -118,8 +120,9 @@ export const ReviewProvider: React.FC<{
   }, [markReviewed, newlySynced]);
 
   const confirmMatches = useCallback((selectedTransfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => {
-    if (selectedTransfers.length) confirmSelectedMatches(selectedTransfers);
-    if (bills.length) confirmSelectedBillMatches(bills);
+    const undoTransfers = selectedTransfers.length ? confirmSelectedMatches(selectedTransfers) : undefined;
+    const undoBills = bills.length ? confirmSelectedBillMatches(bills) : undefined;
+    return () => { undoTransfers?.(); undoBills?.(); };
   }, [confirmSelectedMatches, confirmSelectedBillMatches]);
 
   const dismissMatches = useCallback((selectedTransfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => {
@@ -160,7 +163,11 @@ export const ReviewProvider: React.FC<{
       dismissBill: dismissBillMatch,
       confirmMatches,
       dismissMatches,
-      confirmLikely: () => confirmMatches(likelyTransfers, likelyBills),
+      confirmLikely: () => {
+        const undo = confirmMatches(likelyTransfers, likelyBills);
+        const n = likelyTransfers.length + likelyBills.length;
+        toast.success(`Approved ${n} ${n === 1 ? 'match' : 'matches'}`, { action: { label: 'Undo', onClick: undo } });
+      },
       dismissAll: () => { dismissAllSuggestions(); dismissAllBillMatches(); },
       config,
       updateConfig,

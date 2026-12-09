@@ -449,8 +449,16 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     setUrlTab('review');
   }, [setCurrentPage]);
 
+  const [matchesPreviewLikely, setMatchesPreviewLikely] = useState(false);
   const openMatches = useCallback((filter: 'all' | 'transfer' | 'bill' = 'all') => {
     setMatchesModalFilter(filter);
+    setMatchesPreviewLikely(false);
+    setMatchesModalOpen(true);
+  }, []);
+  // Quick "Approve likely" shows the same preview as the modal before anything is applied (P2-03).
+  const previewLikelyMatches = useCallback(() => {
+    setMatchesModalFilter('all');
+    setMatchesPreviewLikely(true);
     setMatchesModalOpen(true);
   }, []);
 
@@ -539,7 +547,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
           billCount={dedupedBillSuggestions.length}
           likelyCount={review.likelyCount}
           dismissAllMatches={review.dismissAll}
-          confirmLikelyMatches={review.confirmLikely}
+          confirmLikelyMatches={previewLikelyMatches}
           netWorthDisplay={eurToDisplay(netWorth)}
           netWorthChangeDisplay={netWorthChange === null ? null : eurToDisplay(netWorthChange)}
           periodLabel={periodLabel}
@@ -663,7 +671,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
       <LifeEventsDialog isOpen={isLifeEventsOpen} onClose={() => setLifeEventsOpen(false)} events={lifeEvents} onSave={saveLifeEvent} onDelete={deleteLifeEvent} today={toLocalISOString(new Date())} />
 
-      <PendingMatchesModal isOpen={isMatchesModalOpen} onClose={() => setMatchesModalOpen(false)} initialFilter={matchesModalFilter} onOpenFullQueue={openReview} />
+      <PendingMatchesModal isOpen={isMatchesModalOpen} onClose={() => setMatchesModalOpen(false)} initialFilter={matchesModalFilter} previewLikely={matchesPreviewLikely} onOpenFullQueue={openReview} />
     </div>
   );
 };

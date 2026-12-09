@@ -1,9 +1,10 @@
 import { useState, useMemo } from 'react';
 import { Transaction, RecurringTransaction, BillPayment, Account, Currency } from '../types';
-import { parseLocalDate, toLocalISOString, adjustDateForWeekend, advanceRecurrenceDate, convertToMain } from '../utils';
+import { parseLocalDate, toLocalISOString, adjustDateForWeekend, advanceRecurrenceDate, convertToMain, safeAdd } from '../utils';
 import { MatcherConfig, DEFAULT_MATCHER_CONFIG } from './useMatcherConfig';
 import { warnIgnored } from '../utils/logging';
-import { billLinkIds } from '../utils/scheduleModel';
+import { billLinkIds, coversOccurrence } from '../utils/scheduleModel';
+import { explicitBillLinks, linkBillPayment, restoreOf } from '../utils/manualMatch';
 
 export interface SyncedBillMatchSuggestion {
   id: string; // unique identifier for the match suggestion
@@ -416,6 +417,56 @@ export const findSyncedBillMatches = (
   return results;
 };
 
+/**
+ * What approving these matches saves, worked out in one pass so two matches in a batch build on each other (P2-03):
+ * a bill takes the payment as one more link (part payments add up, the due date stays), and a series moves on
+ * to its next date only once the payments on that occurrence cover it.
+ */
+export const planBillMatches = (
+  list: SyncedBillMatchSuggestion[],
+  transactions: Transaction[],
+  recurringTransactions: RecurringTransaction[],
+  bills: BillPayment[],
+  accounts: Account[],
+  today: Date,
+) => {
+  const txs = new Map<string, Transaction>();
+  const billsOut = new Map<string, BillPayment>();
+  const seriesOut = new Map<string, RecurringTransaction>();
+  const ledger = () => transactions.map(tx => txs.get(tx.id) ?? tx);
+  for (const suggestion of list) {
+    const tx = txs.get(suggestion.transaction.id) ?? suggestion.transaction;
+    if (suggestion.itemType === 'bill' && suggestion.billItem) {
+      const bill = billsOut.get(suggestion.billItem.id) ?? bills.find(b => b.id === suggestion.billItem!.id) ?? suggestion.billItem;
+      txs.set(tx.id, { ...tx, category: tx.category || 'Bills & Utilities' });
+      billsOut.set(bill.id, linkBillPayment(bill, tx.id, ledger(), accounts, today));
+    } else if (suggestion.itemType === 'recurring' && suggestion.recurringItem) {
+      const rt = seriesOut.get(suggestion.recurringItem.id) ?? recurringTransactions.find(r => r.id === suggestion.recurringItem!.id) ?? suggestion.recurringItem;
+      const occurrenceDate = suggestion.matchedDate || rt.nextDueDate;
+      txs.set(tx.id, { ...tx, recurringSourceId: rt.id, recurringOccurrenceDate: occurrenceDate, category: rt.category || tx.category });
+      const paid = ledger()
+        .filter(t => t.recurringSourceId === rt.id && t.recurringOccurrenceDate === occurrenceDate)
+        .reduce((sum, t) => safeAdd(sum, Math.abs(t.amount)), 0);
+      // A part payment leaves the occurrence open (P2-03): only a covered one moves the series on.
+      if (!coversOccurrence({ amount: Math.abs(rt.amount) }, paid)) continue;
+      const matchedDateObj = parseLocalDate(occurrenceDate);
+      const txDateObj = parseLocalDate(tx.date);
+      const interval = rt.frequencyInterval || 1;
+      const startDateLocal = parseLocalDate(rt.startDate || rt.nextDueDate);
+      const anchorDay = rt.dueDateOfMonth || startDateLocal.getDate();
+      let nextDueDate = advanceRecurrenceDate(matchedDateObj, rt.frequency, interval, anchorDay);
+      let loopSafety = 0;
+      while ((nextDueDate.getTime() <= matchedDateObj.getTime() || nextDueDate.getTime() <= txDateObj.getTime()) && loopSafety < 60) {
+        nextDueDate = advanceRecurrenceDate(nextDueDate, rt.frequency, interval, anchorDay);
+        loopSafety++;
+      }
+      const next = toLocalISOString(nextDueDate);
+      if (next > rt.nextDueDate) seriesOut.set(rt.id, { ...rt, nextDueDate: next });
+    }
+  }
+  return { transactions: [...txs.values()], bills: [...billsOut.values()], series: [...seriesOut.values()] };
+};
+
 export const useSyncedBillMatcher = (
   transactions: Transaction[],
   recurringTransactions: RecurringTransaction[],
@@ -434,72 +485,26 @@ export const useSyncedBillMatcher = (
     [transactions, recurringTransactions, billsAndPayments, ignoredMatchIds, config],
   );
 
-  const confirmMatch = (suggestion: SyncedBillMatchSuggestion, updateIgnored: boolean = true) => {
-    if (suggestion.itemType === 'bill' && suggestion.billItem) {
-      saveBillPayment({
-        ...suggestion.billItem,
-        status: 'paid',
-        accountId: suggestion.transaction.accountId,
-        dueDate: suggestion.transaction.date,
-        resolvedDate: suggestion.transaction.date,
-        linkedTransactionId: suggestion.transaction.id,
-      });
-      saveTransaction([
-        {
-          ...suggestion.transaction,
-          category: suggestion.transaction.category || 'Bills & Utilities',
-        },
-      ]);
-    } else if (suggestion.itemType === 'recurring' && suggestion.recurringItem) {
-      const rt = suggestion.recurringItem;
-      saveTransaction([
-        {
-          ...suggestion.transaction,
-          recurringSourceId: rt.id,
-          recurringOccurrenceDate: suggestion.matchedDate || undefined,
-          category: rt.category || suggestion.transaction.category,
-        },
-      ]);
-
-      // Advance nextDueDate using canonical recurrence date stepping (no duplicated date arithmetic)
-      const matchedDateObj = parseLocalDate(suggestion.matchedDate || rt.nextDueDate);
-      const txDateObj = parseLocalDate(suggestion.transaction.date);
-      const interval = rt.frequencyInterval || 1;
-      const startDateLocal = parseLocalDate(rt.startDate || rt.nextDueDate);
-      const anchorDay = rt.dueDateOfMonth || startDateLocal.getDate();
-
-      let nextDueDate = advanceRecurrenceDate(matchedDateObj, rt.frequency, interval, anchorDay);
-      let loopSafety = 0;
-      while (
-        (nextDueDate.getTime() <= matchedDateObj.getTime() || nextDueDate.getTime() <= txDateObj.getTime()) &&
-        loopSafety < 60
-      ) {
-        nextDueDate = advanceRecurrenceDate(nextDueDate, rt.frequency, interval, anchorDay);
-        loopSafety++;
-      }
-
-      saveRecurringTransaction({
-        ...rt,
-        nextDueDate: toLocalISOString(nextDueDate),
-      });
-    }
-
-    if (updateIgnored) {
-      saveIgnoredIds([...ignoredMatchIds, suggestion.id]);
-    }
+  /** Applies the matches and returns an undo that puts every bill, series, transaction and dismissed list back (P2-03). */
+  const confirmSelectedBillMatches = (selectedList: SyncedBillMatchSuggestion[]) => {
+    const plan = planBillMatches(selectedList, transactions, recurringTransactions, billsAndPayments, accounts, new Date());
+    const previousIgnored = ignoredMatchIds;
+    if (plan.transactions.length) saveTransaction(plan.transactions);
+    plan.bills.forEach(saveBillPayment);
+    plan.series.forEach(saveRecurringTransaction);
+    saveIgnoredIds([...ignoredMatchIds, ...selectedList.map(item => item.id)]);
+    return () => {
+      if (plan.transactions.length) saveTransaction(plan.transactions.map(tx => restoreOf(transactions.find(t => t.id === tx.id)!, tx)));
+      plan.bills.forEach(bill => saveBillPayment(explicitBillLinks(billsAndPayments.find(b => b.id === bill.id)!)));
+      plan.series.forEach(rt => saveRecurringTransaction(recurringTransactions.find(r => r.id === rt.id)!));
+      saveIgnoredIds(previousIgnored);
+    };
   };
+
+  const confirmMatch = (suggestion: SyncedBillMatchSuggestion) => confirmSelectedBillMatches([suggestion]);
 
   const dismissSuggestion = (suggestion: SyncedBillMatchSuggestion) => {
     saveIgnoredIds([...ignoredMatchIds, suggestion.id]);
-  };
-
-  const confirmSelectedBillMatches = (selectedList: SyncedBillMatchSuggestion[]) => {
-    const idsToIgnore: string[] = [];
-    selectedList.forEach(suggestion => {
-      confirmMatch(suggestion, false);
-      idsToIgnore.push(suggestion.id);
-    });
-    saveIgnoredIds([...ignoredMatchIds, ...idsToIgnore]);
   };
 
   const dismissSelectedBillMatches = (selectedList: SyncedBillMatchSuggestion[]) => {

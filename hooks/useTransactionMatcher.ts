@@ -7,6 +7,7 @@ import {
   findTransferSuggestions,
   type TransferSuggestion,
 } from '../utils/transferMatcher';
+import { restoreOf } from '../utils/manualMatch';
 
 export type Suggestion = TransferSuggestion;
 
@@ -68,7 +69,14 @@ export const useTransactionMatcher = (
       saveTransaction(transactionsToUpdate);
     }
 
+    const previousIgnored = ignoredSuggestionIds;
     appendIgnoredIds(suggestionIdsToIgnore);
+    // Undo: both sides of every pair go back as they were, and the suggestions return (P2-03).
+    return () => {
+      const originals = new Map(selectedList.flatMap(item => [item.expenseTx, item.incomeTx]).map(tx => [tx.id, tx]));
+      if (transactionsToUpdate.length > 0) saveTransaction(transactionsToUpdate.map(tx => restoreOf(originals.get(tx.id) ?? (tx as Transaction), tx as Transaction)));
+      if (saveIgnoredIds) saveIgnoredIds(previousIgnored); else setLocalIgnoredIds(previousIgnored);
+    };
   };
 
   const dismissSelectedMatches = (selectedList: Suggestion[]) => {
