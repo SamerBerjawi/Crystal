@@ -29,7 +29,7 @@ import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedDay } from '../utils/forecastModel';
+import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedDay } from '../utils/forecastModel';
 import {
   addDays, buildOccurrences, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
@@ -59,6 +59,7 @@ const SCHEDULED_STATUS_FILTERS = [
   { id: 'ended', label: 'Ended' },
 ];
 const HORIZON_DAYS = 365;
+const CALENDAR_VIEWS = [{ id: 'month', label: 'Month' }, { id: 'week', label: 'Week' }];
 const STATUS_LAYERS: { id: StatusLayer; label: string }[] = [
   { id: 'all', label: 'Everything' },
   { id: 'open', label: 'Still to pay' },
@@ -138,7 +139,10 @@ const SchedulePage: React.FC = () => {
   const days = useMemo(() => dailyCommitted(occurrences, today, convert), [occurrences, today]);
   const yearDays = useMemo(() => dailyCommitted(occurrences, today, convert, HORIZON_DAYS), [occurrences, today]);
   // The status layer only changes what the calendar shows; matching and balances use every occurrence.
-  const shownOccurrences = useMemo(() => occurrences.filter(o => inStatusLayer(o, statusLayer)), [occurrences, statusLayer]);
+  const shownOccurrences = useMemo(
+    () => occurrences.filter(o => inStatusLayer(o, statusLayer) && (sourceFilter === 'all' || o.source === sourceFilter)),
+    [occurrences, statusLayer, sourceFilter],
+  );
   const grid = useMemo(() => monthGrid(month.year, month.month, shownOccurrences, convert), [month, shownOccurrences]);
   const series = useMemo(() => seriesGroups(recurringTransactions, syntheticSeries(accounts, transactions, loanPaymentOverrides), accounts, today, convert), [recurringTransactions, accounts, transactions, loanPaymentOverrides, today]);
 
@@ -167,6 +171,12 @@ const SchedulePage: React.FC = () => {
   ), [recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd]);
   const goalDays = useMemo(() => goalEventDays(projection), [projection]);
   const selectedProjection = useMemo(() => projectedDay(projection, selected), [projection, selected]);
+  const [showActuals, setShowActuals] = useState(true);
+  // Past and current days only: future-dated booked rows are already in the projection's `extra`.
+  const selectedActuals = useMemo(
+    () => (showActuals && selected <= todayStr ? actualsOnDay(transactions, new Set(scopeIds), selected) : null),
+    [showActuals, selected, todayStr, transactions, scopeIds],
+  );
 
   const groups = useMemo(() => {
     const filters = {
@@ -192,6 +202,17 @@ const SchedulePage: React.FC = () => {
     const pool = monthGrid(date.getFullYear(), date.getMonth(), shownOccurrences, convert);
     return weekOf(selected, pool);
   }, [selected, shownOccurrences]);
+  const [calendarView, setCalendarView] = useState<'month' | 'week'>('month');
+  // Booked and pending counts on past days of the shown days (P2-01); future-dated rows are projection events.
+  const countActuals = (days: { date: string }[]) => {
+    if (!showActuals || !days.length) return undefined;
+    const last = days[days.length - 1].date;
+    const counts = new Map<string, { booked: number; pending: number }>();
+    for (const [date, day] of actualsByDay(transactions, new Set(scopeIds), days[0].date, last < todayStr ? last : todayStr)) counts.set(date, { booked: day.booked.length, pending: day.pending.length });
+    return counts;
+  };
+  const gridActuals = useMemo(() => countActuals(grid), [showActuals, grid, todayStr, transactions, scopeIds]);
+  const weekActuals = useMemo(() => countActuals(week), [showActuals, week, todayStr, transactions, scopeIds]);
   const overdue = useMemo(() => overdueInWindow(occurrences, today, OVERDUE_DAYS), [occurrences, today]);
   const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + convert(item.amount, item.currency), 0), [overdue]);
 
@@ -372,6 +393,22 @@ const SchedulePage: React.FC = () => {
           ))}
         </ul>
       ) : null}
+      {selectedActuals && (selectedActuals.booked.length > 0 || selectedActuals.pending.length > 0) && (
+        <div className="mt-3 border-t border-line pt-3">
+          <h3 className="type-label text-ink">In the ledger</h3>
+          <ul className="divide-y divide-line">
+            {[...selectedActuals.booked.map(tx => ({ tx, isPending: false })), ...selectedActuals.pending.map(tx => ({ tx, isPending: true }))].map(({ tx, isPending }) => (
+              <li key={tx.id} className="type-body flex items-center justify-between gap-2 py-2 text-ink">
+                <span className="flex min-w-0 items-center gap-2">
+                  <Badge tone={isPending ? 'attention' : 'neutral'}>{isPending ? 'Pending' : 'Booked'}</Badge>
+                  <span className="truncate">{tx.merchant || tx.description}</span>
+                </span>
+                <Amount value={tx.amount} currency={tx.currency} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {selected === todayStr && overdue.length > 0 && (
         <div className="mt-3 border-t border-line pt-3">
           <h3 className="type-label flex items-center gap-2 text-ink">Overdue <Badge tone="attention">{overdue.length}</Badge></h3>
@@ -452,6 +489,7 @@ const SchedulePage: React.FC = () => {
         <>
           <div className="flex flex-wrap items-start gap-3">
           <Select className="w-44 max-sm:w-full" label="Show" options={STATUS_LAYERS} value={statusLayer} onChange={id => setStatusLayer(id as StatusLayer)} />
+          <Select className="w-44 max-sm:w-full" label="Source" options={SOURCE_OPTIONS} value={sourceFilter} onChange={setSourceFilter} />
           <MultiSelect
             className="w-64 max-sm:w-full"
             label="Balances for"
@@ -461,6 +499,7 @@ const SchedulePage: React.FC = () => {
             onChange={setScopeIds}
             placeholder="Choose accounts"
           />
+          <Switch className="mt-7 max-sm:mt-0" isSelected={showActuals} onChange={setShowActuals}>Booked and pending</Switch>
           </div>
           <DayBars days={days} yearDays={yearDays} onSelect={date => { setSelected(date); const d = parseLocalDate(date); setMonth({ year: d.getFullYear(), month: d.getMonth() }); }} />
           {isPhone ? (
@@ -476,19 +515,42 @@ const SchedulePage: React.FC = () => {
             </>
           ) : (
             <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-              <CalendarMonth
-                label={new Date(month.year, month.month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
-                days={grid}
-                today={todayStr}
-                selected={selected}
-                goals={goalDays}
-                onSelect={setSelected}
-                onMonth={offset => setMonth(current => {
-                  const next = new Date(current.year, current.month + offset, 1);
-                  return { year: next.getFullYear(), month: next.getMonth() };
-                })}
-                onToday={() => { setMonth({ year: today.getFullYear(), month: today.getMonth() }); setSelected(todayStr); }}
-              />
+              <div className="min-w-0 space-y-3">
+                <SegmentedControl items={CALENDAR_VIEWS} activeId={calendarView} onChange={id => setCalendarView(id as 'month' | 'week')} />
+                {calendarView === 'month' ? (
+                  <CalendarMonth
+                    label={new Date(month.year, month.month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+                    days={grid}
+                    today={todayStr}
+                    selected={selected}
+                    goals={goalDays}
+                    actuals={gridActuals}
+                    onSelect={setSelected}
+                    onMonth={offset => setMonth(current => {
+                      const next = new Date(current.year, current.month + offset, 1);
+                      return { year: next.getFullYear(), month: next.getMonth() };
+                    })}
+                    onToday={() => { setMonth({ year: today.getFullYear(), month: today.getMonth() }); setSelected(todayStr); }}
+                  />
+                ) : (
+                  <CalendarMonth
+                    unit="week"
+                    label={`Week of ${parseLocalDate(week[0]?.date ?? selected).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`}
+                    days={week}
+                    today={todayStr}
+                    selected={selected}
+                    goals={goalDays}
+                    actuals={weekActuals}
+                    onSelect={setSelected}
+                    onMonth={offset => {
+                      const next = addDays(parseLocalDate(selected), offset * 7);
+                      setSelected(iso(next));
+                      setMonth({ year: next.getFullYear(), month: next.getMonth() });
+                    }}
+                    onToday={() => { setMonth({ year: today.getFullYear(), month: today.getMonth() }); setSelected(todayStr); }}
+                  />
+                )}
+              </div>
               <div className="self-start">{dayPanel}</div>
             </div>
           )}

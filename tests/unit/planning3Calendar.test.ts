@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Account, FinancialGoal, RecurringTransaction, Transaction } from '../../types';
 import { inStatusLayer, makeConverter, occurrenceDates, type Occurrence } from '../../utils/scheduleModel';
-import { defaultForecastAccounts, forecastFromData, goalEventDays, projectedDay } from '../../utils/forecastModel';
+import { actualsByDay, actualsOnDay, defaultForecastAccounts, forecastFromData, goalEventDays, projectedDay } from '../../utils/forecastModel';
 
 /* Planning 3.0 Phase 2 (P2-01, PLN-23): Calendar reads Forecast's own projection. */
 
@@ -89,4 +89,31 @@ test('status layers filter only what is shown', () => {
   assert.deepEqual(all.filter(x => inStatusLayer(x, 'open')).map(x => x.status), ['overdue', 'today', 'upcoming']);
   assert.deepEqual(all.filter(x => inStatusLayer(x, 'paid')).map(x => x.status), ['paid']);
   assert.deepEqual(all.filter(x => inStatusLayer(x, 'skipped')).map(x => x.status), ['skipped']);
+});
+
+test('actual layer: booked rows follow the balance engine, pending kept apart, scope respected', () => {
+  const tx = (id: string, extra: Partial<Transaction> = {}) => ({ id, accountId: 'chk', date: '2026-12-05', description: id, amount: -10, category: 'X', type: 'expense', currency: 'EUR', ...extra } as Transaction);
+  const rows = [
+    tx('plain'),
+    tx('pend', { isPending: true }),
+    tx('parent', { isSplitParent: true, amount: -30 }),
+    tx('child', { parentTransactionId: 'parent', amount: -15 }),
+    tx('combined', { isCombinedParent: true }),
+    tx('other-day', { date: '2026-12-06' }),
+    tx('joint', { accountId: 'joint' }),
+    tx('pending-child', { parentTransactionId: 'parent', isPending: true }),
+  ];
+  const { booked, pending } = actualsOnDay(rows, new Set(['chk']), '2026-12-05');
+  assert.deepEqual(booked.map(t => t.id), ['plain', 'parent']);
+  assert.deepEqual(pending.map(t => t.id), ['pend']);
+  assert.deepEqual(actualsOnDay(rows, new Set(['joint']), '2026-12-05').booked.map(t => t.id), ['joint']);
+});
+
+test('actualsByDay groups a date range in one pass and agrees with actualsOnDay', () => {
+  const tx = (id: string, date: string, extra: Partial<Transaction> = {}) => ({ id, accountId: 'chk', date, description: id, amount: -10, category: 'X', type: 'expense', currency: 'EUR', ...extra } as Transaction);
+  const rows = [tx('a', '2026-12-01'), tx('b', '2026-12-03'), tx('c', '2026-12-03', { isPending: true }), tx('d', '2026-12-08'), tx('e', '2026-11-30')];
+  const map = actualsByDay(rows, new Set(['chk']), '2026-12-01', '2026-12-07');
+  assert.deepEqual([...map.keys()], ['2026-12-01', '2026-12-03']);
+  assert.deepEqual(map.get('2026-12-03'), actualsOnDay(rows, new Set(['chk']), '2026-12-03'));
+  assert.deepEqual([map.get('2026-12-03')!.booked.length, map.get('2026-12-03')!.pending.length], [1, 1]);
 });

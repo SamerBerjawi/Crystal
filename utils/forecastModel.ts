@@ -1092,6 +1092,33 @@ export const projectedDay = (projection: Projection, date: string): ProjectedDay
   };
 };
 
+/**
+ * Ledger rows dated `date` on the given accounts, for Calendar's actual layer (P2-01). Booked rows follow the balance
+ * engine (split children and combined parents are left out, as on the balance). Pending authorizations are listed
+ * apart and never count as booked. A split parent's pending children are left out with it.
+ */
+export interface DayActuals { booked: Transaction[]; pending: Transaction[] }
+
+/** `actualsOnDay` for every date in [from, to], in one pass (for the month grid). */
+export const actualsByDay = (transactions: Transaction[], accountIds: ReadonlySet<string>, from: string, to: string): Map<string, DayActuals> => {
+  const splitParentIds = collectSplitParentIds(transactions);
+  const map = new Map<string, DayActuals>();
+  for (const tx of transactions) {
+    const date = tx.date.slice(0, 10);
+    if (date < from || date > to || !accountIds.has(tx.accountId)) continue;
+    const isBooked = !isRestatedForBalance(tx, splitParentIds);
+    const isPending = !isBooked && !!tx.isPending && !isRestatedForBalance({ ...tx, isPending: false }, splitParentIds);
+    if (!isBooked && !isPending) continue;
+    const day = map.get(date) ?? { booked: [], pending: [] };
+    (isBooked ? day.booked : day.pending).push(tx);
+    map.set(date, day);
+  }
+  return map;
+};
+
+export const actualsOnDay = (transactions: Transaction[], accountIds: ReadonlySet<string>, date: string): DayActuals =>
+  actualsByDay(transactions, accountIds, date, date).get(date) ?? { booked: [], pending: [] };
+
 /** Goal names by date, from the projection's own goal events, so Calendar markers match Forecast (PLN-23). */
 export const goalEventDays = (projection: Projection): Map<string, string[]> => {
   const map = new Map<string, string[]>();
