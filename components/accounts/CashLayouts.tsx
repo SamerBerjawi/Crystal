@@ -1,16 +1,18 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { Account, Category, Transaction } from '../../types';
 import { flattenCategories, getCreditCardStatementDetails, parseLocalDate, safeAdd, safeRound } from '../../utils';
 import { accountHasCard, computeAccountDisplayBalance, isMealVoucherAccount, topMerchantsThisMonth } from '../../utils/accountsModel';
 import { computeOperatingAccountMetrics, computeSavingsAccountMetrics, isSavingsInterestTransaction } from '../../utils/accountDetailModel';
 import { dailyBalanceHistory, isoMonth, lastMonths, monthLabel, monthlyBalanceHistory, monthlyFlows, splitByLabel, statementPeriodFor } from '../../utils/accountPagesModel';
 import { transferPartners } from '../../utils/accountLinks';
-import { liveSeries } from '../../utils/scheduleModel';
+import { liveSeries, type Occurrence } from '../../utils/scheduleModel';
 import { mergeWarrantTaxBills } from '../../utils/forecastModel';
 import { usePreferencesSelector, useWarrantsContext } from '../../contexts/DomainProviders';
 import { useScheduleContext } from '../../contexts/FinancialDataContext';
 import { useInsightsView } from '../../contexts/InsightsViewContext';
 import CardFace from '../CardFace';
+import EventDetailSheet from '../EventDetailSheet';
+import RecurringOverrideModal from '../RecurringOverrideModal';
 import { MerchantLogo } from '../EntityIcon';
 import { Row } from '../ui/Display';
 import { Amount } from '../ui/Money';
@@ -81,6 +83,11 @@ const Runway: React.FC<{ account: Account; todayBalance: number; amounts: { date
 const ComingUp: React.FC<{ account: Account; todayBalance: number; onOpenAccount: (id: string) => void; accounts: Account[]; tile?: Tile }> = ({ account, todayBalance, onOpenAccount, accounts, tile }) => {
   const projection = useAccountProjection(account, todayBalance, 30);
   const items = projection.events.slice(0, 7);
+  const { recurringTransactionOverrides, saveRecurringOverride, deleteRecurringOverride } = useScheduleContext();
+  // A scheduled payment opens the shared event sheet (P2-02); a plain move still opens the other account.
+  const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
+  const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
+  const accountName = (id?: string) => (id ? accounts.find(item => item.id === id)?.name : undefined);
   return (
     <Section {...tile} title="Coming up" subtitle="Next 30 days">
       {items.length === 0 ? <p className="type-body text-muted">Nothing scheduled. Nice.</p> : (
@@ -96,12 +103,30 @@ const ComingUp: React.FC<{ account: Account; todayBalance: number; onOpenAccount
                   title={event.description}
                   context={`${shortDay(event.date)}${other ? ` · ${event.own < 0 ? 'to' : 'from'} ${other.name}` : ''}`}
                   trailing={<Amount value={event.own} currency={account.currency} tone="flow" />}
-                  onPress={other ? () => onOpenAccount(other.id) : undefined}
+                  onPress={event.occurrence ? () => setDetailItem(event.occurrence!) : other ? () => onOpenAccount(other.id) : undefined}
                 />
               </li>
             );
           })}
         </ul>
+      )}
+      {detailItem && (
+        <EventDetailSheet
+          occurrence={detailItem}
+          accountName={accountName}
+          onClose={() => setDetailItem(null)}
+          onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
+        />
+      )}
+      {overrideItem && (
+        <RecurringOverrideModal
+          occurrence={overrideItem}
+          accounts={accounts}
+          recurringTransactionOverrides={recurringTransactionOverrides}
+          onClose={() => setOverrideItem(null)}
+          onSave={saveRecurringOverride}
+          onDelete={deleteRecurringOverride}
+        />
       )}
     </Section>
   );
