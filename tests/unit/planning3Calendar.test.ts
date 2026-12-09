@@ -170,3 +170,16 @@ test('P2-04 register shows one older recurring exposure per series and keeps dat
   const projection = forecastFromData(input, [chk], [], [], today, input.to, eur);
   assert.equal(projection.events.some(event => event.dueDate < '2026-12-02'), false);
 });
+
+test('P2-04 Archive search finds terminal bills by text, status, due date and account', async () => {
+  const { searchArchivedBills } = await import('../../utils/scheduleModel');
+  const bills = [
+    { id: 'tax', description: 'Warrant tax', type: 'payment' as const, amount: -200, accountId: chk.id, status: 'withheld' as const, currency: 'EUR', dueDate: '2026-09-10' },
+    { id: 'membership', description: 'Membership', type: 'payment' as const, amount: -100, status: 'expired' as const, currency: 'USD', dueDate: '2026-08-03' },
+  ];
+  const accountName = (id?: string) => id === chk.id ? chk.name : undefined;
+  assert.deepEqual(searchArchivedBills(bills, 'CHECKING withheld', accountName).map(bill => bill.id), ['tax']);
+  assert.deepEqual(searchArchivedBills(bills, '2026-08 expired', accountName).map(bill => bill.id), ['membership']);
+  assert.deepEqual(searchArchivedBills(bills, '  ', accountName), bills);
+  assert.deepEqual(searchArchivedBills(bills, 'no match', accountName), []);
+});

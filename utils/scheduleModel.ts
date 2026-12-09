@@ -957,6 +957,16 @@ export interface Summary {
   next?: Occurrence; largestOut?: Occurrence;
 }
 
+export const searchArchivedBills = (bills: BillPayment[], query: string, accountName: (id?: string) => string | undefined) => {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return bills.filter(bill => {
+    const text = [
+      bill.description, bill.merchant, bill.status, bill.dueDate, bill.resolvedDate, bill.currency, accountName(bill.accountId),
+    ].join(' ').toLowerCase();
+    return words.every(word => text.includes(word));
+  });
+};
+
 interface CommitmentGroup {
   id: 'older' | 'overdue' | 'upcoming';
   label: string;

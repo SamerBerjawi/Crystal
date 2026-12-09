@@ -34,7 +34,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedDay, projectionImpact } from '../utils/forecastModel';
 import {
   addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
-  postDetails, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
+  postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
 import { MultiSelect, Select } from '../components/ui/Pickers';
@@ -97,6 +97,7 @@ const SchedulePage: React.FC = () => {
   const [month, setMonth] = useState({ year: today.getFullYear(), month: today.getMonth() });
   const [selected, setSelected] = useState(todayStr);
   const [search, setSearch] = useState('');
+  const [archiveSearch, setArchiveSearch] = useState('');
   const [flow, setFlow] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [showSkipped, setShowSkipped] = useState(false);
@@ -227,6 +228,7 @@ const SchedulePage: React.FC = () => {
     const savedArchived = allBills.filter(bill => bill.status === 'expired' || bill.status === 'withheld' || bill.status === 'cancelled');
     return [...savedArchived, ...archivedWarrantTaxBills(warrants, accounts)].sort((a, b) => (a.dueDate > b.dueDate ? -1 : 1));
   }, [allBills, warrants, accounts]);
+  const visibleArchivedBills = tab === 'archive' ? searchArchivedBills(expiredBills, archiveSearch, accountName) : [];
   const oldBills = useMemo(() => oldUnpaidBills(allBills, today), [allBills, today]);
 
   const openForm = (mode: 'recurring' | 'one-time', date?: string) => {
@@ -873,15 +875,18 @@ const SchedulePage: React.FC = () => {
               </Button>
             )}
           </div>
-          {expiredBills.length === 0 ? (
+          {expiredBills.length > 0 && (
+            <TextInput className="mt-4 max-w-md" label="Search archived bills" value={archiveSearch} onChange={setArchiveSearch} />
+          )}
+          {visibleArchivedBills.length === 0 ? (
             <EmptyState
               icon="archive-01"
-              title="Archive is clear"
-              description="One-time bills that expire or get archived will be kept here for reference."
+              title={expiredBills.length ? 'No matching archived bills' : 'Archive is clear'}
+              description={expiredBills.length ? 'Try another name, account, date or status.' : 'One-time bills that expire or get archived will be kept here for reference.'}
             />
           ) : (
             <ul className="mt-3 divide-y divide-line">
-              {expiredBills.map(bill => (
+              {visibleArchivedBills.map(bill => (
                 <li key={bill.id} className="group -mx-2 flex min-h-14 flex-wrap items-center gap-3 rounded-[var(--radius-md)] px-2 py-2.5 transition-colors hover:bg-inset/30">
                   <MerchantLogo name={bill.description} size={36} className="shrink-0" />
                   <div className="min-w-0 flex-1">

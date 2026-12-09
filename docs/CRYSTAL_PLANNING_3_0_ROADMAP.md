@@ -535,3 +535,11 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/scheduleModel.ts`, `pages/Schedule.tsx` and `tests/unit/planning3Calendar.test.ts`. No schema change or migration. The existing Calendar horizon limits upcoming entries. Unknown-date exposure and additional source adapters remain open.
 - The new test failed before implementation. Calendar tests passed 11/11. Lint and build passed. `npm test` finished with 921 tests, 911 pass, 0 fail and 10 expected todos.
 - Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, the older group showed one Rent row, an age of 92 days and an older tax bill. The tax event sheet opened with Adjust in forecast available. No screenshots were retained.
+
+### Phase 2 — P2-04 slice 2 (2026-12-09)
+
+- **P2-04 IN PROGRESS.** Calendar Archive can filter terminal bills by description, merchant, status, date, currency and account. Restore remains available on matching records. Search does not change records.
+- Changed files are `utils/scheduleModel.ts`, `pages/Schedule.tsx` and `tests/unit/planning3Calendar.test.ts`. No migration.
+- The Archive search regression failed before implementation. Calendar tests passed 12/12. Lint and build passed. `npm test` finished with 922 tests, 912 pass, 0 fail and 10 expected todos.
+- Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, a combined account and status search returned the withheld bill with Restore available. A query with no results showed the empty state, and clearing the search restored the list. No screenshots were retained.
+- Interim PostgreSQL planning check on the commitments register build ran 42 browser cases. 28 passed, 6 skipped and 8 failed. The failures were in recurring bill creation, one-time bill creation, subscription creation and opening Alerts. The trace showed stale Name and Alerts selectors. Follow-up fixes and reruns are in progress.
