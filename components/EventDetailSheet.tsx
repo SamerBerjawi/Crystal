@@ -1,5 +1,6 @@
 import React from 'react';
 import { getMainCurrency, parseLocalDate } from '../utils';
+import type { Transaction } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
 import { describeOccurrence } from '../utils/eventDetail';
 import { Button } from './ui/Actions';
@@ -20,7 +21,11 @@ interface EventDetailSheetProps {
   onEditSource?: (o: Occurrence) => void;
   /** Post a real transaction for it (Ledger write). */
   onPost?: (o: Occurrence) => void;
+  /** Bills only: payments linked to it and booked ones that could be, with match and unlink (P2-03). */
+  payments?: { linked: Transaction[]; candidates: Transaction[]; onMatch: (txId: string) => void; onUnmatch: (txId: string) => void };
 }
+
+const shortDay = (date: string) => parseLocalDate(date.slice(0, 10)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 
 const longDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
 const openAccount = (accountId: string) => {
@@ -39,7 +44,7 @@ const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, ch
  * One planned payment, the same on every page (Planning 3.0 P2-02): where it comes from, its status, due and expected
  * and paid dates, source and forecast amounts side by side, what was changed, and the actions that fit it.
  */
-const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, onClose, onAdjust, onEditSource, onPost }) => {
+const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, onClose, onAdjust, onEditSource, onPost, payments }) => {
   const d = describeOccurrence(o, transactionDate);
   const sign = o.flow === 'in' ? 1 : -1;
   const isClosed = d.status === 'paid' || d.status === 'skipped' || d.status === 'left out' || d.status === 'resolved without transaction';
@@ -90,6 +95,42 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
       )}
       {d.conflicts.length > 0 && (
         <p className="type-caption mt-2 text-attention-text">The source changed since your edit ({d.conflicts.join(', ')}). Your values still apply; reset them under Adjust in forecast.</p>
+      )}
+      {payments && (payments.linked.length > 0 || (!isClosed && payments.candidates.length > 0)) && (
+        <section className="mt-4" aria-label="Payments">
+          {payments.linked.length > 0 && (
+            <>
+              <h3 className="type-caption text-muted">Paid with</h3>
+              <ul className="divide-y divide-line">
+                {payments.linked.map(tx => (
+                  <li key={tx.id} className="flex items-center justify-between gap-3 py-2">
+                    <span className="type-body min-w-0 truncate text-ink">{shortDay(tx.date)} · {tx.merchant || tx.description}</span>
+                    <span className="flex items-center gap-2">
+                      <Amount value={tx.amount} currency={tx.currency} />
+                      <Button size="sm" variant="ghost" onPress={() => payments.onUnmatch(tx.id)} aria-label={`Unlink the ${shortDay(tx.date)} payment`}>Unlink</Button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {!isClosed && payments.candidates.length > 0 && (
+            <>
+              <h3 className="type-caption mt-3 text-muted">Already paid? Match a booked payment</h3>
+              <ul className="divide-y divide-line">
+                {payments.candidates.map(tx => (
+                  <li key={tx.id} className="flex items-center justify-between gap-3 py-2">
+                    <span className="type-body min-w-0 truncate text-ink">{shortDay(tx.date)} · {tx.merchant || tx.description}</span>
+                    <span className="flex items-center gap-2">
+                      <Amount value={tx.amount} currency={tx.currency} />
+                      <Button size="sm" variant="secondary" onPress={() => payments.onMatch(tx.id)} aria-label={`Match the ${shortDay(tx.date)} payment`}>Match</Button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
       )}
       {d.status === 'resolved without transaction' && (
         <p className="type-caption mt-2 text-muted">Marked as settled by hand. No transaction was recorded, so no cash moved in Crystal.</p>

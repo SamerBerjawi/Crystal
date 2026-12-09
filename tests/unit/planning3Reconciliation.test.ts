@@ -81,3 +81,47 @@ test('A32 an ambiguous merchant/amount/date is not auto-matched to the wrong ser
   const list = build([], [pay('g', 30, '2026-12-05', { merchant: 'Gym', description: 'Gym' })], [s1, s2]).filter(o => o.originalDate === '2026-12-05');
   assert.ok(list.filter(o => o.status === 'paid').length <= 1, 'one payment settled two series');
 });
+
+test('P2-03 manual match: candidates, link two payments to settle, unlink back to part paid and to open', async () => {
+  const { billPaymentCandidates, linkBillPayment, unlinkBillPayment } = await import('../../utils/manualMatch');
+  const txs = [
+    pay('p40', 40, '2026-12-06'),
+    pay('p60', 60, '2026-12-07'),
+    pay('far', 60, '2026-09-01'),
+    pay('future', 60, '2026-12-30'),
+    pay('pend', 60, '2026-12-05', { isPending: true }),
+    pay('other', 60, '2026-12-05', { accountId: 'sav' }),
+    pay('series', 60, '2026-12-05', { recurringSourceId: 'gym' }),
+    { ...pay('refund', 60, '2026-12-05'), amount: 60 },
+  ];
+  const open = bill();
+  const o = build([open], txs)[0];
+  const ids = billPaymentCandidates(o, txs, [open], TODAY).map(tx => tx.id);
+  assert.deepEqual(ids, ['p60', 'p40']);
+  // A payment another bill already holds is not offered.
+  assert.deepEqual(billPaymentCandidates(o, txs, [open, bill({ id: 'gas', linkedTransactionId: 'p60' })], TODAY).map(tx => tx.id), ['p40']);
+
+  const first = linkBillPayment(open, 'p40', txs, [chk], TODAY);
+  assert.deepEqual([first.status, first.paidAmount, first.linkedTransactionId], ['partial', 40, 'p40']);
+  const second = linkBillPayment(first, 'p60', txs, [chk], TODAY);
+  assert.deepEqual([second.status, second.linkedTransactionId, second.linkedTransactionIds], ['paid', 'p40', ['p60']]);
+  assert.equal(build([second], txs)[0].status, 'paid');
+
+  // Saving merges into the stored bill (upsertEntity), so cleared fields must be explicit.
+  const { upsertEntity } = await import('../../utils/collection');
+  const save = (stored: BillPayment, next: BillPayment) => upsertEntity([stored], next)[0];
+  const back = save(second, unlinkBillPayment(second, 'p40', txs, [chk], TODAY));
+  assert.deepEqual([back.status, back.paidAmount, back.linkedTransactionId, back.linkedTransactionIds], ['partial', 60, 'p60', undefined]);
+  const reopened = save(back, unlinkBillPayment(back, 'p60', txs, [chk], TODAY));
+  assert.deepEqual([reopened.status, reopened.paidAmount, reopened.linkedTransactionId, reopened.resolvedDate], ['unpaid', undefined, undefined, undefined]);
+});
+
+test('P2-03 undo after a manual match restores the open bill through the merging save', async () => {
+  const { explicitBillLinks, linkBillPayment } = await import('../../utils/manualMatch');
+  const { upsertEntity } = await import('../../utils/collection');
+  const open = bill();
+  const linked = upsertEntity([open], linkBillPayment(open, 'p40', [pay('p40', 40, '2026-12-06')], [chk], TODAY))[0];
+  assert.equal(linked.linkedTransactionId, 'p40');
+  const undone = upsertEntity([linked], explicitBillLinks(open))[0];
+  assert.deepEqual([undone.status, undone.linkedTransactionId, undone.paidAmount], ['unpaid', undefined, undefined]);
+});

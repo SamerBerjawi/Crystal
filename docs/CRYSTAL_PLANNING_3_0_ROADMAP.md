@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slice 1, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–2, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -438,5 +438,13 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Tests: `planning3Reconciliation` 8/8 (the A28 todo is now a passing test; plus same-payment-twice, overpay, and delete-one-of-two); `npm test` 910 tests, 900 pass, 0 fail, 10 todo; lint passes.
 - Browser (1440, demo, synthetic €100 bill on Everyday Checking): Post €40 → sheet shows "Part paid, Expected −€60.00, Already paid €40.00", balance after unchanged at €3,181.75. Post payment again → form prefilled €60.00 → Save → the bill leaves every open list and Dec 9 shows "2 booked". Not directly observed: the stored `paid` status, since demo mode keeps data in the page, and paid one-time bills appear on no tab (the existing "Paid filter" limit noted under P2-01).
 - Not yet changed (still single-link): the bank-sync bill matcher (`useSyncedBillMatcher`), the bill-pay handler in `useDomainCrudHandlers`, warrant tax payment terms, the orphan-link check in `dataRemediation`, and server alert rules. These read or write only the first link.
-- Still open in P2-03: suggestion and ambiguity queue, manual match/unmatch UI, one payment across several obligations with bounded allocations (the engine already caps it, A29), bulk preview and undo, and showing forecast impact and ledger evidence.
+- Still open in P2-03 after slice 1: suggestion and ambiguity queue, manual match/unmatch UI, one payment across several obligations with bounded allocations (the engine already caps it, A29), bulk preview and undo, and showing forecast impact and ledger evidence.
+- **Slice 2: manual match and unlink.** Slice 1 committed as `252cb6a2`. New `utils/manualMatch.ts`:
+  - `billPaymentCandidates` offers up to 5 booked payments: same account and direction, booked by today, within 45 days of the due date, not a transfer, not pending or reversed, and not already claimed by any bill or series. Closest amount first, then closest date.
+  - `linkBillPayment` and `unlinkBillPayment` change the links and take status, paid amount and resolved date from the same `reconcileLinkedObligationsOnTxChange` the Ledger uses. Removing the last link reopens the bill.
+  - The event sheet gets an optional `payments` section ("Paid with" with Unlink; "Already paid? Match a booked payment" with Match). Calendar wires it for stored bills; warrant tax terms keep their own flow. Each action closes the sheet with an Undo toast.
+  - Found in the browser: `saveBillPayment` merges into the stored bill (`upsertEntity`: `{ ...item, ...itemData }`), so a field left out keeps its old value. The first unlink silently came back. Cleared fields are now sent as explicit `undefined` (`explicitBillLinks`), Undo uses it too, and the test saves through `upsertEntity`. Slice 1's delete-reconcile is not affected: it replaces the whole bill list.
+- Tests: `planning3Reconciliation` 10/10 (candidate filtering, link two to settle, unlink to part paid then open through the merging save, undo after match); `npm test` 912 tests, 902 pass, 0 fail, 10 todo; lint passes.
+- Browser (1440, demo, synthetic €100 bill on Everyday Checking, posted €40): Unlink → "Open, Expected −€100.00" with the €40 offered under Match; balance after €3,041.75. Match → "Part paid, −€60.00, Already paid €40.00", toast "Payment matched to Synthetic water bill", balance after €3,081.75. Match then Undo (only that toast showing) → "Open" again.
+- Not yet: matching recurring occurrences by hand (needs `recurringSourceId`/`recurringOccurrenceDate` on the transaction plus series `nextDueDate` handling); an ambiguity queue; one payment split across several bills in the UI; bulk actions.
 

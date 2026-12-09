@@ -11,6 +11,7 @@ import OccurrenceRow, { SOURCE_LABEL, type OccurrenceActions } from '../componen
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import EventDetailSheet from '../components/EventDetailSheet';
+import { billPaymentCandidates, explicitBillLinks, linkBillPayment, unlinkBillPayment } from '../utils/manualMatch';
 import ForecastChangesList from '../components/ForecastChangesList';
 import { applyOccurrenceAction, withOverride } from '../utils/occurrenceOverrides';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
@@ -300,6 +301,23 @@ const SchedulePage: React.FC = () => {
       onConfirm: () => (o.source === 'recurring' ? deleteRecurringTransaction(o.sourceId) : deleteBillPayment(o.sourceId)),
     }),
   };
+
+  // Manual match and unlink for a stored bill (P2-03). Warrant tax terms keep their own flow.
+  const detailBill = detailItem?.source === 'bill' ? billsAndPayments.find(b => b.id === detailItem.sourceId) : undefined;
+  const detailPayments = detailItem && detailBill ? (() => {
+    const changeLink = (next: BillPayment, message: string) => {
+      const previous = detailBill;
+      saveBillPayment(next);
+      setDetailItem(null);
+      toast.success(message, { action: { label: 'Undo', onClick: () => saveBillPayment(explicitBillLinks(previous)) } });
+    };
+    return {
+      linked: billLinkIds(detailBill).map(id => transactions.find(tx => tx.id === id)).filter((tx): tx is Transaction => !!tx),
+      candidates: billPaymentCandidates(detailItem, transactions, billsAndPayments, today),
+      onMatch: (txId: string) => changeLink(linkBillPayment(detailBill, txId, transactions, accounts, today), `Payment matched to ${detailBill.description}`),
+      onUnmatch: (txId: string) => changeLink(unlinkBillPayment(detailBill, txId, transactions, accounts, today), `Payment unlinked from ${detailBill.description}`),
+    };
+  })() : undefined;
 
   const handleSavePosted = (toSave: (Omit<Transaction, 'id'> & { id?: string })[], toDelete: string[]) => {
     if (!posting) return;
@@ -901,6 +919,7 @@ const SchedulePage: React.FC = () => {
           onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
           onEditSource={o => { setDetailItem(null); actions.onEdit(o); }}
           onPost={o => { setDetailItem(null); setPosting(o); }}
+          payments={detailPayments}
         />
       )}
 
