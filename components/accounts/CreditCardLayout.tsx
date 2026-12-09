@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { Account, Category, Transaction } from '../../types';
 import { convertCurrency, flattenCategories, getCreditCardStatementDetails, safeAdd, safeRound } from '../../utils';
 import { reconcileCreditCardStatements } from '../../utils/creditCardModel';
@@ -7,6 +7,10 @@ import { cumulativeSpend, isoDay, monthLabel, recentStatementPeriods, splitByLab
 import { recurringForAccount } from '../../utils/accountLinks';
 import { useScheduleContext } from '../../contexts/FinancialDataContext';
 import CardFace from '../CardFace';
+import EventDetailSheet from '../EventDetailSheet';
+import RecurringOverrideModal from '../RecurringOverrideModal';
+import { nextCardRecurringEvents } from '../../utils/eventDetail';
+import type { Occurrence } from '../../utils/scheduleModel';
 import { StatGauge } from '../ui/StatGauge';
 import { Badge, Row } from '../ui/Display';
 import { Amount } from '../ui/Money';
@@ -80,7 +84,11 @@ const categoryName = (categories: Category[]) => {
 export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
   const { account } = props;
   const page = useAccountPage(account, props);
-  const { recurringTransactions } = useScheduleContext();
+  const { recurringTransactions, recurringTransactionOverrides, saveRecurringOverride, deleteRecurringOverride } = useScheduleContext();
+  const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
+  const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
+  const cardProjection = useAccountProjection(account, page.todayBalance, 366);
+  const nextRecurring = useMemo(() => nextCardRecurringEvents(cardProjection.events, account.id), [cardProjection.events, account.id]);
   const metrics = useMemo(
     () => computeCreditCardAccountMetrics(account, props.accountTransactions.map(item => item.tx), { conversionRates: page.conversionRates, showBalanceAdjustments: props.showBalanceAdjustments }),
     [account, props.accountTransactions, page.conversionRates, props.showBalanceAdjustments]
@@ -210,10 +218,41 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
                   {recurring.length === 0 ? <p className="type-body text-muted">Nothing recurring is billed to this card.</p> : (
                     <>
                       <ul className="divide-y divide-line">
-                        {recurring.slice(0, 8).map(item => <li key={item.id}><Row title={item.merchant || item.description} context={`${item.frequency}, next ${shortDay(item.nextDueDate)}`} trailing={<Amount value={-item.amount} currency={item.currency} tone="flow" />} /></li>)}
+                        {recurring.slice(0, 8).map(item => {
+                          const occurrence = nextRecurring.get(item.id)?.occurrence;
+                          return (
+                            <li key={item.id}>
+                              <Row
+                                title={item.merchant || item.description}
+                                context={item.frequency + ', next ' + shortDay(item.nextDueDate)}
+                                trailing={<Amount value={-item.amount} currency={item.currency} tone="flow" />}
+                                onPress={occurrence ? () => setDetailItem(occurrence) : undefined}
+                              />
+                            </li>
+                          );
+                        })}
                       </ul>
                       <p className="type-caption mt-2 text-muted">About <Amount value={recurring.reduce((sum, item) => sum + (item.frequency === 'yearly' ? item.amount / 12 : item.frequency === 'weekly' ? (item.amount * 52) / 12 : item.amount), 0)} currency={account.currency} /> a month.</p>
                     </>
+                  )}
+                  {detailItem && (
+                    <EventDetailSheet
+                      occurrence={detailItem}
+                      accountName={id => page.accounts.find(item => item.id === id)?.name}
+                      transactionDate={id => page.transactions.find(item => item.id === id)?.date}
+                      onClose={() => setDetailItem(null)}
+                      onAdjust={occurrence => { setDetailItem(null); setOverrideItem(occurrence); }}
+                    />
+                  )}
+                  {overrideItem && (
+                    <RecurringOverrideModal
+                      occurrence={overrideItem}
+                      accounts={page.accounts}
+                      recurringTransactionOverrides={recurringTransactionOverrides}
+                      onClose={() => setOverrideItem(null)}
+                      onSave={saveRecurringOverride}
+                      onDelete={deleteRecurringOverride}
+                    />
                   )}
                 </Section>
                 <Section span="side" title="Cost of the card">

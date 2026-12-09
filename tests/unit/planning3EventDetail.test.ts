@@ -53,3 +53,17 @@ test('subscription renewals carry the engine occurrence, so the sheet shows the 
   assert.deepEqual([d.expectedAmount, d.sourceAmount, d.changed], [12.5, 10, ['amount']]);
   assert.equal(first.amount, 12.5);
 });
+
+test('P2-02 a card row opens the first applicable recurring occurrence with its effective values', async () => {
+  const { nextCardRecurringEvents } = await import('../../utils/eventDetail');
+  const first = { ...base, accountId: 'card', amount: 25.75, date: '2026-12-18' };
+  const later = { ...first, key: 'rent|2027-01-15', date: '2027-01-15' };
+  const moved = { ...base, key: 'move', sourceId: 'move' };
+  const rows = nextCardRecurringEvents([
+    { occurrence: moved }, { occurrence: first }, { occurrence: later }, {},
+  ], 'card');
+  assert.equal(rows.size, 1);
+  const event = rows.get('rent');
+  assert.equal(event?.occurrence, first);
+  assert.deepEqual(describeOccurrence(event!.occurrence!).dates, { due: '2026-12-15', expected: '2026-12-18', paid: undefined, partial: false });
+});

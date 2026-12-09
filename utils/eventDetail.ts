@@ -79,3 +79,14 @@ export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string)
     interest: o.interestAmount,
   };
 };
+
+/** Pick the first forecast occurrence of each recurring expense charged to this card. */
+export const nextCardRecurringEvents = <T extends { occurrence?: Occurrence }>(events: T[], accountId: string): Map<string, T> => {
+  const next = new Map<string, T>();
+  for (const event of events) {
+    const o = event.occurrence;
+    if (o?.source !== 'recurring' || o.type !== 'expense' || o.accountId !== accountId || next.has(o.sourceId)) continue;
+    next.set(o.sourceId, event);
+  }
+  return next;
+};

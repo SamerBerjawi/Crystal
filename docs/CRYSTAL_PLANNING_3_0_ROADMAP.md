@@ -543,3 +543,11 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - The Archive search regression failed before implementation. Calendar tests passed 12/12. Lint and build passed. `npm test` finished with 922 tests, 912 pass, 0 fail and 10 expected todos.
 - Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, a combined account and status search returned the withheld bill with Restore available. A query with no results showed the empty state, and clearing the search restored the list. No screenshots were retained.
 - Interim PostgreSQL planning check on the commitments register build ran 42 browser cases. 28 passed, 6 skipped and 8 failed. The failures were in recurring bill creation, one-time bill creation, subscription creation and opening Alerts. The trace showed stale Name and Alerts selectors. Follow-up fixes and reruns are in progress.
+
+### Phase 2 — P2-02 slice 6 (2026-12-09)
+
+- **P2-02 IN PROGRESS.** A recurring charge on a card account now opens the common event sheet whenever it has a matching upcoming forecast occurrence. The sheet shows the effective occurrence and source values, and opens Adjust in forecast. Selection uses the existing account projection. Rows with no occurrence in the next year remain informational.
+- Changed files are `components/accounts/CreditCardLayout.tsx`, `utils/eventDetail.ts`, `tests/unit/planning3EventDetail.test.ts` and `tests/e2e/chunk-d-planning/planning.spec.ts`. No migration.
+- The regression test failed before implementation. Event detail tests passed 6/6. Lint and build passed. `npm test` finished with 923 tests, 913 pass, 0 fail and 10 expected todos.
+- Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, a card row opened the shared sheet with €100 from the source and €125.75 expected. Adjust in forecast opened the editor. No screenshots were retained.
+- Corrected stale Playwright form and Alerts selectors and explicitly selected a suggested category. The eight failing cases passed on rerun against the throwaway PostgreSQL stack. The complete planning browser suite then finished with 36 pass and 6 skips. This was an interim check, not the final Phase 2 gate.

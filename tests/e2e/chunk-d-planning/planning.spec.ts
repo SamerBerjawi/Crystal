@@ -188,8 +188,8 @@ test.describe('W27 Schedule & bills', () => {
     const before = (await serverData(user)).recurringTransactions.length;
     await openNewRecurring(page);
     const modal = topModal(page);
-    await modal.getByLabel('Name').fill('QA Recurring');
-    await selectFirstOption(modal);
+    await modal.getByRole('textbox', { name: 'Description', exact: true }).fill('QA Recurring');
+    await modal.getByRole('group', { name: 'Suggested categories' }).getByRole('button').first().click();
     const amountInp = modal.getByLabel('Amount').or(modal.locator('input[inputmode="decimal"]')).first();
     await amountInp.fill('25');
     expect(await submitAndSave(page, modal, /save/i)).toBe(200);
@@ -202,7 +202,7 @@ test.describe('W27 Schedule & bills', () => {
     await page.getByRole('button', { name: /^add$/i }).first().click();
     await page.getByRole('menuitem', { name: /one-time bill/i }).click();
     const modal = topModal(page);
-    await modal.getByLabel('Name').fill('QA Bill');
+    await modal.getByRole('textbox', { name: 'Description', exact: true }).fill('QA Bill');
     const amountInp = modal.getByLabel('Amount').or(modal.locator('input[inputmode="decimal"]')).first();
     await amountInp.fill('75');
     expect(await submitAndSave(page, modal, /save/i)).toBe(200);
@@ -241,7 +241,7 @@ test.describe('W27 Schedule & bills', () => {
 
   test('notification center lists bills and can be cleared', async ({ authedPage: page }) => {
     await goTo(page, '/');
-    const bell = page.getByRole('button', { name: /bill alerts|notifications/i });
+    const bell = page.getByRole('button', { name: 'Alerts', exact: true });
     expect(await bell.count(), 'bill alerts must be reachable at this width').toBeGreaterThan(0);
     await bell.first().click();
     const panel = topModal(page);
@@ -259,8 +259,8 @@ test.describe('W28 Subscriptions & memberships', () => {
     await goTo(page, '/subscriptions');
     await page.getByRole('button', { name: /add a service/i }).first().click();
     const modal = topModal(page);
-    await modal.getByLabel('Name').fill('QA Streaming');
-    await selectFirstOption(modal);
+    await modal.getByRole('textbox', { name: 'Description', exact: true }).fill('QA Streaming');
+    await modal.getByRole('group', { name: 'Suggested categories' }).getByRole('button').first().click();
     const amountInp = modal.getByLabel('Amount').or(modal.locator('input[inputmode="decimal"]')).first();
     await amountInp.fill('7.99');
     expect(await submitAndSave(page, modal, /save/i)).toBe(200);
