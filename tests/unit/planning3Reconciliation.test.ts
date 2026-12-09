@@ -148,3 +148,18 @@ test('P2-03 manual match of a recurring payment: candidates, explicit link settl
   assert.deepEqual(after.map(o => [o.originalDate, o.status]), [['2027-01-05', 'upcoming']]);
   assert.equal(nextDueAfterPosting(dec, before), '2027-01-05');
 });
+
+test('P2-03 posting part of a recurring payment keeps the rest open; a second post settles it', async () => {
+  const { coversOccurrence } = await import('../../utils/scheduleModel');
+  const power: RecurringTransaction = { id: 'power', accountId: 'chk', description: 'Power', merchant: 'Power', amount: 120, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-01-05', nextDueDate: '2026-12-07', weekendAdjustment: 'on' };
+  const link = { recurringSourceId: 'power', recurringOccurrenceDate: '2026-12-07' };
+  const dec = build([], [], [power]).find(o => o.originalDate === '2026-12-07')!;
+  assert.equal(coversOccurrence(dec, -40), false);
+  // The series is not moved on, so the occurrence stays listed with €80 left.
+  const part = build([], [pay('a', 40, '2026-12-08', link)], [power]).find(o => o.originalDate === '2026-12-07')!;
+  assert.deepEqual([part.amount, part.allocatedAmount, part.status === 'paid'], [80, 40, false]);
+  assert.equal(coversOccurrence(part, -80), true);
+  const both = build([], [pay('a', 40, '2026-12-08', link), pay('b', 80, '2026-12-08', link)], [power]);
+  assert.equal(both.find(o => o.originalDate === '2026-12-07'), undefined, 'settled, so no longer listed');
+  assert.equal(coversOccurrence({ amount: 120 }, -119.995), true);
+});

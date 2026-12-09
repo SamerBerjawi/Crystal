@@ -1510,6 +1510,12 @@ export const postDetails = (o: Occurrence) => {
 };
 
 /** Where a series' next due date goes once `o` is paid, given what else is open or paid (E-09). */
+/**
+ * Whether a payment settles what is still open on an occurrence (`o.amount` is the remainder once part paid). Only then
+ * does posting or matching move the series on; a part payment leaves the rest open (P2-03).
+ */
+export const coversOccurrence = (o: Pick<Occurrence, 'amount'>, paid: number) => Math.abs(paid) >= o.amount - 0.01;
+
 export const nextDueAfterPosting = (o: Occurrence, all: Occurrence[]) => {
   const siblings = all.filter(item => item.sourceId === o.sourceId && item.key !== o.key);
   return nextDueAfterPaying(o.series!, o.originalDate, siblings.filter(isOpen).map(item => item.originalDate), siblings.filter(item => item.status === 'paid').map(item => item.originalDate));

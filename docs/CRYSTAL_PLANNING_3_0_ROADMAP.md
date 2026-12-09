@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–3, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–4, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -454,5 +454,8 @@ Current branch/commit and base; task status changes; reproducible test commands;
   - Unlinking a recurring match from the sheet is not offered: once settled, a past occurrence leaves the list (`buildOccurrences` starts at `nextDueDate`), so there is no sheet to open. Undo, or editing the transaction, covers it for now.
 - Tests: `planning3Reconciliation` 11/11 (recurring candidates exclude other currency, adjustments and already-linked rows; the explicit link settles that occurrence and January stays open; next due moves to 2027-01-05); `npm test` 913 tests, 903 pass, 0 fail, 10 todo; lint passes.
 - Browser (1440, demo): synthetic €45 expense on Everyday Checking. FitLife (overdue €45) offers it; Match → toast, FitLife leaves the open list, Dec 9 closing cash €2,991.75 → €3,036.75 (exactly +€45, no double count); Undo → €2,991.75 and FitLife overdue again with the payment offered. A €40 match on Luminus (€120) → "Part paid, Expected −€80.00, Already paid €40.00" (left matched in the throwaway demo).
-- The existing "Post payment" still moves a series on after a part payment (unchanged; noted for P2-06 schedule management).
+- ~~The existing "Post payment" still moves a series on after a part payment~~: fixed in slice 4.
+- **Slice 4: posting part of a recurring payment.** Slice 3 committed as `af15c560`. `coversOccurrence(o, paid)` in `utils/scheduleModel.ts` is the one rule both "Post payment" and Match now use: the series moves to its next due date only when the payment covers what is still open (`o.amount`, the remainder once part paid). Otherwise the posted transaction stays linked to that occurrence (`recurringSourceId` + `recurringOccurrenceDate`), and the engine's pass 1 adds the parts together.
+- Tests: `planning3Reconciliation` 12/12 (€40 of €120 leaves €80 open; a second €80 post settles it; the 0.01 tolerance); `npm test` 914 tests, 904 pass, 0 fail, 10 todo; lint passes.
+- Browser (1440, demo): FitLife (overdue €45) → Post payment €20 → still listed, "Part paid, Expected −€25.00, Already paid €20.00". Post payment again → form prefilled €25.00 → Save → December leaves the open list, Dec 7 shows "2 booked", and January 5 FitLife is still scheduled.
 

@@ -33,7 +33,7 @@ import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext
 import { useIsMobile } from '../hooks/useIsMobile';
 import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedDay, projectionImpact } from '../utils/forecastModel';
 import {
-  addDays, billLinkIds, buildOccurrences, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
+  addDays, billLinkIds, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
@@ -318,7 +318,7 @@ const SchedulePage: React.FC = () => {
           if (!tx) return;
           saveTransaction([linkSeriesPayment(tx, detailItem)], []);
           // Only a payment that covers it moves the series on; a part payment leaves the rest open.
-          if (Math.abs(tx.amount) >= detailItem.amount - 0.01) saveRecurringTransaction({ ...series, nextDueDate: nextDueAfterPosting(detailItem, occurrences) });
+          if (coversOccurrence(detailItem, tx.amount)) saveRecurringTransaction({ ...series, nextDueDate: nextDueAfterPosting(detailItem, occurrences) });
           setDetailItem(null);
           // Saves merge, so the cleared link is sent as undefined.
           toast.success(`Payment matched to ${series.description}`, { action: { label: 'Undo', onClick: () => {
@@ -348,7 +348,8 @@ const SchedulePage: React.FC = () => {
     const withIds = toSave.map(tx => ({ ...tx, id: tx.id || `txn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }));
     saveTransaction(posting.series ? withIds.map(tx => ({ ...tx, recurringSourceId: posting.sourceId, recurringOccurrenceDate: posting.originalDate })) : withIds, toDelete);
     if (posting.series) {
-      saveRecurringTransaction({ ...posting.series, nextDueDate: nextDueAfterPosting(posting, occurrences) });
+      // A part payment stays linked to this occurrence and leaves the rest open, instead of skipping to the next date.
+      if (withIds[0] && coversOccurrence(posting, withIds[0].amount)) saveRecurringTransaction({ ...posting.series, nextDueDate: nextDueAfterPosting(posting, occurrences) });
     } else if (posting.bill && withIds[0]) {
       const primary = withIds[0];
       // A part-paid bill keeps its earlier payments: this one is added, not swapped in (P2-03).
