@@ -1086,7 +1086,10 @@ export interface ProjectedDay {
 /** One day of a projection, as Calendar shows it beside its own occurrence list (P2-01). Null outside the walk. */
 export const projectedDay = (projection: Projection, date: string): ProjectedDay | null => {
   const index = projection.days.findIndex(day => day.date === date);
-  if (index < 0) return null;
+  return index < 0 ? null : projectedDayAt(projection, index);
+};
+
+const projectedDayAt = (projection: Projection, index: number): ProjectedDay => {
   const cash = (day: ForecastDay) => day.cash ?? day.total;
   const day = projection.days[index];
   let cashIn = 0, cashOut = 0, moved = 0;
@@ -1106,6 +1109,17 @@ export const projectedDay = (projection: Projection, date: string): ProjectedDay
     extra: day.events.filter(event => event.kind === 'ledger' || event.kind === 'goal'),
   };
 };
+
+/** Calendar chart rows, calculated in one pass from the selected account projection. */
+export const projectedCashDays = (projection: Projection, length: number) =>
+  projection.days.slice(0, length).map(({ date }, index) => {
+    const day = projectedDayAt(projection, index);
+    return {
+      date, in: day.in, out: day.out, moves: day.moved,
+      net: round2(safeAdd(day.in, -day.out)),
+      cumulative: round2(safeAdd(day.closing, -projection.start)),
+    };
+  });
 
 /**
  * Ledger rows dated `date` on the given accounts, for Calendar's actual layer (P2-01). Booked rows follow the balance
