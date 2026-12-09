@@ -198,3 +198,15 @@ test('P2-03 bank sync never suggests a payment for a cycle that is already settl
   const [open] = findSyncedBillMatches([lateDecember], [{ ...fit, nextDueDate: '2026-12-07' }], [], [], undefined, TODAY);
   assert.equal(open?.matchedDate, '2026-12-07');
 });
+
+test('P2-03 bank sync never offers a payment a bill already holds for another item', async () => {
+  const { findSyncedBillMatches } = await import('../../hooks/useSyncedBillMatcher');
+  const series: RecurringTransaction = { id: 'lum', accountId: 'chk', description: 'Luminus', merchant: 'Luminus', amount: 120, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-01-07', nextDueDate: '2026-12-07', weekendAdjustment: 'on' };
+  const tx = pay('t', 120, '2026-12-07', { merchant: 'Luminus', description: 'Luminus' });
+  assert.equal(findSyncedBillMatches([tx], [series], [], [], undefined, TODAY).length, 1);
+  const held = bill({ id: 'lum-bill', description: 'Luminus', amount: -120, dueDate: '2026-12-07', status: 'paid', linkedTransactionId: 't' });
+  assert.deepEqual(findSyncedBillMatches([tx], [series], [held], [], undefined, TODAY), []);
+  // Also when it is the second of several payments on the bill.
+  const second = bill({ id: 'lum-bill', status: 'paid', linkedTransactionId: 'other', linkedTransactionIds: ['t'] });
+  assert.deepEqual(findSyncedBillMatches([tx], [series], [second], [], undefined, TODAY), []);
+});

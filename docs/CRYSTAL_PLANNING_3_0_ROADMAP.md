@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–6, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–7, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -469,4 +469,9 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - **Slice 6: no suggestions for settled cycles.** Slice 5 committed as `1549175c`. `getClosestRecurringDueDate` now considers only cycle dates on or after the series' `nextDueDate`. Earlier cycles are paid, skipped or posted, since `nextDueDate` only moves on once a cycle is covered (slice 4). `nextDueDate` is always in the list, so an overdue or part-paid cycle is still matchable.
 - Tests: `planning3Reconciliation` 14/14. The new case fails without the change (checked by reverting it) and passes with it; while December is open, the same payment is still suggested for it. `npm test` 916 tests, 906 pass, 0 fail, 10 todo; lint passes.
 - Browser (demo, state from slice 5): "Bills to match" went from 2 to 1. The €45 suggestion for FitLife's settled December is gone, and the Luminus tie (part paid, so still open) remains.
+- **Slice 7: preview before bulk approval.** Slice 6 committed as `be8a4767`. In Pending matches, "Approve likely" and "Approve N selected" now open a confirmation that lists each payment and what it will be matched to (8 rows, then "and N more"). It says what approving does, and marks rows that also fit another planned item. Cancel changes nothing. "Approve likely" counts from the list in the modal using the same rule as the review context (≥80, no alternatives).
+  - Found while checking it: after a payment was approved for the one-time bill, the same payment was then offered for the tied recurring item, so one payment could be applied twice. `findSyncedBillMatches` now skips any transaction a bill already holds (`billLinkIds`, including second and later payments).
+- Tests: `planning3Reconciliation` 15/15. The held-payment case fails without the change (checked by reverting it). Lint passes.
+- Browser (1440, demo, state from slice 6): selected the Luminus tie → "Approve 1 selected?" listed "Dec 7, 2026 · Luminus Green Power → Luminus Green Power", with "Also fits another planned item" on its own line. Cancel kept the card; Approve applied it. Before the held-payment fix the same €120 came back as a recurring-item suggestion; after it, "Bills to match" is gone.
+- Not done: undo after a bulk approval (approval applies through the existing confirm handlers, which have no undo yet).
 

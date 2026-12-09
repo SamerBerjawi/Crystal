@@ -11,7 +11,7 @@ import { Badge } from './ui/Display';
 import { Checkbox, controlStyles } from './ui/Fields';
 import Icon from './ui/Icon';
 import { Amount } from './ui/Money';
-import { Dialog } from './ui/Overlays';
+import { ConfirmDialog, Dialog } from './ui/Overlays';
 import SegmentedControl from './ui/SegmentedControl';
 import { EmptyState } from './ui/States';
 import { cn } from '../lib/utils';
@@ -28,6 +28,16 @@ type MatchItem =
   | { kind: 'bill'; id: string; score: number; match: SyncedBillMatchSuggestion };
 
 const day = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+/** What bulk "Approve likely" takes: likely, and never a payment that fits two planned items (P2-03). */
+const isBulkLikely = (item: MatchItem) => item.score >= 80 && !(item.kind === 'bill' && item.match.alternatives?.length);
+
+const PREVIEW_ROWS = 8;
+
+/** One line per match in the bulk preview: the payment and what it will be matched to. */
+const previewLine = (item: MatchItem) => item.kind === 'transfer'
+  ? { key: item.id, date: item.match.expenseTx.date, label: `${item.match.expenseTx.description} → transfer`, amount: item.match.expenseTx.amount, currency: item.match.expenseTx.currency, note: '' }
+  : { key: item.id, date: item.match.transaction.date, label: `${item.match.transaction.merchant || item.match.transaction.description} → ${item.match.matchedName}`, amount: item.match.transaction.amount, currency: item.match.transaction.currency, note: item.match.alternatives?.length ? 'ambiguous' : '' };
 
 const confidence = (score: number) => (
   score >= 80
@@ -126,10 +136,19 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   const selectedTransfers = selectedItems.flatMap(item => (item.kind === 'transfer' ? [item.match] : []));
   const selectedBills = selectedItems.flatMap(item => (item.kind === 'bill' ? [item.match] : []));
 
-  const handleConfirmSelected = () => {
-    review.confirmMatches(selectedTransfers, selectedBills);
-    setSelected(new Set());
+  // Bulk approval always goes through a preview of exactly what will be applied (P2-03).
+  const [bulk, setBulk] = useState<{ title: string; items: MatchItem[]; clearSelection: boolean } | null>(null);
+  const likelyItems = allItems.filter(isBulkLikely);
+  const applyBulk = () => {
+    if (!bulk) return;
+    review.confirmMatches(
+      bulk.items.flatMap(item => (item.kind === 'transfer' ? [item.match] : [])),
+      bulk.items.flatMap(item => (item.kind === 'bill' ? [item.match] : [])),
+    );
+    if (bulk.clearSelection) setSelected(new Set());
+    setBulk(null);
   };
+  const handleConfirmSelected = () => setBulk({ title: `Approve ${selectedItems.length} selected?`, items: selectedItems, clearSelection: true });
 
   const handleDismissSelected = () => {
     review.dismissMatches(selectedTransfers, selectedBills);
@@ -164,9 +183,9 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
             )}
           </div>
           <div className="flex items-center gap-2">
-            {review.likelyCount > 0 && (
-              <Button size="sm" variant="soft" onPress={() => { review.confirmLikely(); }}>
-                Approve likely ({review.likelyCount})
+            {likelyItems.length > 0 && (
+              <Button size="sm" variant="soft" onPress={() => setBulk({ title: `Approve ${likelyItems.length} likely ${likelyItems.length === 1 ? 'match' : 'matches'}?`, items: likelyItems, clearSelection: false })}>
+                Approve likely ({likelyItems.length})
               </Button>
             )}
             <Button size="sm" variant="secondary" onPress={onClose}>
@@ -352,6 +371,39 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
           </SelectionBar>
         )}
       </div>
+
+      <ConfirmDialog
+        isOpen={!!bulk}
+        onClose={() => setBulk(null)}
+        onConfirm={applyBulk}
+        title={bulk?.title ?? ''}
+        confirmLabel="Approve"
+        message={bulk && (
+          <div className="flex flex-col gap-3" aria-label="Matches to approve">
+            <p className="type-body text-muted">
+              {[
+                bulk.items.some(item => item.kind === 'bill') && 'Bills are marked as paid by their payment, and recurring items move on to their next date.',
+                bulk.items.some(item => item.kind === 'transfer') && 'Transfer pairs are joined into one transfer.',
+              ].filter(Boolean).join(' ')}
+            </p>
+            <ul className="divide-y divide-line">
+              {bulk.items.slice(0, PREVIEW_ROWS).map(item => {
+                const line = previewLine(item);
+                return (
+                  <li key={line.key} className="flex items-start justify-between gap-3 py-1.5">
+                    <span className="min-w-0">
+                      <span className="type-body block truncate text-ink">{day(line.date)} · {line.label}</span>
+                      {line.note && <span className="type-caption block text-attention-text">Also fits another planned item</span>}
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap"><Amount value={line.amount} currency={line.currency} /></span>
+                  </li>
+                );
+              })}
+            </ul>
+            {bulk.items.length > PREVIEW_ROWS && <p className="type-caption text-muted">and {bulk.items.length - PREVIEW_ROWS} more.</p>}
+          </div>
+        )}
+      />
 
       <Dialog isOpen={isSettingsOpen} onClose={() => setSettingsOpen(false)} title="Matching settings">
         <MatcherConfigPanel
