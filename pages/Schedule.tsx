@@ -832,6 +832,7 @@ const SchedulePage: React.FC = () => {
                         {SOURCE_LABEL[occurrence.source]} · Expected {shortDay(occurrence.date)}
                         {ageDays > 0 && ` · ${ageDays} ${ageDays === 1 ? 'day' : 'days'} past expected`}
                         {exposureOnly && ' · Review only'}
+                        {occurrence.bill?.currencyUnverified && ' · Unverified currency'}
                       </p>
                     </div>
                     <Amount value={occurrence.flow === 'out' ? -occurrence.amount : occurrence.amount} currency={occurrence.currency} />
@@ -893,6 +894,7 @@ const SchedulePage: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="type-body-strong truncate text-ink">{bill.description}</p>
                       <Badge tone="neutral">{bill.status === 'withheld' ? 'Withheld' : bill.status === 'cancelled' ? 'Cancelled' : 'Archived'}</Badge>
+                      {bill.currencyUnverified && <Badge tone="attention">Unverified currency</Badge>}
                     </div>
                     {(() => {
                       const billAccount = accounts.find(a => a.id === bill.accountId);

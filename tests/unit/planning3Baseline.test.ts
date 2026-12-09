@@ -127,14 +127,22 @@ test('PLN-21 subscription intervals count calendar days, not DST-shifted millise
   assert.equal(found[0]?.frequency, 'weekly');
 });
 
-test('PLN-24 / A39 a warrant tax instalment keeps its native currency when the reporting currency changes', { todo: 'P2-07' }, () => {
-  const w = { id: 'w1', name: 'W', isin: 'X', taxPayments: [{ id: 't1', amount: 1000, dueDate: '2027-01-10', status: 'pending' }] } as unknown as Warrant;
-  setMainCurrency('EUR');
-  const eurBill = warrantTaxBills([w], [], [acct('chk')])[0];
-  setMainCurrency('USD');
-  const usdBill = warrantTaxBills([w], [], [acct('chk')])[0];
-  setMainCurrency('EUR');
-  assert.equal(usdBill.currency, eurBill.currency);
+test('PLN-24 / A39 warrant tax uses the recorded currency or a flagged legacy account currency', () => {
+  const account = acct('chk', { currency: 'GBP' });
+  const w = { id: 'w1', name: 'W', isin: 'X', taxPayments: [
+    { id: 'explicit', amount: 1000, currency: 'EUR', dueDate: '2027-01-10', status: 'pending' },
+    { id: 'legacy', amount: 1000, paidAmount: 400, dueDate: '2027-01-11', status: 'partial' },
+  ] } as unknown as Warrant;
+  try {
+    for (const reporting of ['EUR', 'USD']) {
+      setMainCurrency(reporting);
+      const [explicit, legacy] = warrantTaxBills([w], [], [account]);
+      assert.deepEqual([explicit.currency, explicit.amount, explicit.currencyUnverified], ['EUR', -1000, undefined]);
+      assert.deepEqual([legacy.currency, legacy.amount, legacy.currencyUnverified], ['GBP', -600, true]);
+    }
+  } finally {
+    setMainCurrency('EUR');
+  }
 });
 
 test('A01 / D-01 the forecast engine has no budget input', () => {

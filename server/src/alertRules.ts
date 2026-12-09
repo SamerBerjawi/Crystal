@@ -577,13 +577,15 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
                 const paid = !hasLink && tp.status === 'partial' ? Math.abs(num(tp.paidAmount) ?? 0) : 0;
                 const amount = Math.max(0, full - paid);
                 if (amount <= 0.005) return [];
+                const accountId = String(tp.accountId || w.taxAccountId || fallbackTaxAccountId);
+                const currency = String(tp.currency || accounts.find(a => a.id === accountId)?.currency || mainCurrency);
                 return [{
                     id: `warrant-tax-${String(w.id)}-${String(tp.id)}`,
-                    accountId: String(tp.accountId || w.taxAccountId || fallbackTaxAccountId),
+                    accountId,
                     type: 'payment',
                     dueDate: tp.dueDate,
                     amount: -amount,
-                    currency: mainCurrency,
+                    currency,
                     status: tp.status === 'partial' ? 'partial' : tp.status === 'paid' ? 'paid' : 'unpaid',
                     linkedTransactionId: tp.linkedTransactionId,
                     description: `${String(w.name || w.isin || 'Warrant')} tax instalment`,

@@ -831,6 +831,8 @@ export interface AppPreferences {
 export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
 
 export interface BillPayment {
+  /** Derived legacy tax amount whose currency has not been confirmed. */
+  currencyUnverified?: boolean;
   /** Display history for a linked ledger payment that stopped covering this bill. */
   reopeningReason?: 'deleted' | 'reversed' | 'coverage-reduced';
   id: string;
@@ -893,6 +895,8 @@ export interface InvoiceItem {
 export type PaymentTermStatus = 'pending' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
 
 export interface PaymentTerm {
+  /** Native currency for warrant-tax terms. Older terms may have no recorded currency. */
+  currency?: Currency;
   id: string;
   label: string; // e.g. "Deposit", "Completion"
   percentage: number; // % of total

@@ -799,6 +799,12 @@ export const resolveWarrantTaxAccountId = (
     || '';
 };
 
+const warrantTaxDenomination = (tp: PaymentTerm, warrant: Warrant, accounts: Account[]) => {
+  const accountId = resolveWarrantTaxAccountId(tp, warrant, accounts);
+  const currency = tp.currency ?? accounts.find(account => account.id === accountId)?.currency ?? getMainCurrency();
+  return { accountId, currency, ...(!tp.currency ? { currencyUnverified: true } : {}) };
+};
+
 /**
  * Pure state transition for saving a derived `warrant-tax-<warrantId>-<termId>` bill (FIX-003).
  * Preserves terminal resolution statuses (`paid`, `withheld`, `expired`, `cancelled`) and `partial`.
@@ -849,7 +855,6 @@ export const applyWarrantTaxBillUpdate = (
  * Manual terminal statuses (`withheld`, `expired`, `cancelled`, or `paid` with no linked tx) never regenerate.
  */
 export const warrantTaxBills = (warrants: Warrant[], _selected: Account[], accounts: Account[]): BillPayment[] => {
-  const currency = getMainCurrency() as BillPayment['currency'];
   return warrants.flatMap(w =>
     (w.taxPayments || [])
       .filter(tp => (isOpenPaymentTermStatus(tp.status) || (tp.status === 'paid' && !!tp.linkedTransactionId)) && tp.amount > 0 && tp.dueDate)
@@ -874,8 +879,7 @@ export const warrantTaxBills = (warrants: Warrant[], _selected: Account[], accou
           status: paymentTermStatusToBillStatus(tp.status ?? 'pending'),
           resolvedDate: tp.resolvedDate,
           linkedTransactionId: tp.linkedTransactionId,
-          accountId: resolveWarrantTaxAccountId(tp, w, accounts),
-          currency,
+          ...warrantTaxDenomination(tp, w, accounts),
           warrantId: w.id,
         }];
       })
@@ -960,7 +964,6 @@ export const reconcileLinkedObligationsOnTxChange = (
  * Archived/resolved warrant tax instalments (`expired`, `withheld`, `cancelled`) for Archive inspection & restore (AUD-011).
  */
 export const archivedWarrantTaxBills = (warrants: Warrant[], accounts: Account[]): BillPayment[] => {
-  const currency = getMainCurrency() as BillPayment['currency'];
   return warrants.flatMap(w =>
     (w.taxPayments || [])
       .filter(tp => isArchivedPaymentTermStatus(tp.status) && tp.amount > 0 && tp.dueDate)
@@ -973,8 +976,7 @@ export const archivedWarrantTaxBills = (warrants: Warrant[], accounts: Account[]
         status: paymentTermStatusToBillStatus(tp.status),
         resolvedDate: tp.resolvedDate,
         linkedTransactionId: tp.linkedTransactionId,
-        accountId: resolveWarrantTaxAccountId(tp, w, accounts),
-        currency,
+        ...warrantTaxDenomination(tp, w, accounts),
         warrantId: w.id,
       }))
   );
