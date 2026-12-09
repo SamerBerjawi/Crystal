@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { Account, FinancialGoal, RecurringTransaction, Transaction } from '../../types';
+import { inStatusLayer, makeConverter, occurrenceDates, type Occurrence } from '../../utils/scheduleModel';
+import { defaultForecastAccounts, forecastFromData, goalEventDays, projectedDay } from '../../utils/forecastModel';
+
+/* Planning 3.0 Phase 2 (P2-01, PLN-23): Calendar reads Forecast's own projection. */
+
+const d = (s: string) => { const [y, m, day] = s.split('-').map(Number); return new Date(y, m - 1, day); };
+const eur = makeConverter('EUR', { EUR: 1 });
+const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 1000, currency: 'EUR', isPrimary: true };
+const sav: Account = { id: 'sav', name: 'Savings', type: 'Savings', balance: 0, currency: 'EUR' };
+const brokerage: Account = { id: 'inv', name: 'Brokerage', type: 'Investment', balance: 5000, currency: 'EUR' };
+const rent: RecurringTransaction = {
+  id: 'rent', accountId: 'chk', description: 'Rent', amount: 300, type: 'expense', currency: 'EUR',
+  frequency: 'monthly', startDate: '2026-12-15', nextDueDate: '2026-12-15', weekendAdjustment: 'on',
+};
+const booked: Transaction = { id: 'tx1', accountId: 'chk', date: '2026-12-15', description: 'Booked refund', amount: 50, category: 'Refund', type: 'income', currency: 'EUR' } as Transaction;
+const goal: FinancialGoal = {
+  id: 'g1', name: 'Holiday', type: 'one-time', transactionType: 'expense', amount: 200, currentAmount: 0, currency: 'EUR', date: '2026-12-20', paymentAccountId: 'chk',
+} as FinancialGoal;
+
+const project = (accounts: Account[]) => forecastFromData(
+  { recurring: [rent], overrides: [], bills: [], accounts: [chk, sav, brokerage], transactions: [booked], loanPaymentOverrides: {} },
+  accounts, [goal], ['g1'], d('2026-12-09'), d('2027-01-31'), eur,
+);
+
+test('default scope is primary accounts, else open liquid ones (shared by Forecast and Calendar)', () => {
+  assert.deepEqual(defaultForecastAccounts([chk, sav, brokerage]).map(a => a.id), ['chk']);
+  assert.deepEqual(defaultForecastAccounts([{ ...chk, isPrimary: false }, sav, brokerage, { ...sav, id: 'old', status: 'closed' }]).map(a => a.id), ['chk', 'sav']);
+});
+
+test('a day opens at the previous close and closes after its own events', () => {
+  const p = project([chk]);
+  const today = projectedDay(p, '2026-12-09')!;
+  assert.equal(today.opening, p.start);
+  const rentDay = projectedDay(p, '2026-12-15')!;
+  // Rent −300 and the booked refund +50 land the same day; the refund is booked, so it is in `extra`.
+  assert.equal(rentDay.closing, rentDay.opening - 300 + 50);
+  assert.deepEqual(rentDay.extra.map(e => [e.kind, e.description]), [['ledger', 'Booked refund']]);
+  assert.equal(projectedDay(p, '2026-12-16')!.opening, rentDay.closing);
+  assert.equal(projectedDay(p, '2026-12-01'), null);
+});
+
+test('goal markers come from the projection, so they match Forecast scope', () => {
+  const p = project([chk]);
+  assert.deepEqual([...goalEventDays(p).entries()], [['2026-12-20', ['Holiday']]]);
+  assert.equal(projectedDay(p, '2026-12-20')!.closing, projectedDay(p, '2026-12-20')!.opening - 200);
+  // A goal paid from an account outside the scope moves nothing in it and shows no marker.
+  assert.equal(goalEventDays(project([sav])).size, 0);
+});
+
+test('a day splits cash in, cash out and moves between in-scope accounts; closing − opening = in − out', () => {
+  const toSavings: RecurringTransaction = { ...rent, id: 'save', description: 'To savings', amount: 100, type: 'transfer', toAccountId: 'sav', startDate: '2026-12-15', nextDueDate: '2026-12-15' };
+  const p = forecastFromData(
+    { recurring: [rent, toSavings], overrides: [], bills: [], accounts: [chk, sav], transactions: [booked], loanPaymentOverrides: {} },
+    [chk, sav], [], [], d('2026-12-09'), d('2027-01-31'), eur,
+  );
+  const day = projectedDay(p, '2026-12-15')!;
+  assert.deepEqual([day.in, day.out, day.moved], [50, 300, 100]);
+  assert.equal(day.closing - day.opening, day.in - day.out);
+  // With only checking in scope the same transfer is cash out.
+  const narrow = projectedDay(forecastFromData(
+    { recurring: [rent, toSavings], overrides: [], bills: [], accounts: [chk, sav], transactions: [booked], loanPaymentOverrides: {} },
+    [chk], [], [], d('2026-12-09'), d('2027-01-31'), eur,
+  ), '2026-12-15')!;
+  assert.deepEqual([narrow.in, narrow.out, narrow.moved], [50, 400, 0]);
+});
+
+test('due, expected and paid dates stay separate on one occurrence', () => {
+  const base = { key: 'rent|2026-12-15', source: 'recurring', sourceId: 'rent', originalDate: '2026-12-15', date: '2026-12-15', amount: 300, currency: 'EUR', flow: 'out', type: 'expense', description: 'Rent', status: 'upcoming', isOverride: false, isReadOnly: false } as Occurrence;
+  assert.deepEqual(occurrenceDates(base), { due: '2026-12-15', expected: '2026-12-15', paid: undefined, partial: false });
+  // Moved in the forecast: due date kept, expected date moves.
+  const moved = { ...base, date: '2026-12-18', isOverride: true, sourceValues: { amount: 300, date: '2026-12-15' } } as Occurrence;
+  assert.deepEqual([occurrenceDates(moved).due, occurrenceDates(moved).expected], ['2026-12-15', '2026-12-18']);
+  // Weekend rule shifted the source date: due is the shifted source date, not the raw series date.
+  const weekend = { ...base, originalDate: '2026-12-13', date: '2026-12-14', sourceValues: { amount: 300, date: '2026-12-14' } } as Occurrence;
+  assert.equal(occurrenceDates(weekend).due, occurrenceDates(weekend).expected);
+  const paid = { ...base, status: 'paid', matchedTransactionId: 'tx9' } as Occurrence;
+  assert.equal(occurrenceDates(paid, id => (id === 'tx9' ? '2026-12-14T00:00:00' : undefined)).paid, '2026-12-14');
+  assert.equal(occurrenceDates({ ...base, allocatedAmount: 100 } as Occurrence).partial, true);
+  assert.equal(occurrenceDates({ ...paid, allocatedAmount: 300 } as Occurrence).partial, false);
+});
+
+test('status layers filter only what is shown', () => {
+  const o = (status: Occurrence['status']) => ({ status } as Occurrence);
+  const all = [o('overdue'), o('today'), o('upcoming'), o('paid'), o('skipped')];
+  assert.equal(all.filter(x => inStatusLayer(x, 'all')).length, 5);
+  assert.deepEqual(all.filter(x => inStatusLayer(x, 'open')).map(x => x.status), ['overdue', 'today', 'upcoming']);
+  assert.deepEqual(all.filter(x => inStatusLayer(x, 'paid')).map(x => x.status), ['paid']);
+  assert.deepEqual(all.filter(x => inStatusLayer(x, 'skipped')).map(x => x.status), ['skipped']);
+});

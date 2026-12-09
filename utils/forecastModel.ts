@@ -1,4 +1,5 @@
 import { collectCreditCardAllocations } from './creditCardModel';
+import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import warrantMatching from '../server/src/warrantBillMatches';
 import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, Transaction, Warrant } from '../types';
 import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
@@ -1046,6 +1047,56 @@ export const accountForecast = (data: ForecastData, account: Account, startBalan
   const projection = forecastFromData(data, [account], goals, activeGoalIds, today, end, makeConverter(account.currency, rates));
   const shift = startBalance - (projection.startByAccount[account.id] ?? 0);
   return projection.days.map(day => ({ date: day.date, value: round2((day.byAccount[account.id] ?? 0) + shift) }));
+};
+
+/** Forecast's default account scope: open primary accounts, else open liquid ones. Calendar uses the same (P2-01). */
+export const defaultForecastAccounts = (accounts: Account[]): Account[] => {
+  const open = accounts.filter(account => account.status !== 'closed');
+  const primaries = open.filter(account => account.isPrimary);
+  return primaries.length > 0 ? primaries : open.filter(account => LIQUID_ACCOUNT_TYPES.includes(account.type));
+};
+
+export interface ProjectedDay {
+  /** Cash at the start and end of the day (D-09: valuation growth excluded). */
+  opening: number;
+  closing: number;
+  /** Gross cash legs: money arriving in and leaving the scope (unassigned legs included), and moves between in-scope accounts. closing − opening = in − out. */
+  in: number;
+  out: number;
+  moved: number;
+  /** The projection's events that aren't schedule occurrences: booked future Ledger rows and goal funding. */
+  extra: ForecastEvent[];
+}
+
+/** One day of a projection, as Calendar shows it beside its own occurrence list (P2-01). Null outside the walk. */
+export const projectedDay = (projection: Projection, date: string): ProjectedDay | null => {
+  const index = projection.days.findIndex(day => day.date === date);
+  if (index < 0) return null;
+  const cash = (day: ForecastDay) => day.cash ?? day.total;
+  const day = projection.days[index];
+  let cashIn = 0, cashOut = 0, moved = 0;
+  for (const event of day.events) {
+    // Every leg on an in-scope account and netting to zero: a move inside the scope, not money in or out.
+    const internal = event.legs.length > 1 && event.legs.every(leg => leg.accountId) && Math.abs(event.amount) < 0.005;
+    for (const leg of event.legs) {
+      if (internal) { if (leg.amount > 0) moved = safeAdd(moved, leg.amount); }
+      else if (leg.amount > 0) cashIn = safeAdd(cashIn, leg.amount);
+      else cashOut = safeAdd(cashOut, -leg.amount);
+    }
+  }
+  return {
+    opening: index === 0 ? projection.start : cash(projection.days[index - 1]),
+    closing: cash(day),
+    in: round2(cashIn), out: round2(cashOut), moved: round2(moved),
+    extra: day.events.filter(event => event.kind === 'ledger' || event.kind === 'goal'),
+  };
+};
+
+/** Goal names by date, from the projection's own goal events, so Calendar markers match Forecast (PLN-23). */
+export const goalEventDays = (projection: Projection): Map<string, string[]> => {
+  const map = new Map<string, string[]>();
+  for (const event of projection.events) if (event.kind === 'goal') map.set(event.date, [...(map.get(event.date) ?? []), event.description]);
+  return map;
 };
 
 export interface HorizonTile { period: string; lowestBalance: number; date: string }

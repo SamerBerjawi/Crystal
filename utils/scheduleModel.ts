@@ -1157,6 +1157,32 @@ export const monthlyCostByCategory = (rows: SeriesRow[], convert: Converter, lim
 
 export interface CalendarDay { date: string; inMonth: boolean; items: Occurrence[]; in: number; out: number; moves: number; net: number; hasOverdue: boolean }
 
+export interface OccurrenceDates {
+  /** The date the source puts it on (series schedule after the weekend rule, or the bill's due date). */
+  due: string;
+  /** Where the cash is expected: `due` unless a forecast-only override moved it. */
+  expected: string;
+  /** Booked date of the linked Ledger transaction, if any. */
+  paid?: string;
+  /** Some of it is settled and the rest is still open. */
+  partial: boolean;
+}
+
+/** Due, expected and paid dates of one occurrence, kept apart (P2-01). `transactionDate` looks up a linked Ledger row. */
+export const occurrenceDates = (o: Occurrence, transactionDate?: (id: string) => string | undefined): OccurrenceDates => ({
+  due: o.sourceValues?.date ?? o.originalDate,
+  expected: o.date,
+  paid: o.matchedTransactionId ? transactionDate?.(o.matchedTransactionId)?.slice(0, 10) : undefined,
+  partial: !!o.allocatedAmount && o.status !== 'paid',
+});
+
+/** Calendar status layers (P2-01). Open covers overdue, today and upcoming. */
+export type StatusLayer = 'all' | 'open' | 'overdue' | 'paid' | 'skipped';
+export const inStatusLayer = (o: Occurrence, layer: StatusLayer): boolean =>
+  layer === 'all' ? true
+    : layer === 'open' ? o.status === 'overdue' || o.status === 'today' || o.status === 'upcoming'
+      : o.status === layer;
+
 /** A month grid (six weeks, `weekStartsOn` 1 = Monday) with each day's occurrences and totals. */
 export const monthGrid = (year: number, month: number, occurrences: Occurrence[], convert: Converter, weekStartsOn = 1): CalendarDay[] => {
   const first = new Date(year, month, 1);

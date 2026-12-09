@@ -1,6 +1,6 @@
 import React from 'react';
 import { parseLocalDate } from '../utils';
-import type { Occurrence } from '../utils/scheduleModel';
+import { occurrenceDates, type Occurrence } from '../utils/scheduleModel';
 import { cn } from '../lib/utils';
 import { Button, IconButton } from './ui/Actions';
 import { Badge } from './ui/Display';
@@ -33,16 +33,25 @@ interface OccurrenceRowProps extends OccurrenceActions {
   showDate?: boolean;
   /** Two lines, for the narrow day panel. */
   isCompact?: boolean;
+  /** Looks up a linked Ledger row's date, to show when it was paid. */
+  transactionDate?: (id: string) => string | undefined;
 }
 
 /** One payment or deposit: Post it, or open the menu for the rest (SCH-05, SCH-10 to SCH-13). */
-const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, onPost, onEdit, onSkip, onEndSeries, onExpire, onWithhold, onDelete, onAdjust }) => {
+const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, transactionDate, onPost, onEdit, onSkip, onEndSeries, onExpire, onWithhold, onDelete, onAdjust }) => {
   const isSkipped = o.status === 'skipped';
   const isOverdue = o.status === 'overdue';
   const isWarrantTax = !!o.bill?.id?.startsWith('warrant-tax-');
   const signed = o.flow === 'in' ? o.amount : o.flow === 'out' ? -o.amount : o.amount;
   const account = o.flow === 'move' ? `${accountName(o.accountId) ?? 'External'} to ${accountName(o.toAccountId) ?? 'External'}` : accountName(o.accountId);
   const name = o.merchant || o.description;
+  // Due, expected and paid dates stay separate: a moved payment keeps its due date (P2-01).
+  const dates = occurrenceDates(o, transactionDate);
+  const dateNote = [
+    dates.expected !== dates.due ? `due ${shortDay(dates.due)}, expected ${shortDay(dates.expected)}` : '',
+    dates.paid ? `paid ${shortDay(dates.paid)}` : '',
+    dates.partial ? 'part paid' : '',
+  ].filter(Boolean).join(', ');
 
   const adjust: MenuAction[] = onAdjust && o.source !== 'recurring'
     ? [{ id: 'adjust', label: o.isReadOnly ? 'Adjust in forecast' : 'Adjust in forecast only', icon: 'chart-evaluation', onAction: () => onAdjust(o) }]
@@ -86,7 +95,7 @@ const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountNam
               {figure}
             </div>
             <div className="mt-0.5 flex items-center justify-between gap-2">
-              <span className="type-caption truncate text-muted">{[showDate ? shortDay(o.date) : '', SOURCE_LABEL[o.source], account].filter(Boolean).join(', ')}</span>
+              <span className="type-caption truncate text-muted">{[showDate ? shortDay(o.date) : '', SOURCE_LABEL[o.source], account, dateNote].filter(Boolean).join(', ')}</span>
               <span className="flex shrink-0 items-center gap-1">{post}{more}</span>
             </div>
           </div>
@@ -116,6 +125,12 @@ const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountNam
             <>
               <span>·</span>
               <span className="truncate">{account}</span>
+            </>
+          )}
+          {dateNote && (
+            <>
+              <span>·</span>
+              <span>{dateNote}</span>
             </>
           )}
         </p>

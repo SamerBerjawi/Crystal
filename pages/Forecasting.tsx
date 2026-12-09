@@ -30,7 +30,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
 import {
-  FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
+  defaultForecastAccounts, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
 import { addDays, iso, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
@@ -63,11 +63,7 @@ const Forecasting: React.FC = () => {
   } = useScheduleContext();
   const isPhone = useIsMobile();
 
-  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>(() => {
-    const open = accounts.filter(account => account.status !== 'closed');
-    const primaries = open.filter(account => account.isPrimary);
-    return (primaries.length > 0 ? primaries : open.filter(account => LIQUID_ACCOUNT_TYPES.includes(account.type))).map(account => account.id);
-  });
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>(() => defaultForecastAccounts(accounts).map(account => account.id));
   const [range, setRange] = useState<ForecastRange>(rangeFromDuration(preferences.defaultForecastPeriod));
   const [view, setView] = useState('chart');
   const [showGoals, setShowGoals] = useState(true);
