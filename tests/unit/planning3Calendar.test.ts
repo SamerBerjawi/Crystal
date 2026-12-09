@@ -183,3 +183,17 @@ test('P2-04 Archive search finds terminal bills by text, status, due date and ac
   assert.deepEqual(searchArchivedBills(bills, '  ', accountName), bills);
   assert.deepEqual(searchArchivedBills(bills, 'no match', accountName), []);
 });
+
+test('P2-04 undated commitments show native exposure without assigning a forecast date', async () => {
+  const { undatedBillCommitments } = await import('../../utils/scheduleModel');
+  const bill = { id: 'tax', description: 'Undated tax', amount: -200, accountId: chk.id, currency: 'EUR', type: 'payment' as const, dueDate: '', status: 'partial' as const, paidAmount: 50 };
+  const rows = undatedBillCommitments([
+    bill,
+    { ...bill, id: 'dated', dueDate: '2026-12-10' },
+    { ...bill, id: 'archived', status: 'expired' },
+    { ...bill, id: 'fully-covered', paidAmount: 200 },
+    { ...bill, id: 'income', amount: 200, type: 'deposit' },
+  ], []);
+  assert.deepEqual(rows.map(row => [row.bill.id, row.amount, row.bill.dueDate]), [['tax', 150, '']]);
+  assert.deepEqual(undatedBillCommitments([bill], [{ recurringTransactionId: bill.id, originalDate: '', date: '2026-12-10' }]), []);
+});

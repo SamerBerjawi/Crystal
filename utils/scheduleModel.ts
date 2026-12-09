@@ -970,6 +970,24 @@ export const searchArchivedBills = (bills: BillPayment[], query: string, account
   });
 };
 
+const isCommitmentDate = (date: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const time = Date.parse(date);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date;
+};
+
+/** A recorded open payable without a usable date is exposure only. */
+export const undatedBillCommitments = (bills: BillPayment[], overrides: RecurringTransactionOverride[]) => {
+  const byKey = new Map(overrides.map(override => [[override.recurringTransactionId, override.originalDate].join('|'), override]));
+  return bills.flatMap(bill => {
+    if (bill.type !== 'payment' || (bill.status !== 'unpaid' && bill.status !== 'partial')) return [];
+    const override = byKey.get([bill.id, bill.dueDate].join('|'));
+    if (isCommitmentDate(override?.date || bill.dueDate) || override?.isSkipped || override?.suppressed || override?.manualResolution) return [];
+    const amount = round2(safeSubtract(Math.abs(bill.amount), bill.status === 'partial' ? bill.paidAmount ?? 0 : 0));
+    return amount > 0 ? [{ bill, amount }] : [];
+  });
+};
+
 interface CommitmentGroup {
   id: 'older' | 'overdue' | 'upcoming';
   label: string;
@@ -980,7 +998,7 @@ interface CommitmentGroup {
 export const buildCommitmentsRegister = (input: Omit<OccurrenceInput, 'from' | 'overdueDays'>): CommitmentGroup[] => {
   const today = iso(input.today);
   const cutoff = iso(addDays(input.today, -OVERDUE_DAYS));
-  const first = liveSeries(input.recurring).reduce((date, series) => series.nextDueDate < date ? series.nextDueDate : date, today);
+  const first = liveSeries(input.recurring).reduce((date, series) => isCommitmentDate(series.nextDueDate) && series.nextDueDate < date ? series.nextDueDate : date, today);
   const groups: CommitmentGroup[] = [
     { id: 'older', label: `More than ${OVERDUE_DAYS} days past expected date`, items: [] },
     { id: 'overdue', label: 'Recently overdue', items: [] },
@@ -988,7 +1006,7 @@ export const buildCommitmentsRegister = (input: Omit<OccurrenceInput, 'from' | '
   ];
   const olderSeries = new Set<string>();
   for (const occurrence of buildOccurrences({ ...input, from: parseLocalDate(first), overdueDays: OVERDUE_DAYS })) {
-    if (!isOpen(occurrence)) continue;
+    if (!isOpen(occurrence) || !isCommitmentDate(occurrence.date)) continue;
     const exposureOnly = occurrence.date < cutoff;
     if (exposureOnly && occurrence.source === 'recurring') {
       if (olderSeries.has(occurrence.sourceId)) continue;

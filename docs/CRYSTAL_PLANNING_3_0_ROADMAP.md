@@ -579,3 +579,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/incomePatterns.ts`, `pages/Schedule.tsx` and `tests/unit/planning3IncomePatterns.test.ts`. No migration. Other cadences, income type inference, and effective-dated income edits remain open.
 - The evidence test failed before implementation. Focused test, lint and build passed. `npm test` finished with 926 tests, 917 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, a €1,200–€1,215 monthly pattern opened to three booked rows. The commitment list was empty. No screenshots were retained.
+
+### Phase 2 — P2-04 slice 3 (2026-12-09)
+
+- **P2-04 IN PROGRESS.** Existing open payables without a usable date appear in the register under No expected date. The display uses the recorded unpaid amount in native currency and omits age. It leaves the forecast engine and date fields untouched. A valid expected-date override keeps a bill in the dated view.
+- Changed files are `utils/scheduleModel.ts`, `pages/Schedule.tsx` and `tests/unit/planning3Calendar.test.ts`. No migration. Additional source adapters and longer-dated commitments remain open.
+- The regression failed before implementation. Calendar tests passed 13/13. Lint and build passed. `npm test` finished with 927 tests, 918 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, a recorded €200 payable with €50 already paid appeared once, with €150 exposure and no expected date or age. No screenshots were retained.

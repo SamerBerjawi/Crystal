@@ -34,7 +34,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedCashDays, projectedDay, projectionImpact } from '../utils/forecastModel';
 import {
   addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
-  postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
+  postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
 import { MultiSelect, Select } from '../components/ui/Pickers';
@@ -143,6 +143,10 @@ const SchedulePage: React.FC = () => {
     recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts,
     transactions, loanPaymentOverrides, today, to: rangeEnd,
   }) : [], [tab, recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, today, rangeEnd]);
+
+  const undatedCommitments = useMemo(() => tab === 'commitments'
+    ? undatedBillCommitments(allBills, recurringTransactionOverrides) : [],
+  [tab, allBills, recurringTransactionOverrides]);
 
   const incomePatterns = useMemo(() => tab === 'commitments' ? suggestIncomePatterns(
     transactions, recurringTransactions, todayStr,
@@ -823,7 +827,24 @@ const SchedulePage: React.FC = () => {
             <h2 className="type-card-title text-ink">Commitments register</h2>
             <p className="type-caption text-muted">Older items stay available for review outside the cash forecast. Each recurring series shows its oldest unresolved item in that group.</p>
           </div>
-          {commitments.every(group => !group.items.length) && <EmptyState icon="calendar-03" title="No open commitments" description="Open bills and scheduled payments appear here." />}
+          {commitments.every(group => !group.items.length) && !undatedCommitments.length && <EmptyState icon="calendar-03" title="No open commitments" description="Open bills and scheduled payments appear here." />}
+          {undatedCommitments.length > 0 && (
+            <div>
+              <h3 className="type-body-strong text-ink">No expected date</h3>
+              <p className="type-caption text-muted">Recorded amounts without a usable date.</p>
+              <ul className="divide-y divide-line">
+                {undatedCommitments.map(({ bill, amount }) => (
+                  <li key={bill.id} className="flex items-center justify-between gap-2 py-2">
+                    <div className="min-w-0">
+                      <p className="type-body-strong text-ink">{bill.description}</p>
+                      <p className="type-caption text-muted">{accountName(bill.accountId) ?? 'No account assigned'}</p>
+                    </div>
+                    <Amount value={-amount} currency={bill.currency} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {commitments.filter(group => group.items.length > 0).map(group => (
             <div key={group.id}>
               <h3 className="type-body-strong text-ink">{group.label}</h3>
