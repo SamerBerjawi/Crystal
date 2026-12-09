@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { BillPayment, RecurringTransaction, Transaction } from '../types';
 import { convertToMain, parseLocalDate, getMainCurrency } from '../utils';
@@ -9,6 +10,8 @@ import EditRecurrenceModal from '../components/EditRecurrenceModal';
 import OccurrenceRow, { SOURCE_LABEL, type OccurrenceActions } from '../components/OccurrenceRow';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
+import ForecastChangesList from '../components/ForecastChangesList';
+import { applyOccurrenceAction } from '../utils/occurrenceOverrides';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Badge, DayGroup } from '../components/ui/Display';
@@ -29,7 +32,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { archivedWarrantTaxBills, goalMovements, mergeWarrantTaxBills } from '../utils/forecastModel';
 import {
   addDays, buildOccurrences, cadenceLabel, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
-  postDetails, scheduledItemOf, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
+  postDetails, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
 import { Select } from '../components/ui/Pickers';
@@ -77,7 +80,7 @@ const SchedulePage: React.FC = () => {
   } = useScheduleContext();
   const isPhone = useIsMobile();
 
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const todayStr = iso(today);
   const [tab, setTab] = useState<Tab>('calendar');
   const [month, setMonth] = useState({ year: today.getFullYear(), month: today.getMonth() });
@@ -125,6 +128,22 @@ const SchedulePage: React.FC = () => {
   const yearDays = useMemo(() => dailyCommitted(occurrences, today, convert, HORIZON_DAYS), [occurrences, today]);
   const grid = useMemo(() => monthGrid(month.year, month.month, occurrences, convert), [month, occurrences]);
   const series = useMemo(() => seriesGroups(recurringTransactions, syntheticSeries(accounts, transactions, loanPaymentOverrides), accounts, today, convert), [recurringTransactions, accounts, transactions, loanPaymentOverrides, today]);
+
+  // Every source an override can point at, for the archive's "Changed in the forecast" list.
+  const sourceNames = useMemo(() => {
+    const map = new Map<string, { name: string; currency: BillPayment['currency'] }>();
+    for (const rt of [...recurringTransactions, ...syntheticSeries(accounts, transactions, loanPaymentOverrides)]) map.set(rt.id, { name: rt.merchant || rt.description, currency: rt.currency });
+    for (const b of allBills) map.set(b.id, { name: b.merchant || b.description, currency: b.currency });
+    return map;
+  }, [recurringTransactions, accounts, transactions, loanPaymentOverrides, allBills]);
+
+  const restoreOverride = (o: typeof recurringTransactionOverrides[number]) => {
+    const result = applyOccurrenceAction(o, { sourceId: o.recurringTransactionId, originalDate: o.originalDate, source: o.source ?? { amount: 0, date: o.originalDate } }, { type: 'reset', fields: ['skip', 'suppress', 'resolve'] }, new Date(), o.revision ?? 0);
+    if (result.ok === false) { toast.error(result.conflict); return; }
+    if (result.override) saveRecurringOverride(result.override);
+    else deleteRecurringOverride(o.recurringTransactionId, o.originalDate);
+    toast.success('Back in the forecast', { action: { label: 'Undo', onClick: () => saveRecurringOverride(o) } });
+  };
 
   const goalDays = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -183,6 +202,7 @@ const SchedulePage: React.FC = () => {
   const actions: OccurrenceActions = {
     onPost: setPosting,
     onSkip: skip,
+    onAdjust: setOverrideItem,
     onEdit: o => {
       if (o.bill) {
         setEditingBill(o.bill);
@@ -627,6 +647,15 @@ const SchedulePage: React.FC = () => {
       )}
 
       {tab === 'archive' && (
+        <ForecastChangesList
+          overrides={recurringTransactionOverrides}
+          sourceOf={id => sourceNames.get(id)}
+          onRestore={restoreOverride}
+          onForget={o => deleteRecurringOverride(o.recurringTransactionId, o.originalDate)}
+        />
+      )}
+
+      {tab === 'archive' && (
         <section aria-label="Archive" className="surface-card rounded-[var(--radius-xl)] p-5 max-md:p-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
             <div>
@@ -748,7 +777,8 @@ const SchedulePage: React.FC = () => {
 
       {overrideItem && (
         <RecurringOverrideModal
-          item={scheduledItemOf(overrideItem, accountName(overrideItem.accountId) ?? '')}
+          occurrence={overrideItem}
+          accounts={accounts}
           recurringTransactionOverrides={recurringTransactionOverrides}
           onClose={() => setOverrideItem(null)}
           onSave={saveRecurringOverride}

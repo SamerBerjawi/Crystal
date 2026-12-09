@@ -11,6 +11,7 @@ import {
 } from '../utils';
 import { collectCreditCardAllocations } from './creditCardModel';
 import { ASSET_TYPES } from '../constants';
+import { overrideConflicts, type SourceValues } from './occurrenceOverrides';
 
 /*
  * Schedule model. One occurrence engine for recurring
@@ -58,6 +59,14 @@ export interface Occurrence {
   loanInstallmentNumber?: number;
   series?: RecurringTransaction;
   bill?: BillPayment;
+  /** Planning 3.0 override state (P1-03): the stored override, the source values beside it, and conflicts. */
+  override?: RecurringTransactionOverride;
+  sourceValues?: SourceValues;
+  conflicts?: ('amount' | 'date' | 'accountId')[];
+  /** Excluded from the forecast by the user; never regenerated as open. */
+  suppressed?: boolean;
+  /** Resolved by hand without ledger evidence: closed, but no cash moved. */
+  manualResolution?: boolean;
 }
 
 export interface OccurrenceInput {
@@ -151,7 +160,7 @@ export const monthlyEquivalent = (rt: Pick<RecurringTransaction, 'amount' | 'fre
   return round2((Math.abs(rt.amount) * perYear) / 12 / step);
 };
 
-interface RawOccurrence { originalDate: string; date: string; amount: number; description: string; isOverride: boolean; isSkipped: boolean }
+interface RawOccurrence { originalDate: string; date: string; amount: number; description: string; isOverride: boolean; isSkipped: boolean; override?: RecurringTransactionOverride; scheduledDate: string }
 
 /** Every occurrence of one series between `fromStr` and `toStr` by effective date, skipped ones included. */
 const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, overrides: Map<string, RecurringTransactionOverride>): RawOccurrence[] => {
@@ -178,6 +187,8 @@ const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, 
         description: override?.description || rt.description,
         isOverride: !!override,
         isSkipped: !!override?.isSkipped,
+        override,
+        scheduledDate: adjustDateForWeekend(raw, rt.weekendAdjustment),
       });
     }
     next = advanceRecurrenceDate(next, rt.frequency, rt.frequencyInterval, anchorDay);
@@ -770,6 +781,9 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     for (const raw of expandSeries(rt, effectiveFromStr, toStr, overrideMap)) {
       // Before the range only unpaid, past occurrences matter (they are overdue).
       if (raw.date < rangeFrom && raw.date >= todayStr) continue;
+      const ov = raw.override;
+      const sourceAccount = rt.accountId === 'external' ? undefined : rt.accountId;
+      const sourceValues: SourceValues = { amount: Math.abs(rt.amount), date: raw.scheduledDate, accountId: sourceAccount };
       out.push({
         key: `${rt.id}|${raw.originalDate}`,
         source,
@@ -783,10 +797,11 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
         description: raw.description,
         merchant: rt.merchant,
         category: rt.category,
-        accountId: rt.accountId === 'external' ? undefined : rt.accountId,
+        accountId: ov?.accountId || sourceAccount,
         toAccountId: rt.toAccountId,
-        status: raw.isSkipped ? 'skipped' : statusFor(raw.date, todayStr, rt.overdueGraceDays),
+        status: raw.isSkipped || ov?.suppressed ? 'skipped' : ov?.manualResolution ? 'paid' : statusFor(raw.date, todayStr, rt.overdueGraceDays),
         isOverride: raw.isOverride,
+        ...(ov ? { override: ov, sourceValues, conflicts: overrideConflicts(ov, sourceValues), suppressed: !!ov.suppressed, manualResolution: !!ov.manualResolution } : {}),
         isReadOnly: source !== 'recurring',
         principalAmount: rt.principalAmount,
         interestAmount: rt.interestAmount,
@@ -815,26 +830,31 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
       ? round2(Math.max(0, fullBillAmount - bill.paidAmount))
       : fullBillAmount;
     if (billAmount <= 0.005) continue;
+    const ov = overrideMap.get(`${bill.id}|${bill.dueDate}`);
+    const billDate = ov?.date || bill.dueDate;
+    if (!startAsPaid && billDate > toStr) continue;
+    const sourceValues: SourceValues = { amount: billAmount, date: bill.dueDate, accountId: bill.accountId };
 
     out.push({
       key: `${bill.id}|${bill.dueDate}`,
       source: 'bill',
       sourceId: bill.id,
       originalDate: bill.dueDate,
-      date: bill.dueDate,
-      amount: billAmount,
+      date: billDate,
+      amount: ov?.amount !== undefined ? Math.abs(ov.amount) : billAmount,
       currency: bill.currency,
       flow: classifyFlow(bill.type, bill.accountId, bill.toAccountId, accountsById),
       type: bill.type,
       description: bill.description,
       merchant: bill.merchant,
       category: bill.category,
-      accountId: bill.accountId,
+      accountId: ov?.accountId || bill.accountId,
       toAccountId: bill.toAccountId,
-      status: startAsPaid ? 'paid' : statusFor(bill.dueDate, todayStr),
-      isOverride: false,
+      status: startAsPaid || ov?.manualResolution ? 'paid' : ov?.suppressed || ov?.isSkipped ? 'skipped' : statusFor(billDate, todayStr),
+      isOverride: !!ov,
       isReadOnly: false,
       bill,
+      ...(ov ? { override: ov, sourceValues, conflicts: overrideConflicts(ov, sourceValues), suppressed: !!ov.suppressed, manualResolution: !!ov.manualResolution } : {}),
     });
   }
 

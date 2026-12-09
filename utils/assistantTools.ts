@@ -162,7 +162,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
     const selected = forecastAccounts();
     return forecastFromData(
       { recurring: data.recurringTransactions, overrides: data.recurringOverrides, bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
-      selected, data.goals, [], today, end, convertToMain,
+      selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, convertToMain,
     );
   };
 

@@ -75,7 +75,30 @@ export interface ForecastEvent {
   balanceAfter: number;
   occurrence?: Occurrence;
   goalId?: string;
+  /** Normalized dimensions (P1-01, ADR-001 §1). Independent: an estimate can be overdue, a contract partially paid. */
+  certainty?: EventCertainty;
+  lifecycle?: EventLifecycle;
+  /** Where the event comes from, for provenance and navigation. */
+  sourceDomain?: 'ledger' | 'recurring' | 'bill' | 'warrant-tax' | 'loan' | 'card' | 'property' | 'goal';
+  sourceId?: string;
+  /** A forecast-only user change applies (amount, date, account). */
+  overridden?: boolean;
 }
+
+/** confirmed: future-dated booked Ledger row. contractual: loan, card, property, tax term. scheduled: user series or bill. planned: goal funding. */
+export type EventCertainty = 'confirmed' | 'contractual' | 'scheduled' | 'planned';
+export type EventLifecycle = 'open' | 'overdue' | 'partial';
+
+const describeSource = (e: Omit<ForecastEvent, 'balanceAfter'>): Pick<ForecastEvent, 'certainty' | 'lifecycle' | 'sourceDomain' | 'sourceId' | 'overridden'> => {
+  const o = e.occurrence;
+  const lifecycle: EventLifecycle = o?.allocatedAmount && o.status !== 'paid' ? 'partial' : e.overdue ? 'overdue' : 'open';
+  if (e.kind === 'ledger') return { certainty: 'confirmed', lifecycle: 'open', sourceDomain: 'ledger', sourceId: e.key.slice('ledger|'.length) };
+  if (e.kind === 'goal') return { certainty: 'planned', lifecycle, sourceDomain: 'goal', sourceId: e.goalId };
+  const isTax = !!o?.bill?.id?.startsWith('warrant-tax-');
+  const sourceDomain = isTax ? 'warrant-tax' : e.kind === 'recurring' ? 'recurring' : e.kind;
+  const certainty: EventCertainty = isTax || e.kind === 'loan' || e.kind === 'card' || e.kind === 'property' ? 'contractual' : 'scheduled';
+  return { certainty, lifecycle, sourceDomain, sourceId: o?.sourceId, overridden: !!o?.override };
+};
 
 export interface ForecastDay {
   date: string;
@@ -84,6 +107,12 @@ export interface ForecastDay {
   byAccount: Record<string, number>;
   net: number;
   events: ForecastEvent[];
+  /** Cumulative projected movements with no account (in `total`, in no `byAccount`): exposure, not account cash (P1-02). */
+  unassigned?: number;
+  /** Cumulative projected growth (APY accrual, market return) in `total`: valuation, not cash (P1-02, D-09). */
+  valuation?: number;
+  /** `total` less `valuation`: what cash floors, lows and safe-to-spend use (D-09). */
+  cash?: number;
 }
 
 export interface Projection {
@@ -93,7 +122,15 @@ export interface Projection {
   events: ForecastEvent[];
   /** Open overdue obligations outside the active overdue lookback window, preserved for explicit disclosure (AUD-004). */
   excludedOverdueOccurrences?: Occurrence[];
+  /** Set when the requested end lies past MAX_HORIZON_DAYS; the walk stops there instead of silently (P1-06). */
+  truncatedAt?: string;
+  /** Closing unassigned component and valuation bridge; start + Σ event amounts + valuation = closing total. */
+  unassigned?: number;
+  valuation?: number;
 }
+
+/** The longest horizon the walk covers: five years (P1-06). */
+export const MAX_HORIZON_DAYS = 1827;
 
 const isActiveGoal = (g: FinancialGoal, goalsById: Map<string, FinancialGoal>, activeIds: Set<string>) => {
   if (g.isBucket || g.disabled || g.completed) return false;
@@ -193,7 +230,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
   const push = (e: Omit<ForecastEvent, 'balanceAfter'>) => {
     if (e.legs.length === 0) return;
     const list = byDate.get(e.date) ?? [];
-    list.push(e);
+    list.push({ ...e, ...describeSource(e) });
     byDate.set(e.date, list);
   };
   const years = (date: string) => (parseLocalDate(date).getTime() - today.getTime()) / (365.25 * 86400000);
@@ -296,7 +333,10 @@ export const projectBalances = (input: ProjectInput): Projection => {
       const fromAcc = o.accountId ? accountsById.get(o.accountId) : undefined;
       const toAcc = o.toAccountId ? accountsById.get(o.toAccountId) : undefined;
       const totalDisp = round2(base);
-      const effectivePrincipal = o.principalAmount;
+      // A forecast-only amount override on an installment pays scheduled interest first; only the rest retires principal.
+      const effectivePrincipal = o.principalAmount !== undefined && o.override?.amount !== undefined
+        ? round2(Math.max(0, effectiveOccAmount - (o.interestAmount ?? 0)))
+        : o.principalAmount;
       const principalDisp = effectivePrincipal !== undefined ? round2(convert(effectivePrincipal, o.currency)) : totalDisp;
       if (o.accountId && selected.has(o.accountId)) {
         // Lending repayments reduce the lending asset only by principal; interest is income on the cash leg.
@@ -359,10 +399,14 @@ export const projectBalances = (input: ProjectInput): Projection => {
   let total = round2(Object.values(byAccount).reduce((s, v) => s + v, 0));
   const start = total;
   const startByAccount = { ...byAccount };
+  let unassigned = 0;
+  let valuation = 0;
   const marketDaily = assumptions.marketReturn ? Math.pow(1 + assumptions.marketReturn / 100, 1 / 365) - 1 : 0;
   const days: ForecastDay[] = [];
   const events: ForecastEvent[] = [];
-  for (let d = new Date(today), guard = 0; iso(d) <= endStr && guard < 1200; d = addDays(d, 1), guard++) {
+  const capStr = iso(addDays(today, MAX_HORIZON_DAYS));
+  const walkEnd = endStr > capStr ? capStr : endStr;
+  for (let d = new Date(today); iso(d) <= walkEnd; d = addDays(d, 1)) {
     const date = iso(d);
     // Growth after today: market return on investments, APY on savings and pensions (classic behaviour).
     if (date !== todayStr) {
@@ -376,22 +420,26 @@ export const projectBalances = (input: ProjectInput): Projection => {
         const growth = round2(bal * rate);
         byAccount[a.id] = round2(bal + growth);
         total = round2(total + growth);
+        valuation = round2(valuation + growth);
       }
     }
     const todays = (byDate.get(date) ?? []).sort((a, b) => (a.amount >= 0) === (b.amount >= 0) ? Math.abs(b.amount) - Math.abs(a.amount) : a.amount >= 0 ? -1 : 1);
     const dayEvents: ForecastEvent[] = [];
     let net = 0;
     for (const e of todays) {
-      for (const leg of e.legs) if (leg.accountId) byAccount[leg.accountId] = round2((byAccount[leg.accountId] ?? 0) + leg.amount);
+      for (const leg of e.legs) {
+        if (leg.accountId) byAccount[leg.accountId] = round2((byAccount[leg.accountId] ?? 0) + leg.amount);
+        else unassigned = round2(unassigned + leg.amount);
+      }
       total = round2(total + e.amount);
       net = safeAdd(net, e.amount);
       const full = { ...e, balanceAfter: total };
       dayEvents.push(full);
       events.push(full);
     }
-    days.push({ date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents });
+    days.push({ date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents, unassigned, valuation, cash: round2(total - valuation) });
   }
-  return { start, startByAccount, days, events, excludedOverdueOccurrences };
+  return { start, startByAccount, days, events, excludedOverdueOccurrences, unassigned, valuation, ...(endStr > capStr ? { truncatedAt: capStr } : {}) };
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -401,8 +449,9 @@ export const projectBalances = (input: ProjectInput): Projection => {
 export interface LowPoint { label: string; from: string; to: string; value: number; date: string }
 
 /** The lowest end-of-day total over the horizon. */
-export const lowestPoint = (days: ForecastDay[]): { value: number; date: string } | null =>
-  days.length ? days.reduce((min, d) => (d.total < min.value ? { value: d.total, date: d.date } : min), { value: days[0].total, date: days[0].date }) : null;
+const cashOf = (d: Pick<ForecastDay, 'total'> & { cash?: number }) => d.cash ?? d.total;
+export const lowestPoint = (days: (Pick<ForecastDay, 'date' | 'total'> & { cash?: number })[]): { value: number; date: string } | null =>
+  days.length ? days.reduce((min, d) => (cashOf(d) < min.value ? { value: cashOf(d), date: d.date } : min), { value: cashOf(days[0]), date: days[0].date }) : null;
 
 /**
  * The real minimum of each period (E-05): this month, the next 3 months, 6 months and 12 months after it. A period
@@ -450,7 +499,7 @@ export const drivers = (events: ForecastEvent[], limit = 6): Driver[] => {
 
 /** Days whose end-of-day total is below `cushion` (N2). */
 export const daysBelow = (days: ForecastDay[], cushion: number) => {
-  const below = days.filter(d => d.total < cushion);
+  const below = days.filter(d => cashOf(d) < cushion);
   return { count: below.length, first: below[0]?.date ?? null };
 };
 

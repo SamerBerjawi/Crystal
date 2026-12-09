@@ -314,6 +314,23 @@ export interface RecurringTransactionOverride {
   amount?: number; // New amount if overridden (signed)
   description?: string; // New description if overridden
   isSkipped?: boolean;
+  /**
+   * Planning 3.0 occurrence override (ADR-001 §2). The key `recurringTransactionId|originalDate` also addresses
+   * derived loan/card/property installments and bills (incl. warrant tax). All fields are forecast-only: they never
+   * change a contract, a bill record or the Ledger.
+   */
+  /** Expected paying account for this occurrence only. */
+  accountId?: string;
+  /** Left out of the forecast and never regenerated as open (distinct from a user skip). */
+  suppressed?: boolean;
+  /** Marked resolved by hand, without a ledger transaction. No cash movement is created. */
+  manualResolution?: boolean;
+  reason?: string;
+  /** Increases on every write; a stale write or undo with an older revision is a conflict. */
+  revision?: number;
+  updatedAt?: string;
+  /** The source values when the override was first written, to show originals and detect source changes. */
+  source?: { amount: number; date: string; accountId?: string };
 }
 
 export type LoanPaymentOverrides = Record<string, Record<number, Partial<ScheduledPayment>>>;

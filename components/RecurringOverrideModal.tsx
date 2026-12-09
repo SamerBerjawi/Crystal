@@ -1,71 +1,116 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { parseLocalDate, safeRound } from '../utils';
-import type { RecurringTransaction, RecurringTransactionOverride, ScheduledItem } from '../types';
+import type { Account, RecurringTransactionOverride } from '../types';
+import type { Occurrence } from '../utils/scheduleModel';
+import { parseAmountInput } from '../utils/scheduleModel';
+import { applyOccurrenceAction, type OccurrenceAction } from '../utils/occurrenceOverrides';
+import { useAccountPickerOptions } from '../hooks/useAccountPickerOptions';
 import { Button } from './ui/Actions';
+import { Badge } from './ui/Display';
 import { AmountInput, DateInput, TextInput } from './ui/Fields';
+import { Amount } from './ui/Money';
 import { Dialog } from './ui/Overlays';
+import { Select } from './ui/Pickers';
 
 interface RecurringOverrideModalProps {
-  item: ScheduledItem;
+  occurrence: Occurrence;
+  accounts: Account[];
+  recurringTransactionOverrides: RecurringTransactionOverride[];
   onClose: () => void;
   onSave: (override: RecurringTransactionOverride) => void;
   onDelete: (recurringTransactionId: string, originalDate: string) => void;
-  recurringTransactionOverrides: RecurringTransactionOverride[];
 }
 
-/** One date in a series: change it, skip it, or put it back (SCH-10). */
-const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ item, onClose, onSave, onDelete, recurringTransactionOverrides }) => {
-  const recurringTransactionId = (item.originalItem as RecurringTransaction).id;
-  const originalDate = item.originalDateForOverride!;
-  const existing = recurringTransactionOverrides.find(override => override.recurringTransactionId === recurringTransactionId && override.originalDate === originalDate);
+const longDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 
-  const startAmount = safeRound(Math.abs(existing?.amount ?? item.amount), 2).toFixed(2);
-  const startDate = existing?.date || item.date;
-  const startDescription = existing?.description || item.description;
-  const [date, setDate] = useState(startDate);
+/**
+ * One planned payment, forecast only (SCH-10, Planning 3.0 P1-03/P1-05): change its expected amount, date or
+ * account, skip it, leave it out of the forecast, or mark it resolved without a transaction. The source (series,
+ * loan schedule, card statement, tax term) and the Ledger are never changed here. Reset brings back the source values.
+ */
+const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurrence: o, accounts, recurringTransactionOverrides, onClose, onSave, onDelete }) => {
+  const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === o.sourceId && item.originalDate === o.originalDate);
+  const source = o.sourceValues ?? { amount: o.originalAmount ?? o.amount, date: o.date, accountId: o.accountId };
+  const openedRevision = useMemo(() => existing?.revision ?? 0, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const accountOptions = useAccountPickerOptions(accounts);
+
+  const startAmount = safeRound(Math.abs(existing?.amount ?? source.amount), 2).toFixed(2);
+  const startDate = existing?.date || source.date;
+  const startAccount = existing?.accountId || source.accountId || '';
   const [amount, setAmount] = useState(startAmount);
-  const [description, setDescription] = useState(startDescription);
+  const [date, setDate] = useState(startDate);
+  const [accountId, setAccountId] = useState(startAccount);
+  const [reason, setReason] = useState(existing?.reason ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const isDirty = amount !== startAmount || date !== startDate || accountId !== startAccount || reason !== (existing?.reason ?? '');
+
+  const run = (action: OccurrenceAction) => {
+    const result = applyOccurrenceAction(existing, { sourceId: o.sourceId, originalDate: o.originalDate, source }, action, new Date(), openedRevision);
+    if (result.ok === false) { setError(result.conflict); return; }
+    if (result.override) onSave(result.override);
+    else onDelete(o.sourceId, o.originalDate);
+    onClose();
+  };
+
+  const save = () => {
+    const typed = parseAmountInput(amount);
+    if (!Number.isFinite(typed)) { setError('Enter an amount.'); return; }
+    const amountChanged = Math.abs(typed - source.amount) > 0.005 || existing?.amount !== undefined;
+    run({ type: 'edit', ...(amountChanged ? { amount: typed } : {}), date, accountId: accountId || undefined, reason });
+  };
+
   const isSkipped = !!existing?.isSkipped;
-  const sign = item.amount < 0 ? -1 : 1;
-
-  const handleSave = () => {
-    onSave({ recurringTransactionId, originalDate, date, amount: sign * safeRound(parseFloat(amount) || 0, 2), description, isSkipped });
-    onClose();
-  };
-
-  const toggleSkip = () => {
-    onSave({ recurringTransactionId, originalDate, isSkipped: !isSkipped, date, amount: existing?.amount ?? sign * safeRound(Math.abs(item.amount), 2), description });
-    onClose();
-  };
-
-  const originalLabel = parseLocalDate(originalDate).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  const isSuppressed = !!existing?.suppressed;
+  const isResolved = !!existing?.manualResolution;
 
   return (
     <Dialog
       isOpen
       onClose={onClose}
-      title={`Change ${item.description}`}
-      description={`Just the payment planned for ${originalLabel}.`}
-      isDirty={date !== startDate || amount !== startAmount || description !== startDescription}
+      title={`Change ${o.merchant || o.description}`}
+      description={`Only the payment planned for ${longDay(o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
+      isDirty={isDirty}
       footer={close => (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex gap-1">
-            <Button variant="ghost" onPress={toggleSkip}>{isSkipped ? 'Include it' : 'Skip it'}</Button>
-            {existing && <Button variant="ghost" onPress={() => { onDelete(recurringTransactionId, originalDate); onClose(); }}>Put it back</Button>}
+          <div className="flex flex-wrap gap-1">
+            {o.source === 'recurring' && (
+              <Button variant="ghost" onPress={() => run(isSkipped ? { type: 'reset', fields: ['skip'] } : { type: 'skip', reason })}>{isSkipped ? 'Include it' : 'Skip it'}</Button>
+            )}
+            <Button variant="ghost" onPress={() => run(isSuppressed ? { type: 'reset', fields: ['suppress'] } : { type: 'suppress', reason })}>{isSuppressed ? 'Restore to forecast' : 'Leave out of forecast'}</Button>
+            <Button variant="ghost" onPress={() => run(isResolved ? { type: 'reset', fields: ['resolve'] } : { type: 'resolve', reason })}>{isResolved ? 'Reopen' : 'Resolved, no transaction'}</Button>
+            {existing && <Button variant="ghost" onPress={() => run({ type: 'reset' })}>Reset to source</Button>}
           </div>
           <div className="flex gap-2">
             <Button variant="ghost" onPress={close}>Cancel</Button>
-            <Button onPress={handleSave}>Save changes</Button>
+            <Button onPress={save}>Save changes</Button>
           </div>
         </div>
       )}
     >
-      <form className="space-y-4" onSubmit={e => { e.preventDefault(); handleSave(); }}>
-        <div className="grid grid-cols-2 gap-3">
-          <DateInput label="Date" value={date} onChange={setDate} />
-          <AmountInput label="Amount" value={amount} onChange={setAmount} />
+      <form className="space-y-4" onSubmit={e => { e.preventDefault(); save(); }}>
+        <div className="rounded-[var(--radius-md)] bg-inset/50 p-3 type-caption text-muted" aria-label="Source values">
+          <p className="flex flex-wrap items-center gap-2">
+            <span>From the source:</span>
+            <span className="font-medium text-ink"><Amount value={source.amount} currency={o.currency} /></span>
+            <span>on {longDay(source.date)}</span>
+            {source.date !== o.originalDate && <span>(due {longDay(o.originalDate)})</span>}
+            {existing && <Badge tone="neutral">Changed{existing.updatedAt ? `, ${new Date(existing.updatedAt).toLocaleDateString()}` : ''}</Badge>}
+            {isSuppressed && <Badge tone="neutral">Left out</Badge>}
+            {isResolved && <Badge tone="neutral">Resolved without transaction</Badge>}
+          </p>
+          {!!o.conflicts?.length && (
+            <p className="mt-1 text-attention-text">The source changed since you edited this ({o.conflicts.join(', ')}). Your values still apply; reset to use the new ones.</p>
+          )}
         </div>
-        <TextInput label="Description" value={description} onChange={setDescription} />
+        <div className="grid grid-cols-2 gap-3">
+          <DateInput label="Expected date" value={date} onChange={setDate} />
+          <AmountInput label="Expected amount" value={amount} onChange={setAmount} currency={o.currency} />
+        </div>
+        {o.flow !== 'move' && (
+          <Select label="Paying account" options={accountOptions({ selected: accountId })} value={accountId || null} onChange={setAccountId} placeholder="No account" />
+        )}
+        <TextInput label="Reason (optional)" value={reason} onChange={setReason} />
+        {error && <p role="alert" className="type-caption text-negative">{error}</p>}
       </form>
     </Dialog>
   );
