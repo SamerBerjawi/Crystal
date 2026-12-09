@@ -266,6 +266,26 @@ const Forecasting: React.FC = () => {
     else setConfirming(item);
   };
 
+  // What each move choice does to this forecast, before any is picked (P2-02).
+  const moveImpacts = useMemo(() => {
+    const occurrence = pendingMove?.event.occurrence;
+    const series = occurrence?.series;
+    if (!pendingMove || !occurrence || !series) return undefined;
+    const { toDate } = pendingMove;
+    const run = (recurring: RecurringTransaction[], overrides = recurringTransactionOverrides) => projectionImpact(projection, forecastFromData(
+      { recurring, overrides, bills: allBills, accounts, transactions, loanPaymentOverrides },
+      selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
+    ));
+    const others = recurringTransactions.filter(rt => rt.id !== series.id);
+    const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === occurrence.sourceId && item.originalDate === occurrence.originalDate);
+    const { ended, started } = moveFuture(series, occurrence.originalDate, toDate);
+    return {
+      single: run(recurringTransactions, withOverride(recurringTransactionOverrides, occurrence.sourceId, occurrence.originalDate, { ...existing, recurringTransactionId: occurrence.sourceId, originalDate: occurrence.originalDate, date: toDate })),
+      future: run([...others, ended, { ...started, id: `${series.id}-preview` } as RecurringTransaction]),
+      series: run([...others, moveSeries(series, occurrence.originalDate, toDate)]),
+    };
+  }, [pendingMove]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const moveJustThis = () => {
     if (!pendingMove) return;
     const { event, toDate } = pendingMove;
@@ -831,6 +851,7 @@ const Forecasting: React.FC = () => {
           onEditSingle={moveJustThis}
           onEditFuture={moveThisAndLater}
           onEditSeries={moveWholeSeries}
+          impacts={moveImpacts}
         />
       )}
 

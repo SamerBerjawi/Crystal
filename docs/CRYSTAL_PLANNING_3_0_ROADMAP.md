@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–3, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–4, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -423,6 +423,7 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Still open in P2-02:
   - Goals: goal funding events are not schedule occurrences, so they need a goal variant of the sheet (with P4-02's canonical goal schedule).
   - Account pages: they list series, not occurrences (the card page's recurring list, loan schedules), so they need occurrences first.
-  - Previewing single vs. future-series edits.
+  - ~~Previewing single vs. future-series edits~~: done for moves in slice 4. The Calendar chooser still opens an editor with no draft yet, so nothing can be previewed there until the change is entered.
 - **Slice 3.** Slice 2 committed as `5605934c`. The forecast editor (`RecurringOverrideModal`) gets an optional `preview` prop. The form builds its edit once (`editAction`, the same one Save uses), runs `applyOccurrenceAction` as a dry run, and the page recomputes its own projection with that draft (`withOverride` in `utils/occurrenceOverrides.ts`). The page then compares before and after (`projectionImpact` in `utils/forecastModel.ts`): lowest cash point with its date, and closing cash, for the page's selected accounts. Nothing is written until Save. It is wired on Calendar and Forecast; Subscriptions has no projection, so its editor shows no preview. Tests: `planning3Calendar` 9/9 (a +€50 draft lowers the low and the close by exactly €50; nothing saved); `npm test` 907 tests, 896 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo): Luminus €120 → €170 shows "Lowest point €668.75 → €618.75 on Dec 6, 2027" and "End of horizon €668.75 → €618.75"; the draft was then discarded unsaved.
+- **Slice 4.** Slice 3 committed as `ff5c6319`. Forecast's move chooser (`EditRecurrenceModal`, which gets an optional `impacts` prop) now shows, under each choice, the lowest point with its date and the closing cash that choice leads to. Each is computed by re-running the page projection with that choice's change: an override date for "Just this one", `moveFuture`'s ended and started series for "This one and later", and `moveSeries` for "The whole series". Nothing is saved until a choice is picked. Tests: `planning3Calendar` 10/10 (moving the Dec 15 rent past the horizon: single +€300, future/series +€600, source series unchanged); `npm test` 908 tests, 897 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo, 1-year horizon): Luminus Jan 5 → +1 week shows "Just this one: lowest €668.75 on Dec 6, 2027, ends €668.75" and "This one and later" / "Whole series": €788.75 (the Dec 5, 2027 payment leaves the horizon). Cancelled, nothing moved.
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Account, FinancialGoal, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../../types';
 import { withOverride } from '../../utils/occurrenceOverrides';
+import { moveFuture, moveSeries } from '../../utils/scheduleModel';
 import { inStatusLayer, makeConverter, occurrenceDates, type Occurrence } from '../../utils/scheduleModel';
 import { actualsByDay, actualsOnDay, defaultForecastAccounts, forecastFromData, projectionImpact, goalEventDays, projectedDay } from '../../utils/forecastModel';
 
@@ -134,4 +135,20 @@ test('editor preview: a draft override changes lowest point and closing cash by 
   assert.equal(saved.length, 0);
   // Removing the draft (null) gives back the saved list.
   assert.deepEqual(withOverride([draft], 'rent', '2026-12-15', null), []);
+});
+
+test('move chooser preview: just this one, this and later, whole series differ as expected', () => {
+  const run = (recurring: RecurringTransaction[], overrides: RecurringTransactionOverride[] = []) =>
+    forecastFromData({ recurring, overrides, bills: [], accounts: [chk], transactions: [], loanPaymentOverrides: {} }, [chk], [], [], d('2026-12-09'), d('2027-01-31'), eur);
+  const before = run([rent]);
+  // Move the Dec 15 rent past the horizon end (Jan 31).
+  const to = '2027-02-05';
+  const single = projectionImpact(before, run([rent], [{ recurringTransactionId: 'rent', originalDate: '2026-12-15', date: to }]));
+  const { ended, started } = moveFuture(rent, '2026-12-15', to);
+  const future = projectionImpact(before, run([ended, { ...started, id: 'rent-preview' } as RecurringTransaction]));
+  const series = projectionImpact(before, run([moveSeries(rent, '2026-12-15', to)]));
+  assert.equal(single.endAfter - single.endBefore, 300);
+  assert.equal(future.endAfter - future.endBefore, 600);
+  assert.equal(series.endAfter - series.endBefore, 600);
+  assert.equal(rent.nextDueDate, '2026-12-15');
 });
