@@ -4,7 +4,7 @@ import warrantMatching from '../server/src/warrantBillMatches';
 import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, Transaction, Warrant } from '../types';
 import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
 import { asOfAccountBalance, collectReversedTransactionIds, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
-import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
+import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, scheduledIncomeDetails, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
 
 /*
  * Forecast model. Projects the selected accounts'
@@ -43,13 +43,15 @@ export const historyDays = (h: Horizon): number => (h === '3M' ? 30 : h === '6M'
 export interface Assumptions {
   /** % change applied to money coming in. */
   incomeChange: number;
+  /** Opt-in comparison. Only explicitly conditional scheduled income is omitted. */
+  excludeConditionalIncome?: boolean;
   /** % a year, on investment accounts. */
   marketReturn: number;
   /** % a year, compounding on money going out. */
   inflation: number;
 }
 export const NO_ASSUMPTIONS: Assumptions = { incomeChange: 0, marketReturn: 0, inflation: 0 };
-export const hasAssumptions = (a: Assumptions) => a.incomeChange !== 0 || a.marketReturn !== 0 || a.inflation !== 0;
+export const hasAssumptions = (a: Assumptions) => a.incomeChange !== 0 || a.marketReturn !== 0 || a.inflation !== 0 || !!a.excludeConditionalIncome;
 
 export type EventKind = 'recurring' | 'bill' | 'loan' | 'card' | 'property' | 'goal' | 'ledger';
 export type OverduePolicy = 'window' | 'all' | 'none';
@@ -87,7 +89,7 @@ export interface ForecastEvent {
 }
 
 /** confirmed: future-dated booked Ledger row. contractual: loan, card, property, tax term. scheduled: user series or bill. planned: goal funding. */
-export type EventCertainty = 'confirmed' | 'contractual' | 'scheduled' | 'planned';
+export type EventCertainty = 'confirmed' | 'contractual' | 'scheduled' | 'planned' | 'conditional';
 export type EventLifecycle = 'open' | 'overdue' | 'partial';
 
 const describeSource = (e: Omit<ForecastEvent, 'balanceAfter'>): Pick<ForecastEvent, 'certainty' | 'lifecycle' | 'sourceDomain' | 'sourceId' | 'overridden'> => {
@@ -98,7 +100,7 @@ const describeSource = (e: Omit<ForecastEvent, 'balanceAfter'>): Pick<ForecastEv
   const isTax = !!o?.bill?.id?.startsWith('warrant-tax-');
   const sourceDomain = isTax ? 'warrant-tax' : e.kind === 'recurring' ? 'recurring' : e.kind;
   const certainty: EventCertainty = isTax || e.kind === 'loan' || e.kind === 'card' || e.kind === 'property' ? 'contractual' : 'scheduled';
-  return { certainty, lifecycle, sourceDomain, sourceId: o?.sourceId, overridden: !!o?.override };
+  return { certainty: scheduledIncomeDetails(o)?.conditional ? 'conditional' : certainty, lifecycle, sourceDomain, sourceId: o?.sourceId, overridden: !!o?.override };
 };
 
 export interface ForecastDay {
@@ -316,6 +318,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
   const excludedOverdueOccurrences: Occurrence[] = [];
   for (const o of occurrences) {
     if (!isOpen(o)) continue;
+    if (assumptions.excludeConditionalIncome && scheduledIncomeDetails(o)?.conditional) continue;
     if (o.date > endStr) continue;
     const isOverdue = o.date < todayStr;
     if (isOverdue) {

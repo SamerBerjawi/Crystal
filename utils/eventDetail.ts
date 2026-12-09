@@ -1,5 +1,5 @@
-import type { BillPayment } from '../types';
-import { occurrenceDates, owningAccountId, type Occurrence, type OccurrenceDates } from './scheduleModel';
+import type { BillPayment, ScheduledIncomeKind } from '../types';
+import { occurrenceDates, owningAccountId, scheduledIncomeDetails, type Occurrence, type OccurrenceDates } from './scheduleModel';
 
 /**
  * What the shared event sheet shows for one planned payment (Planning 3.0 P2-02): where it comes from, how certain
@@ -9,7 +9,8 @@ import { occurrenceDates, owningAccountId, type Occurrence, type OccurrenceDates
 export interface EventDetail {
   sourceLabel: string;
   /** contractual: loan, card, property, tax term. scheduled: user series or bill. */
-  certainty: 'contractual' | 'scheduled';
+  certainty: 'contractual' | 'scheduled' | 'conditional';
+  incomeKind?: ScheduledIncomeKind;
   status: 'open' | 'overdue' | 'part paid' | 'paid' | 'skipped' | 'left out' | 'resolved without transaction';
   dates: OccurrenceDates;
   /** From the source record, before any forecast change. */
@@ -50,6 +51,7 @@ const REOPENING_REASON: Record<NonNullable<BillPayment['reopeningReason']>, stri
 export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string) => string | undefined): EventDetail => {
   const dates = occurrenceDates(o, transactionDate);
   const ov = o.override;
+  const income = scheduledIncomeDetails(o);
   const status: EventDetail['status'] =
     o.status === 'skipped' ? (o.suppressed ? 'left out' : 'skipped')
       : o.manualResolution ? 'resolved without transaction'
@@ -59,7 +61,8 @@ export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string)
               : 'open';
   return {
     sourceLabel: isTax(o) ? 'Tax payment term' : SOURCE_LABEL[o.source],
-    certainty: isTax(o) || o.source === 'loan' || o.source === 'card' || o.source === 'property' ? 'contractual' : 'scheduled',
+    incomeKind: income?.kind,
+    certainty: income?.conditional ? 'conditional' : isTax(o) || o.source === 'loan' || o.source === 'card' || o.source === 'property' ? 'contractual' : 'scheduled',
     status,
     dates,
     sourceAmount: o.sourceValues?.amount ?? o.originalAmount ?? o.amount,

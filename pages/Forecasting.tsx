@@ -474,7 +474,7 @@ const Forecasting: React.FC = () => {
           const isActive =
             assumptions.incomeChange === preset.values.incomeChange &&
             assumptions.inflation === preset.values.inflation &&
-            assumptions.marketReturn === preset.values.marketReturn;
+            assumptions.marketReturn === preset.values.marketReturn && !assumptions.excludeConditionalIncome;
           return (
             <button
               key={preset.label}
@@ -534,6 +534,10 @@ const Forecasting: React.FC = () => {
           </div>
         </label>
       </div>
+      <Switch isSelected={!!assumptions.excludeConditionalIncome}
+        onChange={excludeConditionalIncome => setAssumptions(prev => ({ ...prev, excludeConditionalIncome }))}>
+        Exclude conditional income
+      </Switch>
     </div>
   );
 

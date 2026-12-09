@@ -3,7 +3,7 @@ import Big from 'big.js';
 import type {
   ScheduledPayment,
   Account, BillPayment, Currency, LoanPaymentOverrides, RecurrenceFrequency, RecurringTransaction,
-  RecurringTransactionOverride, ScheduledItem, Transaction, WeekendAdjustment,
+  RecurringTransactionOverride, ScheduledIncomeDetails, ScheduledItem, Transaction, WeekendAdjustment,
 } from '../types';
 import {
   adjustDateForWeekend, advanceRecurrenceDate, collectAllocatedLoanTransactions, convertCurrency, generateSyntheticCreditCardPayments, generateSyntheticCardFees,
@@ -949,6 +949,9 @@ export const makeConverter = (displayCurrency: Currency, rates?: Record<string, 
   (amount, currency) => (currency === displayCurrency ? amount : convertCurrency(amount, currency, displayCurrency, rates));
 
 /** Counts in totals: not skipped and not already paid. */
+export const scheduledIncomeDetails = (o?: Occurrence): ScheduledIncomeDetails | undefined =>
+  o?.type === 'income' ? o.series?.incomeDetails : o?.type === 'deposit' ? o.bill?.incomeDetails : undefined;
+
 export const isOpen = (o: Occurrence) => o.status !== 'skipped' && o.status !== 'paid';
 
 export interface Summary {
@@ -1309,6 +1312,7 @@ export const filterCount = (f: ScheduleFilters) =>
 // ---------------------------------------------------------------------------------------------------------------
 
 export interface SeriesDraft {
+  incomeDetails?: ScheduledIncomeDetails;
   kind: 'recurring' | 'bill';
   type: 'income' | 'expense' | 'transfer';
   amount: string;
@@ -1338,6 +1342,7 @@ export const emptySeriesDraft = (accountId: string, currency: Currency, today: D
 });
 
 export const draftFromSeries = (rt: RecurringTransaction): SeriesDraft => ({
+  incomeDetails: rt.incomeDetails,
   kind: 'recurring', type: rt.type, amount: String(Math.abs(rt.amount)), currency: rt.currency, description: rt.description,
   merchant: rt.merchant ?? '', category: rt.category ?? '', accountId: rt.accountId, toAccountId: rt.toAccountId ?? '',
   startDate: rt.nextDueDate || rt.startDate, frequency: rt.frequency, frequencyInterval: String(rt.frequencyInterval || 1),
@@ -1347,6 +1352,7 @@ export const draftFromSeries = (rt: RecurringTransaction): SeriesDraft => ({
 });
 
 export const draftFromBill = (bill: BillPayment): SeriesDraft => ({
+  incomeDetails: bill.incomeDetails,
   kind: 'bill', type: bill.type === 'deposit' ? 'income' : bill.type === 'transfer' ? 'transfer' : 'expense', amount: String(Math.abs(bill.amount)), currency: bill.currency,
   description: bill.description, merchant: bill.merchant ?? '', category: bill.category ?? '', accountId: bill.accountId ?? '', toAccountId: bill.toAccountId ?? '', startDate: bill.dueDate,
   frequency: 'monthly', frequencyInterval: '1', dueDateOfMonth: '', weekendAdjustment: 'on', endDate: '',
@@ -1398,6 +1404,8 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
   if (!(amount > 0)) return { ok: false, error: 'Enter an amount' };
   if (!draft.description.trim() && !draft.merchant.trim()) return { ok: false, error: 'Add a name' };
   if (!draft.startDate) return { ok: false, error: 'Choose a date' };
+  const incomeDetails = draft.type === 'income' && (draft.incomeDetails?.kind || draft.incomeDetails?.conditional)
+    ? draft.incomeDetails : undefined;
   if (draft.kind === 'bill') {
     if (draft.type === 'transfer') {
       if (!draft.accountId) return { ok: false, error: 'Choose an account to transfer from' };
@@ -1413,6 +1421,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
           category: undefined,
           amount: -amount,
           type: 'transfer',
+          incomeDetails: undefined,
           currency: draft.currency,
           dueDate: draft.startDate,
           status: existingBill?.status ?? 'unpaid',
@@ -1432,6 +1441,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
         category: draft.category || undefined,
         amount: deposit ? amount : -amount,
         type: deposit ? 'deposit' : 'payment',
+        incomeDetails,
         currency: draft.currency,
         dueDate: draft.startDate,
         status: existingBill?.status ?? 'unpaid',
@@ -1471,6 +1481,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
       amount,
       category: draft.type === 'transfer' ? undefined : draft.category || undefined,
       type: draft.type,
+      incomeDetails,
       currency: draft.currency,
       frequency: draft.frequency,
       frequencyInterval: interval,

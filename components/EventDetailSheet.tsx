@@ -1,3 +1,4 @@
+import { INCOME_LABELS } from './ScheduledIncomeFields';
 import React from 'react';
 import { getMainCurrency, parseLocalDate } from '../utils';
 import type { Transaction } from '../types';
@@ -69,11 +70,13 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
     >
       <div className="mb-3 flex flex-wrap gap-1.5">
         <Badge tone={d.status === 'overdue' ? 'attention' : d.status === 'paid' ? 'positive' : 'neutral'}>{d.status[0].toUpperCase() + d.status.slice(1)}</Badge>
+        {d.certainty === 'conditional' && <Badge tone="attention">Conditional income</Badge>}
         {d.changed.length > 0 && <Badge tone="neutral">Changed in forecast</Badge>}
         {d.conflicts.length > 0 && <Badge tone="attention">Source changed</Badge>}
       </div>
 
       <dl className="divide-y divide-line">
+        {d.incomeKind && <Row label="Income type">{INCOME_LABELS[d.incomeKind]}</Row>}
         <Row label={d.changed.includes('amount') ? 'Expected (your change)' : 'Expected'}><Amount value={sign * d.expectedAmount} currency={o.currency} /></Row>
         {(d.changed.includes('amount') || d.sourceAmount !== d.expectedAmount) && <Row label="From the source"><Amount value={sign * d.sourceAmount} currency={o.currency} /></Row>}
         {d.paidAmount > 0 && <Row label="Already paid"><Amount value={d.paidAmount} currency={o.currency} /></Row>}

@@ -1,3 +1,4 @@
+import ScheduledIncomeFields from './ScheduledIncomeFields';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { Account, BillPayment, Category, RecurrenceFrequency, RecurringTransaction, WeekendAdjustment, Transaction } from '../types';
@@ -516,6 +517,8 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
             if (!draft.merchant && draft.description) update({ merchant: draft.description });
           }}
         />
+
+        {draft.type === 'income' && <ScheduledIncomeFields value={draft.incomeDetails} onChange={incomeDetails => update({ incomeDetails })} />}
 
         {/* Recurrence schedule settings for recurring items */}
         {!isBill && (

@@ -268,7 +268,14 @@ export type EnableBankingLinkPayload =
   | { linkedAccountId: string; syncStartDate: string }
   | { newAccount: Omit<Account, 'id'>; syncStartDate: string };
 
+export type ScheduledIncomeKind = 'salary' | 'bonus' | 'holiday-pay' | 'additional-salary' | 'benefit' | 'reimbursement' | 'rent' | 'refund' | 'dividend' | 'sale-proceeds' | 'credited-interest';
+export interface ScheduledIncomeDetails {
+  kind?: ScheduledIncomeKind;
+  conditional?: boolean;
+}
+
 export interface RecurringTransaction {
+  incomeDetails?: ScheduledIncomeDetails;
   id: string;
   accountId: string; // from account for transfers
   toAccountId?: string; // to account for transfers
@@ -831,6 +838,7 @@ export interface AppPreferences {
 export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
 
 export interface BillPayment {
+  incomeDetails?: ScheduledIncomeDetails;
   /** Derived legacy tax amount whose currency has not been confirmed. */
   currencyUnverified?: boolean;
   /** Display history for a linked ledger payment that stopped covering this bill. */
