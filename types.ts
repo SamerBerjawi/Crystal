@@ -831,6 +831,8 @@ export interface AppPreferences {
 export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
 
 export interface BillPayment {
+  /** Display history for a linked ledger payment that stopped covering this bill. */
+  reopeningReason?: 'deleted' | 'reversed' | 'coverage-reduced';
   id: string;
   description: string;
   amount: number; // positive for deposit, negative for payment

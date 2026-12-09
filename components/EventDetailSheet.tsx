@@ -88,6 +88,7 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
         {balanceAfter !== undefined && !isClosed && <Row label="Balance after (selected accounts)"><Amount value={balanceAfter} currency={getMainCurrency()} /></Row>}
       </dl>
 
+      {!isClosed && d.reopeningReason && <p className="type-caption mt-3 text-muted">{d.reopeningReason}</p>}
       {(d.changed.length > 0 || d.reason) && (
         <p className="type-caption mt-3 text-muted">
           Changed in the forecast only{d.changedAt ? ` on ${new Date(d.changedAt).toLocaleDateString()}` : ''}{d.reason ? `: ${d.reason}` : ''}. The {o.source === 'recurring' ? 'series' : 'source record'} and your transactions are unchanged.

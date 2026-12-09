@@ -3,7 +3,7 @@ import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import warrantMatching from '../server/src/warrantBillMatches';
 import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, Transaction, Warrant } from '../types';
 import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
-import { asOfAccountBalance, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
+import { asOfAccountBalance, collectReversedTransactionIds, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
 import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
 
 /*
@@ -916,6 +916,7 @@ export const reconcileLinkedObligationsOnTxChange = (
     preAllocatedTxIds: new Set([...loan.allocatedTxIds, ...card.allocatedTxIds]),
     preAllocatedTransferIds: new Set([...loan.allocatedTransferIds, ...card.allocatedTransferIds]),
   });
+  const reversed = collectReversedTransactionIds(transactions);
   const updates = new Map<BillPayment, BillPayment>();
   const termUpdates = new Map<string, BillPayment>();
   const stored = new Set(bills);
@@ -932,8 +933,16 @@ export const reconcileLinkedObligationsOnTxChange = (
     if (status !== bill.status || paidAmount !== bill.paidAmount || resolvedDate !== bill.resolvedDate || kept.length !== links.length) {
       const { linkedTransactionIds: _previous, ...rest } = bill;
       const updated: BillPayment = { ...rest, status, paidAmount, resolvedDate, linkedTransactionId: kept[0], ...(kept.length > 1 ? { linkedTransactionIds: kept.slice(1) } : {}) };
-      if (stored.has(bill)) updates.set(bill, updated);
-      else termUpdates.set(bill.id, updated);
+      if (stored.has(bill)) {
+        const previousPaid = bill.status === 'paid' ? Math.abs(bill.amount) : bill.paidAmount ?? 0;
+        if (status === 'paid') updated.reopeningReason = undefined;
+        else if ((allocation?.allocatedAmount ?? 0) < previousPaid) {
+          if (links.some(id => deleted.has(id))) updated.reopeningReason = 'deleted';
+          else if (links.some(id => reversed.has(id) || byId.get(id)?.isReversed)) updated.reopeningReason = 'reversed';
+          else updated.reopeningReason = 'coverage-reduced';
+        }
+        updates.set(bill, updated);
+      } else termUpdates.set(bill.id, updated);
     }
   }
   const nextBills = bills.map(b => updates.get(b) ?? b);

@@ -263,3 +263,20 @@ test('P2-03 preview reflects a partial match without booking the payment twice o
   assert.equal(target.linkedTransactionId, undefined);
   assert.equal(data.transactions.length, 1);
 });
+
+test('P2-03 a reopened bill explains deletion, reversal or a reduced ledger payment', async () => {
+  const { describeOccurrence } = await import('../../utils/eventDetail');
+  const settled = bill({ status: 'paid', linkedTransactionId: 'original' });
+  const original = pay('original', 100, '2026-12-07');
+  for (const [transactions, deleted, explanation] of [
+    [[], [original.id], 'A linked payment was deleted.'],
+    [[{ ...original, isReversed: true }], [], 'A linked payment was reversed.'],
+    [[{ ...original, amount: -40 }], [], 'The linked ledger payments now cover less of this bill.'],
+  ] as const) {
+    const next = reconcileLinkedObligationsOnTxChange([settled], [], [...transactions], deleted, [chk], TODAY).bills[0];
+    assert.equal(describeOccurrence(build([next], [...transactions])[0]).reopeningReason, explanation);
+  }
+  const partial = reconcileLinkedObligationsOnTxChange([settled], [], [{ ...original, amount: -40 }], [], [chk], TODAY).bills[0];
+  const restored = reconcileLinkedObligationsOnTxChange([partial], [], [original], [], [chk], TODAY).bills[0];
+  assert.equal(describeOccurrence(build([restored], [original])[0]).reopeningReason, undefined);
+});

@@ -1,3 +1,4 @@
+import type { BillPayment } from '../types';
 import { occurrenceDates, owningAccountId, type Occurrence, type OccurrenceDates } from './scheduleModel';
 
 /**
@@ -17,6 +18,7 @@ export interface EventDetail {
   expectedAmount: number;
   /** Already settled by linked transactions. */
   paidAmount: number;
+  reopeningReason?: string;
   /** Fields the user changed in the forecast only. */
   changed: ('amount' | 'date' | 'account')[];
   changedAt?: string;
@@ -39,6 +41,12 @@ const SOURCE_LABEL: Record<Occurrence['source'], string> = {
   property: 'Property cost',
 };
 
+const REOPENING_REASON: Record<NonNullable<BillPayment['reopeningReason']>, string> = {
+  deleted: 'A linked payment was deleted.',
+  reversed: 'A linked payment was reversed.',
+  'coverage-reduced': 'The linked ledger payments now cover less of this bill.',
+};
+
 export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string) => string | undefined): EventDetail => {
   const dates = occurrenceDates(o, transactionDate);
   const ov = o.override;
@@ -57,6 +65,7 @@ export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string)
     sourceAmount: o.sourceValues?.amount ?? o.originalAmount ?? o.amount,
     expectedAmount: o.amount,
     paidAmount: o.allocatedAmount ?? 0,
+    reopeningReason: o.bill?.reopeningReason ? REOPENING_REASON[o.bill.reopeningReason] : undefined,
     changed: [
       ...(ov?.amount !== undefined ? ['amount' as const] : []),
       ...(ov?.date ? ['date' as const] : []),

@@ -50,11 +50,11 @@ export const restoreOf = <T extends object>(original: T, changed: T): T => ({
   ...original,
 }) as T;
 
-export const explicitBillLinks = (bill: BillPayment): BillPayment => ({ linkedTransactionId: undefined, linkedTransactionIds: undefined, paidAmount: undefined, resolvedDate: undefined, ...bill });
+export const explicitBillLinks = (bill: BillPayment): BillPayment => ({ linkedTransactionId: undefined, linkedTransactionIds: undefined, paidAmount: undefined, resolvedDate: undefined, reopeningReason: undefined, ...bill });
 
 /** The bill with `txId` added to its payments, and its status, paid amount and date as the Ledger now settles them. */
 export const linkBillPayment = (bill: BillPayment, txId: string, transactions: Transaction[], accounts: Account[], today: Date): BillPayment => {
-  const next = withLinks(bill, [...billLinkIds(bill).filter(id => id !== txId), txId]);
+  const next = withLinks({ ...bill, reopeningReason: undefined }, [...billLinkIds(bill).filter(id => id !== txId), txId]);
   return explicitBillLinks(reconcileLinkedObligationsOnTxChange([next], [], transactions, [], accounts, today).bills[0]);
 };
 
@@ -62,7 +62,8 @@ export const linkBillPayment = (bill: BillPayment, txId: string, transactions: T
 export const unlinkBillPayment = (bill: BillPayment, txId: string, transactions: Transaction[], accounts: Account[], today: Date): BillPayment => {
   const links = billLinkIds(bill).filter(id => id !== txId);
   if (!links.length) {
-    return { ...bill, status: 'unpaid', linkedTransactionId: undefined, linkedTransactionIds: undefined, paidAmount: undefined, resolvedDate: undefined };
+    return { ...bill, status: 'unpaid', linkedTransactionId: undefined, linkedTransactionIds: undefined, paidAmount: undefined, resolvedDate: undefined, reopeningReason: undefined };
   }
-  return explicitBillLinks(reconcileLinkedObligationsOnTxChange([withLinks(bill, links)], [], transactions, [], accounts, today).bills[0]);
+  const next = reconcileLinkedObligationsOnTxChange([withLinks(bill, links)], [], transactions, [], accounts, today).bills[0];
+  return explicitBillLinks({ ...next, reopeningReason: undefined });
 };
