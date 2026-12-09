@@ -181,12 +181,12 @@ Each task below is mandatory unless explicitly out of scope. Use the existing im
 
 ### Phase 4 — Accounts and Cash 3.0
 
-- [TODO] AT-401 — All Accounts Financial Position Command Center: accurate scoped assets, liabilities, net worth, liquid cash, reserved and unallocated cash, account counts and allocation. Preserve all active account groupings, investment account shells, attention strip and manual sort/grid/list preferences. Closed residual balances visible; current versus historical values labeled. No new bank difference attention.
-- [TODO] AT-402 — Ownership and inclusion: personal/joint/other household scopes, optional ownership shares (not assumed 50/50), distinguish access and economic ownership, deduplicate joint accounts in household totals. Separate display, analytics, net-worth and forecast inclusion. Preserve legacy settings via explicit mapping; enforce permissions server-side. Never expand data sharing from ownership labels alone.
-- [TODO] AT-403 — Cash & liquidity: effective booked balances, pending exposure, accessible/restricted funds, reserve and virtual goal allocation from Planning, credit separate. Account-level upcoming low point and transfer suggestions consume Planning forecast; no competing engine. Donor-account reserves and transfer delays respected, suggestions only. Budgets remain independent.
+- [PARTIAL — D-AT-08/ACC-01: a closed account with money left (or still owed) counts in the Accounts totals and has its own open 'Closed with a balance' group; closed accounts at zero stay folded under Closed. Open: Dashboard and Reports scope (follow the account picker), liquid/reserved/unallocated cash, allocation] AT-401 — All Accounts Financial Position Command Center: accurate scoped assets, liabilities, net worth, liquid cash, reserved and unallocated cash, account counts and allocation. Preserve all active account groupings, investment account shells, attention strip and manual sort/grid/list preferences. Closed residual balances visible; current versus historical values labeled. No new bank difference attention.
+- [PARTIAL — ACC-02: three separate choices per account, net worth / reports and spending / Safe to spend and forecasts (`inNetWorth`, `inReports`, `inForecast`), each falling back to the old `includeInAnalytics`, so untouched accounts behave as before; all 30 readers moved to `utils/accountScope.ts`; optional 'Your share (%)' scales net worth only (never assumed 50/50; the account keeps its full balance). Older app versions still read `includeInAnalytics`, which now follows reports. Not done: personal/joint/other household scopes, deduplicating a joint account two people both track (single-user data, no sharing here), TXN-17 category ids] AT-402 — Ownership and inclusion: personal/joint/other household scopes, optional ownership shares (not assumed 50/50), distinguish access and economic ownership, deduplicate joint accounts in household totals. Separate display, analytics, net-worth and forecast inclusion. Preserve legacy settings via explicit mapping; enforce permissions server-side. Never expand data sharing from ownership labels alone.
+- [PARTIAL — Cash tab shows card payments the bank hasn't booked yet ('Pending, not booked') next to the booked total, not in it; credit stays apart (Cards tab). Open: accessible/restricted funds, reserves and goal allocation from Planning, account-level low point from the Planning forecast] AT-403 — Cash & liquidity: effective booked balances, pending exposure, accessible/restricted funds, reserve and virtual goal allocation from Planning, credit separate. Account-level upcoming low point and transfer suggestions consume Planning forecast; no competing engine. Donor-account reserves and transfer delays respected, suggestions only. Budgets remain independent.
 - [TODO] AT-404 — Unified Account Workspace: type-specific hero, overview/activity/forecast/settings and applicable statement/loan/asset detail. Quick add, internal transfer record, sync, adjust balance, linked obligations and transaction review. Reuse global editors and shared services; no bank balance reconciliation tab. Preserve existing charts, money flow, day calendar and account-specific layouts. Stable links into Ledger and Planning.
 - [TODO] AT-405 — Savings account intelligence: effective-dated rate/credit schedule, accrual versus credited interest, restrictions, notice periods, optional explicit income forecast commitments. No automatic cash from accrued interest, no duplicate interest credit. Retain manual management and existing settings.
-- [TODO] AT-406 — Account lifecycle: hide, dormant, close, archive, reopen and explicit delete. Effective dates, dependency preview (balance, pending, transfer legs, bank mapping, card/loan relationships, goals, subscriptions and commitments), preserve history, resolve or explicitly handle dependencies. No silent zeroing or cascade deletion; authorization and recovery. Closing a residual balance is reviewable but not prohibited solely by bank discrepancy.
+- [PARTIAL — ACC-10: the delete dialog (Accounts, account page, Investments) lists the balance leaving your totals, what goes with it (transactions, schedules, bills), the other sides of its transfers that stay on their accounts as plain payments, and accounts, goals and a bank link that stop pointing at it; the delete does exactly that (before, transfer partners were left half-linked, settlement/loan/lease links dangled, and an account without a symbol could match unrelated investment rows). Open: dormant/archive states, effective close dates, recovery] AT-406 — Account lifecycle: hide, dormant, close, archive, reopen and explicit delete. Effective dates, dependency preview (balance, pending, transfer legs, bank mapping, card/loan relationships, goals, subscriptions and commitments), preserve history, resolve or explicitly handle dependencies. No silent zeroing or cascade deletion; authorization and recovery. Closing a residual balance is reviewable but not prohibited solely by bank discrepancy.
 
 ### Phase 5 — Cards and Loans 3.0
 
@@ -407,8 +407,8 @@ Next action:
 | 0 | GATE PASSED 2026-12-09 | Baseline, audit disposition and dependency ownership; D-AT-08..11 approved 2026-12-09 |
 | 1 | GATE PASSED 2026-12-09 (uncommitted) | 7 done, AT-108 partial with ACC-02/TXN-17 moved to Phase 4/7; see evidence log |
 | 2 | GATE PASSED (uncommitted; AT-204 staged backend commit and AT-206 XLSX/PDF wait for approval) | Provider stub and import/retry/concurrency fixtures |
-| 3 | GATE PASSED (scoped, uncommitted) | Ledger, allocation and queue workflows |
-| 4 | TODO | Account scope, lifecycle and liquidity |
+| 3 | GATE PASSED (scoped), committed 8c2c54f5 | Ledger, allocation and queue workflows |
+| 4 | IN PROGRESS (uncommitted) | Account scope, lifecycle and liquidity |
 | 5 | TODO | Card/loan allocation and schedule regressions |
 | 6 | TODO | Asset valuation and ownership semantics |
 | 7 | TODO | Rules/merchant simulation, privacy and locks |
@@ -554,4 +554,39 @@ Regression (chunks b + c + f, final build): desktop 90 pass / 9 skip / 1 fail, W
        (W35 "very long task title", fails the same way on main)
 Screenshots: docs/screenshots/accounts-transactions-3-0/phase3/*.jpg (80; new: queue-duplicate, detail-exchange, ledger-export-menu), reviewed
 Next action: commit on request; Phase 4
+```
+
+#### Phase 4 — checkpoint (2026-12-09, uncommitted on `feat/accounts-transactions-3-0`)
+
+```text
+Task ID / status: AT-401 PARTIAL (D-AT-08); AT-406 PARTIAL (ACC-10 delete preview and safe delete); ACC-03 fixed; AT-402..405 TODO; gate NOT passed
+Closed audit items: ACC-10 (delete preview + every link handled on purpose); ACC-01 (D-AT-08 residual balances); ACC-03
+       (a dated valuation moves today's value only when it is the latest up to today)
+Fixed in passing: deleting an account without a symbol filtered investment rows and warrants by `undefined`
+Binding decisions: no bank-balance check; nothing deleted or unlinked that the dialog didn't list; closing stays the
+       history-keeping option
+Tests: npm run lint pass; npm test 968 / 953 pass / 0 fail / 15 todo (new: accountDeletion A42-A44);
+       chunk-b-accounts-banking/at3-phase4.spec.ts 2 tests, desktop and mobile pass
+Regression (chunks b + c + f, final build): desktop 93 pass / 10 skip / 0 fail; mobile 78 pass / 24 skip / 1 fail
+       (W35 "very long task title", fails the same way on main)
+Screenshots: docs/screenshots/accounts-transactions-3-0/phase4/*.jpg (12: account-delete-preview, accounts-closed-with-balance), reviewed
+Next action: AT-402 ownership and inclusion (ACC-02), AT-403 cash and liquidity, AT-404 workspace, AT-405 savings
+```
+
+#### Phase 4 — checkpoint 2 (2026-12-09, uncommitted on `feat/accounts-transactions-3-0`)
+
+```text
+Task ID / status: AT-401, AT-402, AT-403, AT-406 PARTIAL; AT-404, AT-405 TODO; gate NOT passed
+Closed audit items: ACC-02 (separate net-worth / reports / forecast inclusion, legacy flag mapped explicitly)
+Added: `Account.inNetWorth/inReports/inForecast/ownershipShare` (additive; server schema passes them through);
+       Cash tab 'Pending, not booked'
+Noted: on the Cash tab the total includes a closed account with money left (D-AT-08) while the 'Where your money sits'
+       bar shows open accounts only; align when AT-401 is finished
+Binding decisions: no bank-balance check; an ownership share changes only your net worth, never who sees what;
+       budgets untouched
+Tests: npm run lint pass; npm test 970 / 955 pass / 0 fail / 15 todo (new: accountScope A45-A46); at3-phase4.spec.ts 3 tests, desktop and mobile pass
+Regression (chunks b + c + f, final build): desktop 94 pass / 10 skip / 0 fail; mobile 79 pass / 24 skip / 1 fail
+       (W35 "very long task title", fails the same way on main)
+Screenshots: docs/screenshots/accounts-transactions-3-0/phase4/*.jpg (24; new: accounts-cash-pending, account-form-counts-in), reviewed
+Next action: AT-405 savings interest, AT-404 account workspace, rest of AT-401/403/406, then the Phase 4 gate
 ```

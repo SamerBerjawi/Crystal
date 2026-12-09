@@ -8,6 +8,7 @@ import { ASSET_TYPES, DEBT_TYPES, LIQUID_ACCOUNT_TYPES } from './constants';
 import { v4 as uuidv4 } from 'uuid';
 import Big from 'big.js';
 import { warnIgnored } from './utils/logging';
+import { countsIn, ownedFraction } from './utils/accountScope';
 
 // Setup to avoid scientific notation for typical business figures
 Big.NE = -10;
@@ -510,7 +511,7 @@ export function calculateAccountTotals(
     loanPaymentOverrides: LoanPaymentOverrides = {},
     options: BalanceOptions = {}
 ) {
-    const analyticsAccounts = accounts.filter(acc => acc.includeInAnalytics ?? true);
+    const analyticsAccounts = accounts.filter(acc => countsIn(acc, 'netWorth'));
     const txsByAccount = new Map<string, Transaction[]>();
     for (const tx of transactions) {
         const list = txsByAccount.get(tx.accountId);
@@ -523,7 +524,8 @@ export function calculateAccountTotals(
     let creditCardDebt = 0;
 
     analyticsAccounts.forEach(acc => {
-        const native = resolveAccountBalance(acc, txsByAccount.get(acc.id) || [], loanPaymentOverrides, options);
+        // AT-402: only your share of a shared account counts in net worth.
+        const native = resolveAccountBalance(acc, txsByAccount.get(acc.id) || [], loanPaymentOverrides, options) * ownedFraction(acc);
         const { asset, debt } = classifyAccountBalanceMain(acc, native, options.rates);
         totalAssets = safeAdd(totalAssets, asset);
         totalDebt = safeAdd(totalDebt, debt);

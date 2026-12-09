@@ -1,5 +1,6 @@
 
 import React, { useMemo, useState, Suspense } from 'react';
+import AccountDeletePreview from '../components/accounts/AccountDeletePreview';
 import { Account, Transaction, DisplayTransaction, ScheduledPayment, MileageLog, EnableBankingConnection, EnableBankingAccount, EnableBankingSyncOptions, AssetClosureDetails } from '../types';
 import { convertCurrency, parseLocalDate, toLocalISOString } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
@@ -17,6 +18,7 @@ import EnableBankingSyncModal from '../components/EnableBankingSyncModal';
 import { toast } from 'sonner';
 import PageSkeleton from '../components/PageSkeleton';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { valueAfterValuationChange } from '../utils/accountDetailModel';
 
 const AccountPanels = lazyWithRetry(() => import('../components/AccountPanels'));
 
@@ -149,7 +151,8 @@ const AccountDetail: React.FC<{
 
         saveAccount({
             ...account,
-            balance: newValue,
+            // ACC-03: a dated valuation only moves today's value when it is the latest one up to today.
+            balance: valueAfterValuationChange(account.priceHistory || [], updatedHistory, account.balance, toLocalISOString(new Date())),
             priceHistory: updatedHistory
         });
         setValuationModalOpen(false);
@@ -157,11 +160,9 @@ const AccountDetail: React.FC<{
 
     const handleDeleteValuation = (date: string) => {
         const updatedHistory = (account.priceHistory || []).filter(h => h.date !== date);
-        const lastEntry = updatedHistory.length > 0 ? [...updatedHistory].sort((a,b) => a.date.localeCompare(b.date))[updatedHistory.length - 1] : null;
-
         saveAccount({
             ...account,
-            balance: lastEntry ? lastEntry.price : (account.purchasePrice || account.balance),
+            balance: valueAfterValuationChange(account.priceHistory || [], updatedHistory, account.balance, toLocalISOString(new Date()), account.purchasePrice || account.balance),
             priceHistory: updatedHistory
         });
     };
@@ -410,7 +411,7 @@ const AccountDetail: React.FC<{
                     setCurrentPage('Accounts');
                 }}
                 title={`Delete ${account.name}?`}
-                message="This permanently removes the account and all its transactions. You can't undo it."
+                message={<AccountDeletePreview account={account} bankLinked={!!enableBankingLink} />}
                 confirmLabel="Delete account"
                 requireText={account.name}
                 isDestructive

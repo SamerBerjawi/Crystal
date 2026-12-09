@@ -1,0 +1,122 @@
+/**
+ * Accounts & Transactions 3.0 Phase 4 on a real backend, synthetic data only.
+ * - AT-406 (ACC-10): deleting an account says what goes, what stays and what is unlinked, then does exactly that.
+ * - AT-401 (D-AT-08): a closed account with money left gets its own group and counts in the totals.
+ */
+import { test, expect, goTo, serverData, waitForSave } from '../fixtures/test';
+import type { Page } from '@playwright/test';
+
+type User = Parameters<typeof serverData>[0];
+
+const ACCOUNTS = [
+  { id: 'qa-old', name: 'QA Old Savings', type: 'Savings', balance: 250, currency: 'EUR' },
+  { id: 'qa-card', name: 'QA Card', type: 'Credit Card', balance: 0, currency: 'EUR', settlementAccountId: 'qa-old', creditLimit: 1000 },
+  { id: 'qa-closed', name: 'QA Closed Savings', type: 'Savings', balance: 120, currency: 'EUR', status: 'closed' },
+  { id: 'qa-joint', name: 'QA Joint Savings', type: 'Savings', balance: 1000, currency: 'EUR' },
+];
+const TRANSACTIONS = [
+  { id: 'qa-out', accountId: 'qa-old', date: '2026-11-02', description: 'QA move', amount: -50, currency: 'EUR', type: 'expense', category: 'Transfer', transferId: 'qa-t' },
+  { id: 'qa-in', accountId: 'acc-checking', date: '2026-11-02', description: 'QA move', amount: 50, currency: 'EUR', type: 'income', category: 'Transfer', transferId: 'qa-t' },
+  { id: 'qa-pending', accountId: 'acc-checking', date: '2026-12-08', description: 'QA pending coffee', amount: -4.2, currency: 'EUR', type: 'expense', category: 'Coffee', isPending: true },
+  { id: 'qa-own', accountId: 'qa-old', date: '2026-11-03', description: 'QA interest', amount: 1.5, currency: 'EUR', type: 'income', category: 'Interest' },
+];
+
+async function seed(user: User) {
+  const data = await serverData(user);
+  const res = await user.api.post('/api/data', { data: { partial: true, data: { accounts: [...data.accounts, ...ACCOUNTS], transactions: [...data.transactions, ...TRANSACTIONS] }, previousUpdatedAt: data.lastUpdatedAt } });
+  expect(res.status(), await res.text()).toBe(200);
+}
+
+async function accountAction(page: Page, name: RegExp) {
+  // Wide screens show the action; narrower ones keep it under More actions.
+  await page.getByRole('button', { name: /more actions/i }).or(page.getByRole('button', { name }).first()).first().waitFor();
+  const direct = page.getByRole('button', { name }).first();
+  if (await direct.isVisible()) return direct.click();
+  await page.getByRole('button', { name: /more actions/i }).first().click();
+  return page.getByRole('menuitem', { name }).click();
+}
+
+async function openDelete(page: Page) {
+  await goTo(page, '/accounts/qa-old');
+  await accountAction(page, /^edit$/i);
+  await page.getByRole('button', { name: /^delete$/i }).click();
+}
+
+test('AT-406 delete preview lists what goes and stays; the other side of a transfer and links survive as described', async ({ authedPage: page, user }) => {
+  await seed(user);
+  await openDelete(page);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/Removed with it:.*2 transactions/)).toBeVisible();
+  await expect(dialog.getByText(/1 transfer stays on Everyday Checking as ordinary payments/)).toBeVisible();
+  await expect(dialog.getByText(/QA Card will no longer be linked to it/)).toBeVisible();
+  await page.locator('#confirm-input').fill('QA Old Savings');
+  const saved = waitForSave(page);
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  expect((await saved).status()).toBe(200);
+  await expect.poll(async () => {
+    const data = await serverData(user);
+    const kept = data.transactions.find((t: { id: string }) => t.id === 'qa-in');
+    return [
+      data.accounts.some((a: { id: string }) => a.id === 'qa-old'),
+      data.transactions.some((t: { accountId: string }) => t.accountId === 'qa-old'),
+      kept?.amount, kept?.transferId ?? null,
+      data.accounts.find((a: { id: string }) => a.id === 'qa-card')?.settlementAccountId ?? null,
+    ];
+  }).toEqual([false, false, 50, null, null]);
+});
+
+test('AT-401 a closed account with money left has its own group, apart from closed ones at zero', async ({ authedPage: page, user }) => {
+  await seed(user);
+  await goTo(page, '/accounts');
+  const group = page.locator('main section').filter({ has: page.getByRole('heading', { name: 'Closed with a balance' }) });
+  await expect(group.getByText('QA Closed Savings')).toBeVisible();
+});
+
+test('AT-402/403 separate inclusion switches and a share change only net worth; Cash shows pending apart', async ({ authedPage: page, user }) => {
+  await seed(user);
+  await goTo(page, '/accounts/qa-joint');
+  await accountAction(page, /^edit$/i);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('switch', { name: 'Net worth' })).toBeChecked();
+  const forecast = dialog.getByRole('switch', { name: 'Safe to spend and forecasts' });
+  await forecast.focus();
+  await page.keyboard.press('Space');
+  await expect(forecast).not.toBeChecked();
+  await dialog.getByLabel('Your share (%)').fill('50');
+  const saved = waitForSave(page);
+  await dialog.getByRole('button', { name: /^save/i }).last().click();
+  expect((await saved).status()).toBe(200);
+  await expect.poll(async () => {
+    const joint = (await serverData(user)).accounts.find((a: { id: string }) => a.id === 'qa-joint');
+    return [joint?.inNetWorth, joint?.inReports, joint?.inForecast, joint?.ownershipShare, joint?.balance];
+  }).toEqual([true, true, false, 50, 1000]);
+  await goTo(page, '/accounts?tab=accounts');
+  await expect(page.getByText('Pending, not booked')).toBeVisible();
+});
+
+// Opt-in visual evidence: AT3_SHOTS=<folder>
+test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
+  const dir = process.env.AT3_SHOTS;
+  test.skip(!dir || (page.viewportSize()?.width ?? 0) < 1024, 'set AT3_SHOTS to a folder to capture screenshots');
+  test.setTimeout(Number(process.env.AT3_SHOTS_TIMEOUT ?? 600_000));
+  await seed(user);
+  const settle = () => page.waitForTimeout(700);
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const width of [375, 768, 1440]) {
+      await page.setViewportSize({ width, height: width < 768 ? 812 : 900 });
+      const shot = (name: string) => page.screenshot({ path: `${dir}/${name}-${width}-${scheme}.png` });
+      await openDelete(page); await settle(); await shot('account-delete-preview');
+      await page.keyboard.press('Escape'); await settle();
+      await goTo(page, '/accounts');
+      await page.getByRole('heading', { name: 'Closed with a balance' }).evaluate(el => el.scrollIntoView({ block: 'center' }));
+      await settle(); await shot('accounts-closed-with-balance');
+      await goTo(page, '/accounts?tab=accounts'); await page.getByText('Pending, not booked').first().waitFor(); await settle(); await shot('accounts-cash-pending');
+      await goTo(page, '/accounts/qa-joint');
+      await accountAction(page, /^edit$/i);
+      await page.getByRole('dialog').getByLabel('Your share (%)').evaluate(el => el.scrollIntoView({ block: 'center' }));
+      await settle(); await shot('account-form-counts-in');
+      await page.keyboard.press('Escape'); await settle();
+    }
+  }
+});

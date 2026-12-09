@@ -2270,3 +2270,23 @@ export function buildSpareChangeGamification(
     projectedYearlySavings,
   };
 }
+
+/**
+ * ACC-03: today's value after a valuation is added or removed. It changes only when the latest valuation dated today or
+ * earlier changes; an older or future-dated entry joins the history and leaves today's value alone (including a value
+ * you set without a history entry). When the latest one is removed and none is left, `fallback` stands.
+ */
+export const valueAfterValuationChange = (
+  before: readonly { date: string; price: number }[],
+  after: readonly { date: string; price: number }[],
+  current: number,
+  today: string,
+  fallback = current,
+): number => {
+  const latest = (history: readonly { date: string; price: number }[]) =>
+    [...history].filter(entry => entry.date.slice(0, 10) <= today).sort((a, b) => a.date.localeCompare(b.date)).pop();
+  const was = latest(before);
+  const now = latest(after);
+  if (was?.date === now?.date && was?.price === now?.price) return current;
+  return now ? now.price : fallback;
+};

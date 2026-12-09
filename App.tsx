@@ -82,6 +82,7 @@ import { fetchEcbRates } from './src/services/exchangeRates';
 import { currenciesInUse } from './utils/currencies';
 import { saveDevCache, loadDevCache, clearDevCache } from './utils/browserCache';
 import { warnIgnored } from './utils/logging';
+import { accountIdsIn } from './utils/accountScope';
 import { startPrivacyMask } from './utils/privacyMask';
 
 const LOCK_CHANNEL = 'crystal-lock';
@@ -1157,7 +1158,7 @@ const App: React.FC = () => {
 
     const nowDate = new Date();
     const monthPrefix = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
-    const analyticsAccountIds = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
+    const analyticsAccountIds = accountIdsIn(accounts, 'reports');
     const monthExpenses = transactions.filter(tx =>
       tx.type === 'expense' &&
       !tx.transferId &&

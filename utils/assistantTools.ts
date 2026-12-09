@@ -15,6 +15,7 @@ import { subscriptionAudit } from './subscriptionAudit';
 import { buildNetWorthBridge } from './netWorthBridge';
 import { comparePlans } from './debtPlan';
 import { debtsFromAccounts } from './debtPlanInputs';
+import { countsIn } from './accountScope';
 import { detectHomeCountry, detectTrips } from './trips';
 
 /*
@@ -139,7 +140,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
   const { accounts, transactions, today } = data;
   const currency = getMainCurrency();
   const showAdjustments = data.preferences.showBalanceAdjustments ?? true;
-  const analyticsAccounts = accounts.filter(account => account.status !== 'closed' && (account.includeInAnalytics ?? true));
+  const analyticsAccounts = accounts.filter(account => account.status !== 'closed' && countsIn(account, 'reports'));
   const analyticsIds = new Set(analyticsAccounts.map(account => account.id));
   const scoped = analyticsIds.size === 0 ? [] : transactions.filter(tx => analyticsIds.has(tx.accountId));
   const earliest = transactions.reduce<string | undefined>((min, tx) => (!min || tx.date < min ? tx.date : min), undefined);
@@ -255,7 +256,10 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
             name: a.name, type: a.type, currency: a.currency,
             balance: round2(bal), balance_display: formatCurrency(round2(bal), a.currency),
             balance_main: round2(mainBal), balance_main_display: money(mainBal),
-            counts_in_analytics: a.includeInAnalytics ?? true,
+            counts_in_analytics: countsIn(a, 'reports'),
+            counts_in_net_worth: countsIn(a, 'netWorth'),
+            counts_in_forecast: countsIn(a, 'forecast'),
+            ...(a.ownershipShare ? { ownership_share_percent: a.ownershipShare } : {}),
           };
         });
         return { currency, count: rows.length, accounts: rows, summary: `${count(rows.length, 'open account')}.` };

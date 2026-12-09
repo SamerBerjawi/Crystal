@@ -210,6 +210,12 @@ export interface Account {
 
   isPrimary?: boolean;
   includeInAnalytics?: boolean;
+  /** AT-402: separate inclusion; each unset value falls back to includeInAnalytics (utils/accountScope.ts). */
+  inNetWorth?: boolean;
+  inReports?: boolean;
+  inForecast?: boolean;
+  /** Your part of the account, 1-100 percent; unset means all of it. Scales net worth only. */
+  ownershipShare?: number;
   sureId?: string;
   status?: 'open' | 'closed';
   closureDetails?: AssetClosureDetails;

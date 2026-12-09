@@ -1,5 +1,6 @@
 import { useLocalDay } from '../hooks/useLocalDay';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import AccountDeletePreview from '../components/accounts/AccountDeletePreview';
 import { toast } from 'sonner';
 import type { Account, Currency, HoldingSummary, HoldingsOverview, InvestmentTransaction, PriceHistoryEntry, SmartPriceBinding, Transaction, Warrant } from '../types';
 import { CURRENCY_OPTIONS } from '../constants';
@@ -734,7 +735,7 @@ const Investments: React.FC<InvestmentsProps> = ({
         onClose={() => setAccountToDelete(null)}
         onConfirm={() => { if (accountToDelete) deleteAccount(accountToDelete.id); setAccountToDelete(null); }}
         title={`Delete ${accountToDelete?.name ?? 'this account'}?`}
-        message="This deletes the account and its history. You can't undo it."
+        message={accountToDelete ? <AccountDeletePreview account={accountToDelete} /> : undefined}
         confirmLabel="Delete"
         isDestructive
       />

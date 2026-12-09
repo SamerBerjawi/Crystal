@@ -30,6 +30,7 @@ import { getCategoryDetails } from '../utils/categories';
 import { buildEffectiveMerchantLogoOverrides, getAccountBrandfetchUrl, getMerchantLogoUrl } from '../utils/brandfetch';
 import { LineSparkline, useSparklineHover } from '../src/components/charts';
 import { cn } from '../lib/utils';
+import { accountIdsIn } from '../utils/accountScope';
 
 const LEGACY_VIEWS_KEY = 'reports.savedViews.v1';
 
@@ -264,7 +265,7 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
 
   const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
   const analyticsAccountIds = useMemo(
-    () => new Set(accounts.filter(acc => acc.includeInAnalytics ?? true).map(acc => acc.id)),
+    () => accountIdsIn(accounts, 'reports'),
     [accounts]
   );
   const scopedTransactions = useMemo(

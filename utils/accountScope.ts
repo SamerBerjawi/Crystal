@@ -1,0 +1,26 @@
+import type { Account } from '../types';
+
+/*
+ * What an account counts in (AT-402, ACC-02). Three separate choices, each falling back to the older single switch
+ * (`includeInAnalytics`), so an account you never touched behaves exactly as before:
+ * - net worth: Accounts and Dashboard totals, net-worth history, FIRE;
+ * - reports: spending, income and other figures worked out from its transactions;
+ * - forecast: Safe to spend and other looks ahead.
+ * `ownershipShare` (1-100, unset = all of it) scales only net worth; the account's own balance stays the full amount.
+ * Nothing about who can see the data changes: this is your own accounting, not sharing.
+ */
+export type AccountScope = 'netWorth' | 'reports' | 'forecast';
+const FIELD = { netWorth: 'inNetWorth', reports: 'inReports', forecast: 'inForecast' } as const;
+
+export const countsIn = (account: Pick<Account, 'includeInAnalytics' | 'inNetWorth' | 'inReports' | 'inForecast'>, scope: AccountScope): boolean =>
+  account[FIELD[scope]] ?? account.includeInAnalytics ?? true;
+
+/** The part of the account that is yours, as a fraction. Unset or out of range is all of it (never assumed 50/50). */
+export const ownedFraction = (account: Pick<Account, 'ownershipShare'>): number => {
+  const share = account.ownershipShare;
+  return typeof share === 'number' && share > 0 && share < 100 ? share / 100 : 1;
+};
+
+/** Ids of accounts counted in one scope, for the many places that filter transactions by account. */
+export const accountIdsIn = (accounts: readonly Account[], scope: AccountScope) =>
+  new Set(accounts.filter(account => countsIn(account, scope)).map(account => account.id));

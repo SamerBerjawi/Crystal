@@ -16,6 +16,7 @@ import { Menu, PointerMenu, type MenuAction } from '../ui/Menu';
 import { IconButton } from '../ui/Actions';
 import { Amount } from '../ui/Money';
 import { cn } from '../../lib/utils';
+import { countsIn } from '../../utils/accountScope';
 import { Board, Donut, Section } from './charts';
 
 const GROUP_COLOR: Record<HubGroup, string> = {
@@ -52,13 +53,13 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
   const toDisplay = (value: number) => convertCurrency(value, main, preferredCurrency, conversionRates);
 
   const open = useMemo(() => accounts.filter(account => account.status !== 'closed'), [accounts]);
-  const counted = useMemo(() => open.filter(account => account.includeInAnalytics ?? true), [open]);
+  const counted = useMemo(() => open.filter(account => countsIn(account, 'netWorth')), [open]);
   const balances = useMemo(() => new Map(open.map(account => [account.id, computeAccountDisplayBalance(account, transactionsByAccount[account.id] || [], loanPaymentOverrides, { conversionRates })])), [open, transactionsByAccount, loanPaymentOverrides, conversionRates]);
   const inMain = (account: Account) => toDisplay(convertToMain(balances.get(account.id) ?? 0, account.currency, conversionRates));
 
   const history = useMemo(() => {
     const splitParents = collectSplitParentIds(transactions);
-    const items = accounts.filter(account => account.includeInAnalytics ?? true).map(account => ({
+    const items = accounts.filter(account => countsIn(account, 'netWorth')).map(account => ({
       account,
       todayBalance: balances.get(account.id) ?? account.balance,
       amounts: toDatedAmounts((transactionsByAccount[account.id] || []).filter(tx => !isRestatedForBalance(tx, splitParents)), tx => effectiveBalanceEffect(tx, account, conversionRates)),
@@ -80,7 +81,7 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
     });
     return HUB_GROUPS.filter(group => map.has(group.id)).map(group => {
       const list = map.get(group.id)!;
-      const total = list.filter(account => account.includeInAnalytics ?? true).reduce((sum, account) => sum + inMain(account), 0);
+      const total = list.filter(account => countsIn(account, 'netWorth')).reduce((sum, account) => sum + inMain(account), 0);
       return { ...group, accounts: list, total };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

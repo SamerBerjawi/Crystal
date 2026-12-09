@@ -20,6 +20,7 @@ import {
 } from '../utils';
 import { computeVehicleAccountMetrics } from './accountDetailModel';
 import { formatShortDate } from './dateFormat';
+import { countsIn } from './accountScope';
 
 export interface AccountsModelOptions {
   conversionRates?: Partial<Record<Currency, number>>;
@@ -254,7 +255,7 @@ export const computePortfolio90dTrends = (
   const endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const rates = options.conversionRates as Record<string, number> | undefined;
 
-  const includedAccounts = openAccounts.filter((acc) => acc.includeInAnalytics ?? true);
+  const includedAccounts = openAccounts.filter((acc) => countsIn(acc, 'netWorth'));
   const txsByAccount: Record<string, Transaction[]> = {};
   analyticsTransactions.forEach((tx) => {
     (txsByAccount[tx.accountId] = txsByAccount[tx.accountId] || []).push(tx);
@@ -524,7 +525,7 @@ export const computeAccountsHeroModel = (
 ): AccountsHeroModel => {
   const visible = getVisibleAccountsForAccountsPage(accounts);
   const open = visible.filter((a) => a.status !== 'closed');
-  const analyticsOpen = open.filter((a) => a.includeInAnalytics ?? true);
+  const analyticsOpen = open.filter((a) => countsIn(a, 'netWorth'));
   const analyticsIds = new Set(analyticsOpen.map((a) => a.id));
   const analyticsTxs = transactions.filter((t) => analyticsIds.has(t.accountId));
 
@@ -1109,7 +1110,7 @@ export const filterAndSortAccounts = (
     if (options.linkedOnly && options.linkedAccountIds && !options.linkedAccountIds.has(acc.id)) {
       return false;
     }
-    if (options.analyticsOnly && !(acc.includeInAnalytics ?? true)) {
+    if (options.analyticsOnly && !countsIn(acc, 'netWorth')) {
       return false;
     }
     if (q) {
@@ -1215,3 +1216,7 @@ export const accountsToCSV = (
   return arrayToCSV(rows);
 };
 
+
+/** D-AT-08: a closed account that still holds money (or still owes it) counts in net worth until it reaches zero. */
+export const isClosedWithBalance = (account: Pick<Account, 'status' | 'balance'>) =>
+  account.status === 'closed' && Math.abs(account.balance ?? 0) >= 0.005;

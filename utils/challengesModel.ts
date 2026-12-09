@@ -2,6 +2,7 @@ import { actualAnalyticsTransactions, economicLoanTransactions, isCorrection } f
 import type { Account, Budget, Category, FinancialGoal, InvestmentTransaction, LoanPaymentOverrides, Membership, Prediction, RecurringTransaction, BillPayment, Transaction, UserStats } from '../types';
 import { LIQUID_ACCOUNT_TYPES, DEBT_TYPES } from '../constants';
 import { calculateAccountTotals, convertCurrency, convertToEur, formatCurrency, getMainCurrency, generateAmortizationSchedule, parseLocalDate, toLocalISOString } from '../utils';
+import { countsIn } from './accountScope';
 import { categoryMatches } from './reportsModel';
 
 const eurOf = (amount: number, currency: Transaction['currency']) => convertToEur(amount, currency);
@@ -10,7 +11,7 @@ const isSpend = (tx: Transaction) => tx.type === 'expense' && !tx.transferId && 
 const openAccounts = (accounts: Account[]) => accounts.filter(account => account.status !== 'closed');
 
 export const analyticsOnly = (accounts: Account[], transactions: Transaction[]) => {
-  const included = accounts.filter(account => account.includeInAnalytics ?? true);
+  const included = accounts.filter(account => countsIn(account, 'reports'));
   const ids = new Set(included.map(account => account.id));
   return {
     accounts: included,

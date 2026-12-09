@@ -38,6 +38,7 @@ import { upsertEntity, removeEntityById } from '../utils/collection';
 import { withEditLocks } from '../utils/lockedFields';
 import { importUndo, markImportEdit } from '../utils/importReview';
 import { withRevision } from '../utils/transactionHistory';
+import { transactionsAfterAccountDelete, unlinkFromAccounts, unlinkFromBanks, unlinkFromGoals } from '../utils/accountDeletion';
 import { forgetDeleted, rememberDeleted } from '../utils/deletedSync';
 import { linkIssuesIntroduced } from '../utils/transactionLinks';
 import { applyBalanceChanges, applyTransactionChanges, expandDeletion, planTransactionChanges } from '../utils/transactionChanges';
@@ -310,20 +311,24 @@ export function useDomainCrudHandlers({
     const accountToDelete = accountsRef.current.find(acc => acc.id === accountId);
     if (!accountToDelete) return;
     const impactedRecurringIds = new Set(recurringTransactionsRef.current.filter(rt => rt.accountId === accountId || rt.toAccountId === accountId).map(rt => rt.id));
-    setAccounts(prev => prev.filter(acc => acc.id !== accountId).map(acc => {
-      if (acc.linkedAssetId === accountId) return { ...acc, linkedAssetId: undefined };
-      return acc;
-    }));
-    setTransactions(prev => prev.filter(tx => tx.accountId !== accountId));
-    setInvestmentTransactions(prev => prev.filter(tx => tx.symbol !== accountToDelete.symbol));
-    setWarrants(prev => prev.filter(w => w.isin !== accountToDelete.symbol));
-    setManualWarrantPrices(prev => { const { [accountToDelete.symbol || '']: _, ...rest } = prev; return rest; });
+    // AT-406: every link is handled on purpose (utils/accountDeletion.ts); the dialog listed them before you confirmed.
+    setAccounts(prev => unlinkFromAccounts(prev.filter(acc => acc.id !== accountId), accountId));
+    setTransactions(prev => transactionsAfterAccountDelete(accountId, prev));
+    setFinancialGoals(prev => unlinkFromGoals(prev, accountId));
+    setEnableBankingConnections(prev => unlinkFromBanks(prev, accountId));
+    // Only an account with a symbol owns investment rows and warrants (an empty symbol used to match unrelated rows).
+    const symbol = accountToDelete.symbol;
+    if (symbol) {
+      setInvestmentTransactions(prev => prev.filter(tx => tx.symbol !== symbol));
+      setWarrants(prev => prev.filter(w => w.isin !== symbol));
+      setManualWarrantPrices(prev => { const { [symbol]: _, ...rest } = prev; return rest; });
+    }
     setRecurringTransactions(prev => prev.filter(rt => rt.accountId !== accountId && rt.toAccountId !== accountId));
     if (impactedRecurringIds.size > 0) { setRecurringTransactionOverrides(prev => prev.filter(override => !impactedRecurringIds.has(override.recurringTransactionId))); }
     setBillsAndPayments(prev => prev.filter(bill => bill.accountId !== accountId));
     if (viewingAccountIdRef.current === accountId) { setViewingAccountId(null); setCurrentPage('Accounts'); }
     if (viewingHoldingSymbolRef.current === accountToDelete.symbol) { setViewingHoldingSymbol(null); setCurrentPage('Investments'); }
-  }, [setCurrentPage, setAccounts, setBillsAndPayments, setInvestmentTransactions, setManualWarrantPrices, setRecurringTransactionOverrides, setRecurringTransactions, setTransactions, setViewingAccountId, setViewingHoldingSymbol, setWarrants]);
+  }, [setCurrentPage, setAccounts, setBillsAndPayments, setInvestmentTransactions, setManualWarrantPrices, setRecurringTransactionOverrides, setRecurringTransactions, setTransactions, setViewingAccountId, setViewingHoldingSymbol, setWarrants, setFinancialGoals, setEnableBankingConnections]);
 
   const handleSaveTransaction = useCallback((
     transactionDataArray: (Omit<Transaction, 'id'> & { id?: string })[],

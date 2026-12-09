@@ -373,7 +373,19 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
       <Section title="Options">
         <div className="flex flex-col gap-2 md:col-span-2">
           {toggle('isPrimary', 'Primary account of this type')}
-          {toggle('includeInAnalytics', 'Include in net worth and reports')}
+          <p className="type-label text-ink">Counts in</p>
+          {toggle('inNetWorth', 'Net worth')}
+          {toggle('inReports', 'Reports and spending')}
+          {toggle('inForecast', 'Safe to spend and forecasts')}
+          <TextInput
+            label="Your share (%)"
+            help="For an account you share. Only this part counts in net worth; leave empty if it's all yours."
+            inputMode="decimal"
+            placeholder="100"
+            value={draft.ownershipShare}
+            onChange={ownershipShare => set({ ownershipShare })}
+            className="max-w-48"
+          />
           {isBankLinked && (
             <>
               {toggle('keepMyBalance', 'Keep my balance when the bank syncs')}

@@ -53,6 +53,7 @@ import {
   filterTransactionsForCategory,
   mapHistoricalDurationToForecast,
 } from '../utils/dashboardModel';
+import { countsIn } from '../utils/accountScope';
 import { DashboardFilterToolbar, DashboardSummarySection, buildDashboardWidgets } from '../components/dashboard/DashboardWidgets';
 
 interface DashboardProps {
@@ -128,13 +129,13 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const allCategories = useMemo(() => [...incomeCategories, ...expenseCategories], [incomeCategories, expenseCategories]);
   const selectedAccounts = useMemo(() => accounts.filter(a => selectedAccountIds.includes(a.id)), [accounts, selectedAccountIds]);
   const accountLookup = useMemo(() => new Map(accounts.map(acc => [acc.id, acc])), [accounts]);
-  const analyticsAccounts = useMemo(() => accounts.filter(acc => acc.includeInAnalytics ?? true), [accounts]);
-  const analyticsSelectedAccounts = useMemo(() => selectedAccounts.filter(acc => acc.includeInAnalytics ?? true), [selectedAccounts]);
+  const analyticsAccounts = useMemo(() => accounts.filter(acc => countsIn(acc, 'netWorth')), [accounts]);
+  const analyticsSelectedAccounts = useMemo(() => selectedAccounts.filter(acc => countsIn(acc, 'netWorth')), [selectedAccounts]);
   const analyticsSelectedAccountIds = useMemo(() => analyticsSelectedAccounts.map(acc => acc.id), [analyticsSelectedAccounts]);
   const booked = useMemo(() => actualAnalyticsTransactions(transactions, referenceDay), [transactions, referenceDay]);
   const inAnalytics = useCallback((tx: Transaction) =>
     !tx.isSplitParent && !tx.isCombinedParent && !tx.isMarketAdjustment &&
-    (showBalanceAdjustments || !tx.isBalanceAdjustment) && (accountLookup.get(tx.accountId)?.includeInAnalytics ?? true),
+    (showBalanceAdjustments || !tx.isBalanceAdjustment) && (() => { const account = accountLookup.get(tx.accountId); return account ? countsIn(account, 'reports') : true; })(),
   [accountLookup, showBalanceAdjustments]);
   const analyticsTransactions = useMemo(() => booked.filter(inAnalytics), [booked, inAnalytics]);
   const economicTransactions = useMemo(() => economicLoanTransactions(booked, accounts).filter(inAnalytics), [booked, accounts, inAnalytics]);
