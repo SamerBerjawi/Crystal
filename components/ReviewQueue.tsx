@@ -14,6 +14,7 @@ import { normalizeMerchantKey } from '../utils/brandfetch';
 import { parseLocalDate } from '../utils';
 import { suggestCategories } from '../utils/overviewSummary';
 import { setUrlTab } from '../hooks/useUrlTab';
+import { REVIEW_SEARCH_KEY } from '../utils/syncedReviewModel';
 import BulkCategorizeModal from './BulkCategorizeModal';
 import AddTransactionModal from './AddTransactionModal';
 import CategoryPicker from './CategoryPicker';
@@ -224,7 +225,12 @@ const ReviewQueue: React.FC = () => {
   const { preferences, setPreferences } = usePreferencesContext();
 
   const [filter, setFilter] = useState<string>('all');
-  const [search, setSearch] = useState('');
+  // AT-404: an account page's Review button opens the queue searched to that account; clear the search to see all.
+  // The queue can mount twice while the page loads, so the handoff is read, not consumed, and lapses after a few seconds.
+  const [search, setSearch] = useState(() => {
+    const [at, ...name] = (sessionStorage.getItem(REVIEW_SEARCH_KEY) ?? '').split('|');
+    return Date.now() - Number(at) < 5000 ? name.join('|') : '';
+  });
   const [sortBy, setSortBy] = useState<SortOption>('date-desc');
   const [skipped, setSkipped] = useState<string[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);

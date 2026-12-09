@@ -21,6 +21,7 @@ export interface AccountPanelProps {
   /** AT-404: this account's rows waiting in the Queue, and the way there. */
   reviewCount?: number;
   onOpenReview?: () => void;
+  onOpenLedger?: () => void;
   onAdjustBalance: () => void;
   onBack: () => void;
   onOpenAccount: (id: string) => void;

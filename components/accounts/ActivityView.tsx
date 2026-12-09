@@ -36,6 +36,8 @@ interface ActivityViewProps {
   categories: Category[];
   onOpen: (tx: DisplayTransaction) => void;
   onAdd: () => void;
+  /** AT-404: the full Ledger, filtered to this account. */
+  onOpenLedger?: () => void;
 }
 
 const RANGES = [{ id: '30d', label: '30 days' }, { id: '90d', label: '90 days' }, { id: '1y', label: 'Year' }, { id: 'all', label: 'All' }];
@@ -62,7 +64,7 @@ const Delta: React.FC<{ now: number; before?: number; goodWhen: 'up' | 'down' | 
   return <span className={cn(good === true && 'text-[var(--money-in)]', good === false && 'text-[var(--money-out)]')}>{up ? '▲' : '▼'} {Math.abs(change)}% vs the {RANGE_NAMES[range]} before</span>;
 };
 
-const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransactions, categories, onOpen, onAdd }) => {
+const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransactions, categories, onOpen, onAdd, onOpenLedger }) => {
   const [range, setRange] = useState<ActivityRange>('90d');
   const [kind, setKind] = useState<ActivityKind>('all');
   const [query, setQuery] = useState('');
@@ -131,7 +133,10 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl items={RANGES} activeId={range} onChange={id => { setRange(id as ActivityRange); setPickedDay(undefined); resetPaging(); }} />
-        <Button variant="secondary" size="sm" icon="add-01" onPress={onAdd}>Add transaction</Button>
+        <div className="flex gap-2">
+          {onOpenLedger && <Button variant="ghost" size="sm" icon="arrow-right-01" onPress={onOpenLedger}>Open in Ledger</Button>}
+          <Button variant="secondary" size="sm" icon="add-01" onPress={onAdd}>Add transaction</Button>
+        </div>
       </div>
       {coverage.from && (
         <p className="type-caption text-muted">
@@ -285,7 +290,7 @@ const Chip: React.FC<{ label: string; onClear: () => void }> = ({ label, onClear
 export const activityTab = (props: AccountPanelProps, label = 'Activity'): ShellTab => ({
   id: 'activity',
   label,
-  content: <ActivityView account={props.account} accountTransactions={props.accountTransactions} categories={props.categories} onOpen={props.onTransactionClick} onAdd={props.onAddTransaction} />,
+  content: <ActivityView account={props.account} accountTransactions={props.accountTransactions} categories={props.categories} onOpen={props.onTransactionClick} onAdd={props.onAddTransaction} onOpenLedger={props.onOpenLedger} />,
 });
 
 export default ActivityView;

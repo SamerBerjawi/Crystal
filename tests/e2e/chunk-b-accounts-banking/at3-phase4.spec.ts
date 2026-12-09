@@ -118,6 +118,15 @@ test('AT-404/405 interest paid apart from estimate; a rate change is dated; Tran
   await page.keyboard.press('Escape');
   await accountAction(page, /^review 1$/i);
   await expect(page).toHaveURL(/\/transactions.*review/);
+  await expect(page.getByLabel('Search the queue')).toHaveValue('QA Joint Savings');
+  await expect(page.getByText('QA unsorted').first()).toBeVisible();
+
+  await goTo(page, '/accounts/qa-joint');
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.getByRole('button', { name: 'Open in Ledger' }).click();
+  await expect(page).toHaveURL(/\/transactions/);
+  await expect(page.getByText('QA unsorted').first()).toBeVisible();
+  await expect(page.getByText('QA pending coffee')).toHaveCount(0);
 });
 
 test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
@@ -143,6 +152,8 @@ test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
       await settle(); await shot('account-form-counts-in');
       await page.keyboard.press('Escape'); await settle();
       await goTo(page, '/accounts/qa-old'); await page.getByText('Interest paid this year').first().waitFor(); await settle(); await shot('account-savings-workspace');
+      await goTo(page, '/accounts/qa-joint'); await page.getByRole('tab', { name: 'Activity' }).click(); await page.getByText('QA unsorted').first().waitFor(); await settle(); await shot('account-activity-ledger-link');
+      await goTo(page, '/accounts/qa-joint'); await accountAction(page, /^review 1$/i); await page.getByLabel('Search the queue').waitFor(); await settle(); await shot('queue-from-account');
     }
   }
 });

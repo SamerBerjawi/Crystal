@@ -19,7 +19,7 @@ import { toast } from 'sonner';
 import PageSkeleton from '../components/PageSkeleton';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { valueAfterValuationChange } from '../utils/accountDetailModel';
-import { isUnreviewedSync } from '../utils/syncedReviewModel';
+import { isUnreviewedSync, REVIEW_SEARCH_KEY } from '../utils/syncedReviewModel';
 import { isUncategorised } from '../utils/overviewSummary';
 
 const AccountPanels = lazyWithRetry(() => import('../components/AccountPanels'));
@@ -36,7 +36,8 @@ const AccountDetail: React.FC<{
     onTriggerEnableBankingSync?: (connectionId: string, connectionOverride?: EnableBankingConnection, options?: EnableBankingSyncOptions) => void | Promise<void>;
     onCloseAsset?: (accountId: string, details: AssetClosureDetails) => void;
     onRevertClosure?: (accountId: string) => void;
-}> = ({ account, setCurrentPage, setViewingAccountId, saveAccount, deleteAccount, onToggleStatus, onOpenAccount, enableBankingLink, onTriggerEnableBankingSync, onCloseAsset, onRevertClosure }) => {
+    onNavigateToTransactions?: (filters: { accountId: string }) => void;
+}> = ({ account, setCurrentPage, setViewingAccountId, saveAccount, deleteAccount, onToggleStatus, onOpenAccount, enableBankingLink, onTriggerEnableBankingSync, onCloseAsset, onRevertClosure, onNavigateToTransactions }) => {
     const { accounts } = useAccountsContext();
     const { transactions, saveTransaction, deleteTransactions } = useTransactionsContext();
     const { incomeCategories, expenseCategories } = useCategoryContext();
@@ -493,7 +494,8 @@ const AccountDetail: React.FC<{
                     onAddTransaction={() => handleOpenTransactionModal()}
                     onAddTransfer={account.status !== 'closed' ? () => { setEditingTransaction(null); setInitialModalState({ type: 'transfer', from: account.id }); setTransactionModalOpen(true); } : undefined}
                     reviewCount={reviewCount}
-                    onOpenReview={() => { setViewingAccountId(null); setCurrentPage('Transactions', 'review'); }}
+                    onOpenLedger={onNavigateToTransactions ? () => { setViewingAccountId(null); onNavigateToTransactions({ accountId: account.id }); } : undefined}
+                    onOpenReview={() => { sessionStorage.setItem(REVIEW_SEARCH_KEY, `${Date.now()}|${account.name}`); setViewingAccountId(null); setCurrentPage('Transactions', 'review'); }}
                     onAdjustBalance={handleOpenAdjustModal}
                     onBack={handleBack}
                     onOpenAccount={handleOpenLinkedAccount}
