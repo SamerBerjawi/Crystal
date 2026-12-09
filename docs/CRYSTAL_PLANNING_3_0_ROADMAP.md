@@ -572,3 +572,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `types.ts`, `utils/scheduleModel.ts`, `utils/eventDetail.ts`, `utils/forecastModel.ts`, `components/ScheduledIncomeFields.tsx`, `components/RecurringTransactionModal.tsx`, `components/EventDetailSheet.tsx`, `pages/Forecasting.tsx` and `tests/unit/planning3Income.test.ts`. Income details are optional and use existing schedule persistence. No backfill or migration.
 - The round-trip and forecast regression failed before implementation. Focused tests passed 7/7. Lint and build passed. `npm test` finished with 925 tests, 916 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, Calendar showed Bonus and Conditional income. Keyboard activation of the What-if switch lowered the Forecast endpoint from €1,150.25 to €1,000.00. The fixture seeded the income kind and flag. Editing these fields in the browser was not part of this check. No screenshots were retained.
+
+### Phase 2 — P2-05 slice 2 (2026-12-09)
+
+- **P2-05 IN PROGRESS.** Calendar's Commitments register shows possible recurring income for review. A candidate needs three recent monthly booked payments in one account and native currency, with similar amounts and the same payer text. The card expands to its dated ledger evidence. Existing recurring income on the same account and payer is filtered. This view has no forecast or save path.
+- Changed files are `utils/incomePatterns.ts`, `pages/Schedule.tsx` and `tests/unit/planning3IncomePatterns.test.ts`. No migration. Other cadences, income type inference, and effective-dated income edits remain open.
+- The evidence test failed before implementation. Focused test, lint and build passed. `npm test` finished with 926 tests, 917 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, a €1,200–€1,215 monthly pattern opened to three booked rows. The commitment list was empty. No screenshots were retained.

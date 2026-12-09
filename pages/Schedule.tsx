@@ -38,6 +38,7 @@ import {
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
 import { MultiSelect, Select } from '../components/ui/Pickers';
+import { suggestIncomePatterns } from '../utils/incomePatterns';
 import { sortAccountsByType } from '../utils/accountsModel';
 
 type Tab = 'calendar' | 'upcoming' | 'scheduled' | 'commitments' | 'archive';
@@ -142,6 +143,10 @@ const SchedulePage: React.FC = () => {
     recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts,
     transactions, loanPaymentOverrides, today, to: rangeEnd,
   }) : [], [tab, recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, today, rangeEnd]);
+
+  const incomePatterns = useMemo(() => tab === 'commitments' ? suggestIncomePatterns(
+    transactions, recurringTransactions, todayStr,
+  ) : [], [tab, transactions, recurringTransactions, todayStr]);
 
   const summary = useMemo(() => summarize(occurrences, today, convert, 30, OVERDUE_DAYS), [occurrences, today]);
   // The status layer only changes what the calendar shows; matching and balances use every occurrence.
@@ -840,6 +845,36 @@ const SchedulePage: React.FC = () => {
               </ul>
             </div>
           ))}
+        </section>
+      )}
+
+      {tab === 'commitments' && incomePatterns.length > 0 && (
+        <section aria-label="Possible recurring income" className="surface-card space-y-3 rounded-[var(--radius-xl)] p-5 max-md:p-4">
+          <div>
+            <h2 className="type-card-title text-ink">Possible recurring income</h2>
+            <p className="type-caption text-muted">Review the last three booked payments. These patterns are for reference and have no cash forecast impact.</p>
+          </div>
+          <ul className="divide-y divide-line">
+            {incomePatterns.map(pattern => (
+              <li key={pattern.id}>
+                <details className="py-2">
+                  <summary className="min-h-11 cursor-pointer py-2 type-body-strong text-ink">
+                    {pattern.description} · {accountName(pattern.accountId)}
+                    {' · '}<Amount value={pattern.amountLow} currency={pattern.currency} />
+                    {pattern.amountHigh !== pattern.amountLow && <>–<Amount value={pattern.amountHigh} currency={pattern.currency} /></>}
+                  </summary>
+                  <ul className="pb-2 pl-4">
+                    {pattern.payments.map(payment => (
+                      <li key={payment.id} className="flex items-center justify-between gap-2 py-1 type-caption text-muted">
+                        {shortDay(payment.date.slice(0, 10))} · {payment.description}
+                        <Amount value={payment.amount} currency={payment.currency} />
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 
