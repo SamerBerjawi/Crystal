@@ -23,9 +23,32 @@ test('A28 a €100 bill paid €40 (linked) leaves €60 open; the full €100 l
   assert.equal(full.status, 'paid');
 });
 
-test('A28 / P2-03 two separate payments (€40 then €60) settle one bill in full', { todo: 'P2-03 multiple payments per obligation (single linkedTransactionId today)' }, () => {
-  const o = build([bill({ linkedTransactionId: 'p40' })], [pay('p40', 40, '2026-12-06'), pay('p60', 60, '2026-12-07')])[0];
-  assert.equal(o.status, 'paid');
+test('A28 / P2-03 two separate payments (€40 then €60) settle one bill in full', () => {
+  const txs = [pay('p40', 40, '2026-12-06'), pay('p60', 60, '2026-12-07')];
+  // Only the first linked: €60 still open, the second payment is not guessed.
+  const one = build([bill({ linkedTransactionId: 'p40' })], txs)[0];
+  assert.deepEqual([one.status === 'paid', one.amount], [false, 60]);
+  const both = build([bill({ linkedTransactionId: 'p40', linkedTransactionIds: ['p60'] })], txs);
+  assert.equal(both.length, 1);
+  assert.equal(both[0].status, 'paid');
+});
+
+test('P2-03 the same payment linked twice counts once; an overpaying second link allocates only what is left', () => {
+  const twice = build([bill({ linkedTransactionId: 'p40', linkedTransactionIds: ['p40'] })], [pay('p40', 40, '2026-12-06')])[0];
+  assert.deepEqual([twice.status === 'paid', twice.amount], [false, 60]);
+  const { allocations } = matchPaidDetailed(
+    [{ key: 'water', sourceId: 'water', originalDate: '2026-12-20', date: '2026-12-20', amount: 100, currency: 'EUR', type: 'payment', accountId: 'chk', merchant: 'Water Co', bill: bill({ linkedTransactionId: 'p40', linkedTransactionIds: ['p90'] }) }],
+    [pay('p40', 40, '2026-12-06'), pay('p90', 90, '2026-12-07')], new Map(),
+  );
+  assert.deepEqual([allocations.get('water')?.status, allocations.get('water')?.allocatedAmount], ['paid', 100]);
+});
+
+test('P2-03 deleting one of two linked payments leaves the bill part paid with the other link', () => {
+  const settled = bill({ status: 'paid', linkedTransactionId: 'p40', linkedTransactionIds: ['p60'], resolvedDate: '2026-12-07' });
+  const after = reconcileLinkedObligationsOnTxChange([settled], [], [pay('p40', 40, '2026-12-06')], ['p60'], [chk], TODAY).bills[0];
+  assert.deepEqual([after.status, after.paidAmount, after.linkedTransactionId, after.linkedTransactionIds], ['partial', 40, 'p40', undefined]);
+  const first = reconcileLinkedObligationsOnTxChange([settled], [], [pay('p60', 60, '2026-12-07')], ['p40'], [chk], TODAY).bills[0];
+  assert.deepEqual([first.status, first.paidAmount, first.linkedTransactionId], ['partial', 60, 'p60']);
 });
 
 test('A29 one €120 payment against two €100 bills never allocates more than €120', () => {

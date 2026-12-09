@@ -841,6 +841,8 @@ export interface BillPayment {
   status: BillPaymentStatus;
   resolvedDate?: string;
   linkedTransactionId?: string;
+  /** Further payments that settle this bill with the first (P2-03, A28). */
+  linkedTransactionIds?: string[];
   accountId?: string; // The account it was paid from/to
   toAccountId?: string; // Destination account when type === 'transfer'
   warrantId?: string;

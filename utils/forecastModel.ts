@@ -4,7 +4,7 @@ import warrantMatching from '../server/src/warrantBillMatches';
 import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, Transaction, Warrant } from '../types';
 import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
 import { asOfAccountBalance, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
-import { addDays, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
+import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
 
 /*
  * Forecast model. Projects the selected accounts'
@@ -900,7 +900,7 @@ export const reconcileLinkedObligationsOnTxChange = (
   today: Date = new Date(),
   loanOverrides: OccurrenceInput['loanPaymentOverrides'] = {},
 ): { bills: BillPayment[]; warrants: Warrant[]; billsChanged: boolean; warrantsChanged: boolean } => {
-  const active = (b: BillPayment) => b.linkedTransactionId && !isArchivedPaymentTermStatus(billStatusToPaymentTermStatus(b.status));
+  const active = (b: BillPayment) => billLinkIds(b).length > 0 && !isArchivedPaymentTermStatus(billStatusToPaymentTermStatus(b.status));
   const linked = mergeWarrantTaxBills(bills, warrants, accounts, accounts).filter(active);
   if (!linked.length) return { bills, warrants, billsChanged: false, warrantsChanged: false };
   const deleted = new Set(deletedTxIds);
@@ -920,14 +920,18 @@ export const reconcileLinkedObligationsOnTxChange = (
   const termUpdates = new Map<string, BillPayment>();
   const stored = new Set(bills);
   for (const bill of linked) {
-    const tx = byId.get(bill.linkedTransactionId!);
+    // Deleted payments drop out of the links; the rest keep settling (P2-03 multiple payments).
+    const links = billLinkIds(bill);
+    const kept = links.filter(id => byId.has(id));
+    const tx = byId.get(kept.at(-1) ?? '');
     const allocation = allocations.get(bill.id);
     const status = allocation?.status ?? 'unpaid';
     const paidAmount = status === 'partial' ? allocation!.allocatedAmount : undefined;
     const resolvedDate = status === 'paid' ? bill.resolvedDate || tx?.date.slice(0, 10) : undefined;
     // Keep an existing link across pending/future states so it can book later.
-    if (status !== bill.status || paidAmount !== bill.paidAmount || resolvedDate !== bill.resolvedDate || !tx) {
-      const updated: BillPayment = { ...bill, status, paidAmount, resolvedDate, linkedTransactionId: tx?.id };
+    if (status !== bill.status || paidAmount !== bill.paidAmount || resolvedDate !== bill.resolvedDate || kept.length !== links.length) {
+      const { linkedTransactionIds: _previous, ...rest } = bill;
+      const updated: BillPayment = { ...rest, status, paidAmount, resolvedDate, linkedTransactionId: kept[0], ...(kept.length > 1 ? { linkedTransactionIds: kept.slice(1) } : {}) };
       if (stored.has(bill)) updates.set(bill, updated);
       else termUpdates.set(bill.id, updated);
     }

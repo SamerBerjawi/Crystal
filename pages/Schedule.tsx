@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { BillPayment, RecurringTransaction, Transaction } from '../types';
-import { convertToMain, parseLocalDate, getMainCurrency } from '../utils';
+import { convertToMain, parseLocalDate, getMainCurrency, round2, safeAdd } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
 import { CalendarMonth, CalendarWeek, FlowTotal, weekOf } from '../components/CalendarMonth';
 import DayBars from '../components/DayBars';
@@ -32,7 +32,7 @@ import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext
 import { useIsMobile } from '../hooks/useIsMobile';
 import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedDay, projectionImpact } from '../utils/forecastModel';
 import {
-  addDays, buildOccurrences, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
+  addDays, billLinkIds, buildOccurrences, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
@@ -309,17 +309,22 @@ const SchedulePage: React.FC = () => {
       saveRecurringTransaction({ ...posting.series, nextDueDate: nextDueAfterPosting(posting, occurrences) });
     } else if (posting.bill && withIds[0]) {
       const primary = withIds[0];
-      const postedAmt = Math.abs(primary.amount);
+      // A part-paid bill keeps its earlier payments: this one is added, not swapped in (P2-03).
+      const earlier = posting.bill.status === 'partial' ? billLinkIds(posting.bill) : [];
+      const postedAmt = round2(safeAdd(Math.abs(primary.amount), earlier.length ? posting.bill.paidAmount ?? 0 : 0));
       const billFullAmt = Math.abs(posting.bill.amount);
       const isPartial = postedAmt > 0.005 && postedAmt < billFullAmt - 0.01;
+      const links = [...earlier, primary.id];
+      const { linkedTransactionIds: _previous, ...bill } = posting.bill;
       saveBillPayment({
-        ...posting.bill,
+        ...bill,
         status: isPartial ? 'partial' : 'paid',
         paidAmount: isPartial ? postedAmt : undefined,
         accountId: primary.accountId,
-        dueDate: primary.date,
+        dueDate: earlier.length ? posting.bill.dueDate : primary.date,
         resolvedDate: isPartial ? undefined : primary.date,
-        linkedTransactionId: primary.id,
+        linkedTransactionId: links[0],
+        ...(links.length > 1 ? { linkedTransactionIds: links.slice(1) } : {}),
       });
     }
     setPosting(null);

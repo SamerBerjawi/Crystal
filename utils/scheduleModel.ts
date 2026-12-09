@@ -316,6 +316,10 @@ export function validateExplicitTransactionLink(
  * - Total allocated amount across all explicit and heuristic matches never exceeds a transaction's or transfer's available amount.
  * - Both sides of a transfer can never be allocated independently to unrelated obligations.
  */
+/** Every payment linked to a bill: the first link, then any further ones, without repeats (P2-03). */
+export const billLinkIds = (bill: Pick<BillPayment, 'linkedTransactionId' | 'linkedTransactionIds'>): string[] =>
+  [...new Set([bill.linkedTransactionId, ...(bill.linkedTransactionIds ?? [])].filter((id): id is string => !!id))];
+
 export const matchPaidDetailed = (
   occurrences: MatchableOccurrence[],
   transactions: Transaction[],
@@ -416,22 +420,21 @@ export const matchPaidDetailed = (
 
   // Pass 0: Explicit bill -> transaction link (`bill.linkedTransactionId`), fully validated (REVIEW-004).
   for (const o of activeOccurrences) {
-    if (paid.has(o.key) || !o.bill?.linkedTransactionId) continue;
-    const linked = txById.get(o.bill.linkedTransactionId);
-    if (!linked) {
-      invalidExplicitLinks.add(o.key);
-      continue;
+    if (paid.has(o.key) || !o.bill) continue;
+    // Each linked payment adds to the same allocation, so €40 then €60 settles a €100 bill.
+    for (const id of billLinkIds(o.bill)) {
+      const linked = txById.get(id);
+      if (!linked || reserved(linked) || remainingFraction.get(paymentKey(linked))?.eq(0)) {
+        invalidExplicitLinks.add(o.key);
+        continue;
+      }
+      const effectiveAmt = validateExplicitTransactionLink(o, linked, txByTransferId, reversedTxIds);
+      if (effectiveAmt === null) {
+        invalidExplicitLinks.add(o.key);
+        continue;
+      }
+      applyAllocation(o, linked, effectiveAmt, true);
     }
-    if (reserved(linked) || remainingFraction.get(paymentKey(linked))?.eq(0)) {
-      invalidExplicitLinks.add(o.key);
-      continue;
-    }
-    const effectiveAmt = validateExplicitTransactionLink(o, linked, txByTransferId, reversedTxIds);
-    if (effectiveAmt === null) {
-      invalidExplicitLinks.add(o.key);
-      continue;
-    }
-    applyAllocation(o, linked, effectiveAmt, true);
   }
 
   if (options.explicitBillsOnly) return { paid, allocations, invalidExplicitLinks };
@@ -817,7 +820,7 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   for (const bill of bills) {
     // Manual terminal statuses (`expired`, `withheld`, `cancelled`) never project or reopen from tx edits.
     if (bill.status === 'expired' || bill.status === 'withheld' || bill.status === 'cancelled') continue;
-    const isTransactionBacked = !!bill.linkedTransactionId;
+    const isTransactionBacked = billLinkIds(bill).length > 0;
 
     // For transaction-backed `paid` or `partial` bills, validate against the live Ledger in `matchPaidDetailed`
     // rather than blindly trusting a stale persisted status (REVIEW-004: edited/deleted tx reopens or reduces allocation).
