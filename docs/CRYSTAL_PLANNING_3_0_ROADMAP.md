@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–2, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–3, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -446,5 +446,13 @@ Current branch/commit and base; task status changes; reproducible test commands;
   - Found in the browser: `saveBillPayment` merges into the stored bill (`upsertEntity`: `{ ...item, ...itemData }`), so a field left out keeps its old value. The first unlink silently came back. Cleared fields are now sent as explicit `undefined` (`explicitBillLinks`), Undo uses it too, and the test saves through `upsertEntity`. Slice 1's delete-reconcile is not affected: it replaces the whole bill list.
 - Tests: `planning3Reconciliation` 10/10 (candidate filtering, link two to settle, unlink to part paid then open through the merging save, undo after match); `npm test` 912 tests, 902 pass, 0 fail, 10 todo; lint passes.
 - Browser (1440, demo, synthetic €100 bill on Everyday Checking, posted €40): Unlink → "Open, Expected −€100.00" with the €40 offered under Match; balance after €3,041.75. Match → "Part paid, −€60.00, Already paid €40.00", toast "Payment matched to Synthetic water bill", balance after €3,081.75. Match then Undo (only that toast showing) → "Open" again.
-- Not yet: matching recurring occurrences by hand (needs `recurringSourceId`/`recurringOccurrenceDate` on the transaction plus series `nextDueDate` handling); an ambiguity queue; one payment split across several bills in the UI; bulk actions.
+- Not yet after slice 2: matching recurring occurrences by hand (done in slice 3); an ambiguity queue; one payment split across several bills in the UI; bulk actions.
+- **Slice 3: recurring payments matched by hand.** Slice 2 committed as `f3d60456`.
+  - `billPaymentCandidates` became `paymentCandidates` and also covers editable recurring occurrences (not derived card/loan ones). Its filters now match what the engine accepts (`validateExplicitTransactionLink`): same currency, the right `type` (expense/income), and no balance or market adjustments, split or combined parents.
+  - `linkSeriesPayment` marks the transaction with `recurringSourceId` and `recurringOccurrenceDate`, the explicit link the engine settles first (pass 1).
+  - Calendar's sheet offers Match for recurring items. The series moves to its next due date (`nextDueAfterPosting`) only when the payment covers the amount. A part payment leaves the rest open as "part paid", where "Post payment" would have moved the series on. Undo clears the link (sent as explicit `undefined`, since transaction saves merge too) and restores the series.
+  - Unlinking a recurring match from the sheet is not offered: once settled, a past occurrence leaves the list (`buildOccurrences` starts at `nextDueDate`), so there is no sheet to open. Undo, or editing the transaction, covers it for now.
+- Tests: `planning3Reconciliation` 11/11 (recurring candidates exclude other currency, adjustments and already-linked rows; the explicit link settles that occurrence and January stays open; next due moves to 2027-01-05); `npm test` 913 tests, 903 pass, 0 fail, 10 todo; lint passes.
+- Browser (1440, demo): synthetic €45 expense on Everyday Checking. FitLife (overdue €45) offers it; Match → toast, FitLife leaves the open list, Dec 9 closing cash €2,991.75 → €3,036.75 (exactly +€45, no double count); Undo → €2,991.75 and FitLife overdue again with the payment offered. A €40 match on Luminus (€120) → "Part paid, Expected −€80.00, Already paid €40.00" (left matched in the throwaway demo).
+- The existing "Post payment" still moves a series on after a part payment (unchanged; noted for P2-06 schedule management).
 

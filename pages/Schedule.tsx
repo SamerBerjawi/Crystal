@@ -11,7 +11,7 @@ import OccurrenceRow, { SOURCE_LABEL, type OccurrenceActions } from '../componen
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import EventDetailSheet from '../components/EventDetailSheet';
-import { billPaymentCandidates, explicitBillLinks, linkBillPayment, unlinkBillPayment } from '../utils/manualMatch';
+import { explicitBillLinks, linkBillPayment, linkSeriesPayment, paymentCandidates, unlinkBillPayment } from '../utils/manualMatch';
 import ForecastChangesList from '../components/ForecastChangesList';
 import { applyOccurrenceAction, withOverride } from '../utils/occurrenceOverrides';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
@@ -302,20 +302,44 @@ const SchedulePage: React.FC = () => {
     }),
   };
 
-  // Manual match and unlink for a stored bill (P2-03). Warrant tax terms keep their own flow.
+  // Manual match and unlink (P2-03): stored bills keep links on the bill; a recurring payment marks the transaction.
+  // Warrant tax terms and derived card/loan payments keep their own flows.
   const detailBill = detailItem?.source === 'bill' ? billsAndPayments.find(b => b.id === detailItem.sourceId) : undefined;
-  const detailPayments = detailItem && detailBill ? (() => {
+  const detailSeries = detailItem?.source === 'recurring' && !detailItem.isReadOnly ? detailItem.series : undefined;
+  const detailPayments = detailItem && (detailBill || detailSeries) ? (() => {
+    const candidates = paymentCandidates(detailItem, transactions, billsAndPayments, today);
+    if (detailSeries) {
+      const series = detailSeries;
+      return {
+        linked: [],
+        candidates,
+        onMatch: (txId: string) => {
+          const tx = transactions.find(item => item.id === txId);
+          if (!tx) return;
+          saveTransaction([linkSeriesPayment(tx, detailItem)], []);
+          // Only a payment that covers it moves the series on; a part payment leaves the rest open.
+          if (Math.abs(tx.amount) >= detailItem.amount - 0.01) saveRecurringTransaction({ ...series, nextDueDate: nextDueAfterPosting(detailItem, occurrences) });
+          setDetailItem(null);
+          // Saves merge, so the cleared link is sent as undefined.
+          toast.success(`Payment matched to ${series.description}`, { action: { label: 'Undo', onClick: () => {
+            saveTransaction([{ ...tx, recurringSourceId: undefined, recurringOccurrenceDate: undefined }], []);
+            saveRecurringTransaction(series);
+          } } });
+        },
+        onUnmatch: () => undefined,
+      };
+    }
+    const bill = detailBill!;
     const changeLink = (next: BillPayment, message: string) => {
-      const previous = detailBill;
       saveBillPayment(next);
       setDetailItem(null);
-      toast.success(message, { action: { label: 'Undo', onClick: () => saveBillPayment(explicitBillLinks(previous)) } });
+      toast.success(message, { action: { label: 'Undo', onClick: () => saveBillPayment(explicitBillLinks(bill)) } });
     };
     return {
-      linked: billLinkIds(detailBill).map(id => transactions.find(tx => tx.id === id)).filter((tx): tx is Transaction => !!tx),
-      candidates: billPaymentCandidates(detailItem, transactions, billsAndPayments, today),
-      onMatch: (txId: string) => changeLink(linkBillPayment(detailBill, txId, transactions, accounts, today), `Payment matched to ${detailBill.description}`),
-      onUnmatch: (txId: string) => changeLink(unlinkBillPayment(detailBill, txId, transactions, accounts, today), `Payment unlinked from ${detailBill.description}`),
+      linked: billLinkIds(bill).map(id => transactions.find(tx => tx.id === id)).filter((tx): tx is Transaction => !!tx),
+      candidates,
+      onMatch: (txId: string) => changeLink(linkBillPayment(bill, txId, transactions, accounts, today), `Payment matched to ${bill.description}`),
+      onUnmatch: (txId: string) => changeLink(unlinkBillPayment(bill, txId, transactions, accounts, today), `Payment unlinked from ${bill.description}`),
     };
   })() : undefined;
 

@@ -4,7 +4,7 @@ import { reconcileLinkedObligationsOnTxChange } from './forecastModel';
 import { billLinkIds, iso, type Occurrence } from './scheduleModel';
 
 /*
- * Planning 3.0 P2-03: matching a bill to Ledger payments by hand, and undoing it. Status always comes from the same
+ * Planning 3.0 P2-03: matching a bill or recurring payment to Ledger payments by hand, and undoing it. Status always comes from the same
  * reconcile the Ledger uses (matchPaidDetailed via reconcileLinkedObligationsOnTxChange), never from the click.
  */
 
@@ -12,23 +12,31 @@ const WINDOW_DAYS = 45;
 const dayGap = (a: string, b: string) => Math.abs(parseLocalDate(a).getTime() - parseLocalDate(b).getTime()) / 86_400_000;
 
 /**
- * Booked payments that could settle this bill: same account and direction, booked by today, within 45 days of the
- * due date, and not already claimed by a bill or a series. Closest amount first, then closest date.
+ * Booked payments that could settle this bill or recurring payment: same account, currency and direction, booked by
+ * today, within 45 days of the due date, and not already claimed by a bill or a series. Rows the engine would reject
+ * (pending, reversed, transfers, adjustments, split or combined parents) are left out. Closest amount, then date.
  */
-export const billPaymentCandidates = (o: Occurrence, transactions: Transaction[], bills: BillPayment[], today: Date, limit = 5): Transaction[] => {
-  if (o.source !== 'bill' || !o.bill || (o.type !== 'payment' && o.type !== 'deposit')) return [];
+export const paymentCandidates = (o: Occurrence, transactions: Transaction[], bills: BillPayment[], today: Date, limit = 5): Transaction[] => {
+  const isBill = o.source === 'bill' && !!o.bill;
+  const isSeries = o.source === 'recurring' && !!o.series && !o.isReadOnly;
+  if ((!isBill && !isSeries) || o.flow === 'move') return [];
   const claimed = new Set(bills.flatMap(billLinkIds));
   const due = o.originalDate;
   const todayIso = iso(today);
-  const wantsOut = o.type === 'payment';
+  const wantsOut = o.flow === 'out';
   return transactions
     .filter(tx =>
-      tx.accountId === o.accountId && !tx.isPending && !tx.isReversed && !tx.transferId && !tx.recurringSourceId &&
-      !claimed.has(tx.id) && (wantsOut ? tx.amount < 0 : tx.amount > 0) &&
+      tx.accountId === o.accountId && tx.currency === o.currency && !tx.isPending && !tx.isReversed && !tx.transferId &&
+      !tx.isBalanceAdjustment && !tx.isMarketAdjustment && !tx.isSplitParent && !tx.isCombinedParent &&
+      !tx.recurringSourceId && !claimed.has(tx.id) &&
+      (wantsOut ? tx.type === 'expense' && tx.amount < 0 : tx.type === 'income' && tx.amount > 0) &&
       tx.date.slice(0, 10) <= todayIso && dayGap(tx.date.slice(0, 10), due) <= WINDOW_DAYS)
     .sort((a, b) => Math.abs(Math.abs(a.amount) - o.amount) - Math.abs(Math.abs(b.amount) - o.amount) || dayGap(a.date.slice(0, 10), due) - dayGap(b.date.slice(0, 10), due) || a.id.localeCompare(b.id))
     .slice(0, limit);
 };
+
+/** A transaction marked as paying one recurring occurrence, the explicit link the engine settles first (pass 1). */
+export const linkSeriesPayment = (tx: Transaction, o: Occurrence): Transaction => ({ ...tx, recurringSourceId: o.sourceId, recurringOccurrenceDate: o.originalDate });
 
 const withLinks = (bill: BillPayment, links: string[]): BillPayment => {
   const { linkedTransactionIds: _previous, ...rest } = bill;

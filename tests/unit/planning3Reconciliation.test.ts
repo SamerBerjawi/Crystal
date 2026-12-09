@@ -83,7 +83,7 @@ test('A32 an ambiguous merchant/amount/date is not auto-matched to the wrong ser
 });
 
 test('P2-03 manual match: candidates, link two payments to settle, unlink back to part paid and to open', async () => {
-  const { billPaymentCandidates, linkBillPayment, unlinkBillPayment } = await import('../../utils/manualMatch');
+  const { paymentCandidates: billPaymentCandidates, linkBillPayment, unlinkBillPayment } = await import('../../utils/manualMatch');
   const txs = [
     pay('p40', 40, '2026-12-06'),
     pay('p60', 60, '2026-12-07'),
@@ -124,4 +124,27 @@ test('P2-03 undo after a manual match restores the open bill through the merging
   assert.equal(linked.linkedTransactionId, 'p40');
   const undone = upsertEntity([linked], explicitBillLinks(open))[0];
   assert.deepEqual([undone.status, undone.linkedTransactionId, undone.paidAmount], ['unpaid', undefined, undefined]);
+});
+
+test('P2-03 manual match of a recurring payment: candidates, explicit link settles that occurrence, next due moves on', async () => {
+  const { paymentCandidates, linkSeriesPayment } = await import('../../utils/manualMatch');
+  const { nextDueAfterPosting } = await import('../../utils/scheduleModel');
+  const gym: RecurringTransaction = { id: 'gym', accountId: 'chk', description: 'Gym', merchant: 'Gym', amount: 30, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-01-05', nextDueDate: '2026-12-05', weekendAdjustment: 'on' };
+  // Booked under another name, so the automatic matcher does not take it.
+  const txs = [
+    pay('g', 30, '2026-12-06', { merchant: 'FIT CLUB 123', description: 'FIT CLUB 123' }),
+    pay('usd', 30, '2026-12-06', { currency: 'USD' }),
+    pay('adj', 30, '2026-12-06', { isBalanceAdjustment: true }),
+    pay('mine', 30, '2026-12-06', { recurringSourceId: 'other' }),
+  ];
+  const before = build([], txs, [gym]);
+  const dec = before.find(o => o.originalDate === '2026-12-05')!;
+  assert.notEqual(dec.status, 'paid');
+  assert.deepEqual(paymentCandidates(dec, txs, [], TODAY).map(tx => tx.id), ['g']);
+
+  const linked = txs.map(tx => (tx.id === 'g' ? linkSeriesPayment(tx, dec) : tx));
+  // Settled before today, so it leaves the list (paid past items are not listed); January stays open.
+  const after = build([], linked, [gym]);
+  assert.deepEqual(after.map(o => [o.originalDate, o.status]), [['2027-01-05', 'upcoming']]);
+  assert.equal(nextDueAfterPosting(dec, before), '2027-01-05');
 });
