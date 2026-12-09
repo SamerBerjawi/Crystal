@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slice 1, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–2, 2026-12-09); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -419,5 +419,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
   Actions: Post payment (Calendar only), Adjust in forecast (the existing `RecurringOverrideModal`), Edit series or Edit bill (not for derived items), and Open account (loan, card or property, via the app's `pushState` + `popstate` pattern). It opens from a payment's name in Calendar rows (day panel, overdue list, Upcoming) and in Forecast's day panel.
 - Bug fixed (from slice 3): `occurrenceDates` fell back to the raw series date when there was no override, because `sourceValues` is only attached to overridden occurrences. So every weekend-shifted payment showed "due Sat, expected Mon". Without an override, due is now the occurrence's scheduled date. The editor's "(due …)" note now says "(moved from … by the weekend rule)".
 - Tests: `planning3EventDetail` 4/4, `planning3Calendar` 8/8 (one new case); `npm test` 905 tests, 894 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo): the sheet for "Luminus Green Power" shows the same facts and the same "Balance after" (€3,281.75) from Calendar and from Forecast. "Adjust in forecast" opens the editor.
-- Still open in P2-02: open the sheet from goals, subscriptions and account views; an impact preview inside the editor before saving; and previewing single vs. future-series edits.
+- **Slice 2.** Slice 1 committed as `c8b5661b`. Subscriptions: each `Renewal` now carries the engine's `occurrence` (an additive field, since `renewals()` was already built on `buildOccurrences`). Opening a renewal on the timeline opens the shared sheet instead of the series form. The sheet offers "Adjust in forecast", through the same `RecurringOverrideModal` now mounted on Subscriptions, and "Edit series", which opens the old form. Tests: `planning3EventDetail` 5/5 (a renewal's occurrence carries an override, and the sheet shows €12.50 beside the source €10); subscription suites 21/21; `npm test` 906 tests, 895 pass, 0 fail, 11 todo; lint passes. Browser (1440, demo): GitHub Copilot Pro renewal → sheet → Adjust → €12.50 → Save → reopened sheet shows "Expected (your change) −€12.50" and "From the source −€10.00".
+- Still open in P2-02:
+  - Goals: goal funding events are not schedule occurrences, so they need a goal variant of the sheet (with P4-02's canonical goal schedule).
+  - Account pages: they list series, not occurrences (the card page's recurring list, loan schedules), so they need occurrences first.
+  - An impact preview inside the editor before saving.
+  - Previewing single vs. future-series edits.
 

@@ -41,3 +41,15 @@ test('derived and tax payments are contractual and point at their source', () =>
   const tax = describeOccurrence({ ...base, source: 'bill', bill: { id: 'warrant-tax-w1-0' } } as Occurrence);
   assert.deepEqual([tax.sourceLabel, tax.certainty], ['Tax payment term', 'contractual']);
 });
+
+test('subscription renewals carry the engine occurrence, so the sheet shows the same facts and overrides', async () => {
+  const { renewals } = await import('../../utils/subscriptionsModel');
+  const { makeConverter } = await import('../../utils/scheduleModel');
+  const service = { id: 'music', accountId: 'chk', description: 'Music', merchant: 'Music', amount: 10, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-01-20', nextDueDate: '2026-12-20', isSubscription: true } as unknown as RecurringTransaction;
+  const override = { recurringTransactionId: 'music', originalDate: '2026-12-20', amount: 12.5 };
+  const [first] = renewals([service], new Date(2026, 11, 9), makeConverter('EUR', { EUR: 1 }), 30, { overrides: [override], accounts: [], transactions: [] });
+  assert.equal(first.occurrence?.key, 'music|2026-12-20');
+  const d = describeOccurrence(first.occurrence!);
+  assert.deepEqual([d.expectedAmount, d.sourceAmount, d.changed], [12.5, 10, ['amount']]);
+  assert.equal(first.amount, 12.5);
+});

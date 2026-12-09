@@ -1,6 +1,6 @@
 import type { Account, Currency, Membership, RecurrenceFrequency, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
 import { advanceRecurrenceDate, convertCurrency, parseLocalDate, round2, safeAdd, toLocalISOString } from '../utils';
-import { addDays, buildOccurrences, isOpen, iso, monthlyEquivalent, type Converter } from './scheduleModel';
+import { addDays, buildOccurrences, isOpen, iso, monthlyEquivalent, type Converter, type Occurrence } from './scheduleModel';
 
 /*
  * Subscriptions model: spotting subscriptions in your transactions, and the figures on the page.
@@ -252,7 +252,7 @@ export const cancelService = (rt: RecurringTransaction, today: Date): RecurringT
 
 export interface ServiceTotals { monthly: number; yearly: number; count: number; dueSoon: number; renewing: number; renewingCount: number }
 
-export interface Renewal { service: RecurringTransaction; date: string; amount: number }
+export interface Renewal { service: RecurringTransaction; date: string; amount: number; /** The engine's occurrence, for the shared event sheet (P2-02). */ occurrence?: Occurrence }
 
 export interface RenewalOptions {
   transactions?: Transaction[];
@@ -295,6 +295,7 @@ export const renewals = (
       service: o.series ?? byId.get(o.sourceId)!,
       date: o.date,
       amount: convert(o.amount, o.currency),
+      occurrence: o,
     }))
     .filter(item => !!item.service)
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.service.id.localeCompare(b.service.id)));
