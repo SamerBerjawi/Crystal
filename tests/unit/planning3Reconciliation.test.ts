@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Account, BillPayment, RecurringTransaction, Transaction } from '../../types';
 import { buildOccurrences, matchPaidDetailed } from '../../utils/scheduleModel';
-import { reconcileLinkedObligationsOnTxChange } from '../../utils/forecastModel';
+import { reconcileLinkedObligationsOnTxChange, type ForecastData } from '../../utils/forecastModel';
 
 /* Planning 3.0 P1-04: reconciliation integrity on the existing matchPaidDetailed engine (A28–A32). */
 
@@ -242,3 +242,24 @@ test('P2-03 approving bank-sync matches: part payments add up, due date stays, s
 });
 
 const billLinksOf = (b: BillPayment) => [b.linkedTransactionId, ...(b.linkedTransactionIds ?? [])].filter(Boolean);
+
+test('P2-03 preview reflects a partial match without booking the payment twice or changing the inputs', async () => {
+  const { previewBillMatch } = await import('../../hooks/useSyncedBillMatcher');
+  const { forecastFromData } = await import('../../utils/forecastModel');
+  const tx = pay('p40', 40, '2026-12-06');
+  const target = bill();
+  const data = { recurring: [], overrides: [], bills: [target], accounts: [chk], transactions: [tx] };
+  const project = (input: ForecastData) => forecastFromData(input, [chk], [], [], TODAY, d('2027-01-08'), amount => amount);
+  const suggestion = {
+    id: 'preview', transaction: tx, itemType: 'bill' as const, billItem: target, matchScore: 90,
+    amountDiff: -60, amountDiffPercent: 60, daysDiff: 14, matchedDate: target.dueDate,
+    matchedAmount: 100, matchedName: target.description,
+  };
+  const before = project(data);
+  const impact = previewBillMatch(suggestion, data, TODAY, before, project);
+  assert.equal(impact.endBefore, -100);
+  assert.equal(impact.endAfter, -60);
+  assert.equal(impact.lowestAfter?.value, -60);
+  assert.equal(target.linkedTransactionId, undefined);
+  assert.equal(data.transactions.length, 1);
+});

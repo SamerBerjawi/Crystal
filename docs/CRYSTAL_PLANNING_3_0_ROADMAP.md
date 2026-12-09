@@ -513,3 +513,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 
 **How to check.** `npm run lint` (tsc, must print no `error TS`); `npm test` (node:test, last run 918 tests, 908 pass, 0 fail, 10 todo; the todos are expected and tagged with their phase); one file: `npx tsx --test tests/unit/planning3Reconciliation.test.ts` (16/16). Planning tests: `tests/unit/planning3*.test.ts`. Browser: `CRYSTAL_MOCK_API=1 PORT=5185 npm run dev`, then open http://localhost:5185 and use demo mode. `npm run build` before each commit (in this worktree it does not bump the version). Conventional Commits, one slice per commit, roadmap log updated in the same commit.
 
+### Phase 2 — P2-03 slice 9 (2026-12-09)
+
+- **P2-03 IN PROGRESS.** Handoff item 1 is implemented in Pending matches. Each bank-payment suggestion shows the ledger description, account, date and native amount alongside the planned item. The same evidence appears in bulk confirmation, including bill suggestions beyond the former eight-row limit.
+- Each preview runs the existing approval planner in memory, then uses `projectionImpact` to show the change in lowest and closing cash over 12 months for the default forecast accounts. Figures show each match individually. The full review queue remains a separate handoff item.
+- Changed files are `components/PendingMatchesModal.tsx`, `hooks/useSyncedBillMatcher.ts` and `tests/unit/planning3Reconciliation.test.ts`. Schema and data migration requirements are unchanged.
+- The new partial-payment test failed before implementation and passed afterward. It verifies a €40 payment against €100 improves closing cash by €40 and leaves input records intact. Reconciliation tests passed 17/17. `npm run lint` and `npm run build` passed. `npm test` finished with 919 tests, 909 pass, 0 fail and 10 expected todos.
+- Playwright tested the mock server on port 5185 in isolated demo contexts. At 1440, 768 and 390 px in light and dark, a synthetic €95 payment against a €100 bill showed closing cash of €900 → €995. Bulk confirmation showed the ledger description and preview. Cancel preserved the suggestion. No screenshots were retained for this slice.

@@ -4,6 +4,7 @@ import { parseLocalDate, toLocalISOString, adjustDateForWeekend, advanceRecurren
 import { MatcherConfig, DEFAULT_MATCHER_CONFIG } from './useMatcherConfig';
 import { warnIgnored } from '../utils/logging';
 import { billLinkIds, coversOccurrence } from '../utils/scheduleModel';
+import { projectionImpact, type ForecastData, type Projection } from '../utils/forecastModel';
 import { explicitBillLinks, linkBillPayment, restoreOf } from '../utils/manualMatch';
 
 export interface SyncedBillMatchSuggestion {
@@ -465,6 +466,27 @@ export const planBillMatches = (
     }
   }
   return { transactions: [...txs.values()], bills: [...billsOut.values()], series: [...seriesOut.values()] };
+};
+
+/** Preview exactly the proposed link and compare it with the current forecast. */
+export const previewBillMatch = (
+  suggestion: SyncedBillMatchSuggestion,
+  data: ForecastData,
+  today: Date,
+  before: Projection,
+  project: (input: ForecastData) => Projection,
+) => {
+  const plan = planBillMatches([suggestion], data.transactions, data.recurring, data.bills, data.accounts, today);
+  const updated = <T extends { id: string }>(original: T[], changes: T[]) => {
+    const byId = new Map(changes.map(item => [item.id, item]));
+    return original.map(item => byId.get(item.id) ?? item);
+  };
+  return projectionImpact(before, project({
+    ...data,
+    transactions: updated(data.transactions, plan.transactions),
+    bills: updated(data.bills, plan.bills),
+    recurring: updated(data.recurring, plan.series),
+  }));
 };
 
 export const useSyncedBillMatcher = (

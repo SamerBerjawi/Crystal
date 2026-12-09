@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Suggestion } from '../hooks/useTransactionMatcher';
-import type { SyncedBillMatchSuggestion } from '../hooks/useSyncedBillMatcher';
+import { previewBillMatch, type SyncedBillMatchSuggestion } from '../hooks/useSyncedBillMatcher';
 import type { Account, Transaction } from '../types';
-import { parseLocalDate } from '../utils';
-import { useAccountsContext } from '../contexts/DomainProviders';
+import { convertToMain, getMainCurrency, parseLocalDate } from '../utils';
+import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { useInsightsView } from '../contexts/InsightsViewContext';
+import { useLocalDate } from '../hooks/useLocalDay';
+import { defaultForecastAccounts, forecastFromData, horizonEnd, mergeWarrantTaxBills, type ForecastData, type ProjectionImpact } from '../utils/forecastModel';
 import { useReview } from '../contexts/ReviewContext';
 import MatcherConfigPanel from './MatcherConfigPanel';
 import { Button, IconButton, SelectionBar } from './ui/Actions';
@@ -66,6 +70,28 @@ const TxCard: React.FC<{ tx: Transaction; account?: Account; label: string; tone
   </div>
 );
 
+const BillMatchEvidence = ({ match, account, impact }: { match: SyncedBillMatchSuggestion; account?: Account; impact?: ProjectionImpact }) => {
+  const tx = match.transaction;
+  const currency = getMainCurrency();
+  return (
+    <div className="space-y-1 type-caption text-muted">
+      <p className="break-words">
+        {tx.isReversed ? 'Reversed ledger entry' : tx.isPending ? 'Pending ledger entry' : 'Ledger entry'} · {tx.description}
+        {' · '}{account?.name ?? 'Unknown account'} · {day(tx.date)} · <Amount value={tx.amount} currency={tx.currency} />
+      </p>
+      {impact && (
+        <div>
+          <p>Forecast impact if matched individually · Default accounts · Next 12 months</p>
+          {impact.lowestBefore && impact.lowestAfter && (
+            <p>Lowest cash <Amount value={impact.lowestBefore.value} currency={currency} /> ({day(impact.lowestBefore.date)}) → <Amount value={impact.lowestAfter.value} currency={currency} /> ({day(impact.lowestAfter.date)})</p>
+          )}
+          <p>Closing cash <Amount value={impact.endBefore} currency={currency} /> → <Amount value={impact.endAfter} currency={currency} /></p>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   isOpen,
   onClose,
@@ -75,6 +101,32 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
 }) => {
   const review = useReview();
   const { accounts } = useAccountsContext();
+  const { transactions } = useTransactionsContext();
+  const { warrants } = useWarrantsContext();
+  const { financialGoals } = useGoalsContext();
+  const { activeGoalIds } = useInsightsView();
+  const { recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
+  const today = useLocalDate();
+  const impacts = useMemo(() => {
+    const results = new Map<string, ProjectionImpact>();
+    if (!isOpen || !review.billMatches.length) return results;
+    const selected = defaultForecastAccounts(accounts);
+    if (!selected.length) return results;
+    const data: ForecastData = {
+      accounts, transactions, recurring: recurringTransactions, overrides: recurringTransactionOverrides,
+      bills: billsAndPayments, loanPaymentOverrides,
+    };
+    const end = horizonEnd('1Y', today);
+    const project = (input: ForecastData) => forecastFromData(
+      { ...input, bills: mergeWarrantTaxBills(input.bills, warrants, selected, accounts) },
+      selected, financialGoals, activeGoalIds, today, end, convertToMain,
+    );
+    const before = project(data);
+    for (const match of review.billMatches) results.set(match.id, previewBillMatch(match, data, today, before, project));
+    return results;
+  }, [isOpen, review.billMatches, accounts, transactions, recurringTransactions, recurringTransactionOverrides,
+    billsAndPayments, loanPaymentOverrides, warrants, financialGoals, activeGoalIds, today]);
+
   const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts]);
 
   const [filter, setFilter] = useState<'all' | 'transfer' | 'bill'>(initialFilter);
@@ -343,6 +395,12 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
                     </div>
                   )}
 
+                  {item.kind === 'bill' && (
+                    <div className="mt-3">
+                      <BillMatchEvidence match={item.match} account={accountMap.get(item.match.transaction.accountId)} impact={impacts.get(item.match.id)} />
+                    </div>
+                  )}
+
                   {/* Card Actions */}
                   <div className="flex items-center justify-end gap-2 pt-3 mt-3 border-t border-line">
                     {item.kind === 'transfer' ? (
@@ -394,25 +452,26 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
           <div className="flex flex-col gap-3" aria-label="Matches to approve">
             <p className="type-body text-muted">
               {[
-                bulk.items.some(item => item.kind === 'bill') && 'Bills are marked as paid by their payment, and recurring items move on to their next date.',
+                bulk.items.some(item => item.kind === 'bill') && 'Bank payments are linked to planned items. Partially covered items can remain open.',
                 bulk.items.some(item => item.kind === 'transfer') && 'Transfer pairs are joined into one transfer.',
               ].filter(Boolean).join(' ')}
             </p>
             <ul className="divide-y divide-line">
-              {bulk.items.slice(0, PREVIEW_ROWS).map(item => {
+              {bulk.items.filter((item, index) => index < PREVIEW_ROWS || item.kind === 'bill').map(item => {
                 const line = previewLine(item);
                 return (
                   <li key={line.key} className="flex items-start justify-between gap-3 py-1.5">
-                    <span className="min-w-0">
-                      <span className="type-body block truncate text-ink">{day(line.date)} · {line.label}</span>
+                    <div className="min-w-0">
+                      <span className="type-body block break-words text-ink">{day(line.date)} · {line.label}</span>
                       {line.note && <span className="type-caption block text-attention-text">Also fits another planned item</span>}
-                    </span>
+                      {item.kind === 'bill' && <BillMatchEvidence match={item.match} account={accountMap.get(item.match.transaction.accountId)} impact={impacts.get(item.match.id)} />}
+                    </div>
                     <span className="shrink-0 whitespace-nowrap"><Amount value={line.amount} currency={line.currency} /></span>
                   </li>
                 );
               })}
             </ul>
-            {bulk.items.length > PREVIEW_ROWS && <p className="type-caption text-muted">and {bulk.items.length - PREVIEW_ROWS} more.</p>}
+            {bulk.items.slice(PREVIEW_ROWS).some(item => item.kind === 'transfer') && <p className="type-caption text-muted">and {bulk.items.slice(PREVIEW_ROWS).filter(item => item.kind === 'transfer').length} more transfers.</p>}
           </div>
         )}
       />
