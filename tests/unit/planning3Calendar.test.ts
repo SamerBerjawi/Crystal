@@ -152,3 +152,21 @@ test('move chooser preview: just this one, this and later, whole series differ a
   assert.equal(series.endAfter - series.endBefore, 600);
   assert.equal(rent.nextDueDate, '2026-12-15');
 });
+
+test('P2-04 register shows one older recurring exposure per series and keeps dated bills separate from forecast cash', async () => {
+  const { buildCommitmentsRegister } = await import('../../utils/scheduleModel');
+  const today = d('2026-12-09');
+  const earlyRent = { ...rent, startDate: '2026-08-15', nextDueDate: '2026-08-15' };
+  const input = {
+    recurring: [earlyRent], overrides: [{ recurringTransactionId: rent.id, originalDate: '2026-08-15', isSkipped: true }],
+    bills: [{ id: 'tax', description: 'Property tax', amount: -200, type: 'payment' as const, currency: 'EUR', dueDate: '2026-10-01', status: 'unpaid' as const, accountId: chk.id }],
+    accounts: [chk], transactions: [], today, to: d('2027-01-31'),
+  };
+  const register = buildCommitmentsRegister(input);
+  assert.deepEqual(register.find(group => group.id === 'older')?.items.map(item => [item.occurrence.originalDate, item.exposureOnly]), [
+    ['2026-09-15', true], ['2026-10-01', true],
+  ]);
+  assert.equal(register.find(group => group.id === 'upcoming')?.items.length, 2);
+  const projection = forecastFromData(input, [chk], [], [], today, input.to, eur);
+  assert.equal(projection.events.some(event => event.dueDate < '2026-12-02'), false);
+});

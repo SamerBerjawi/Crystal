@@ -33,17 +33,17 @@ import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext
 import { useIsMobile } from '../hooks/useIsMobile';
 import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, defaultForecastAccounts, forecastFromData, goalEventDays, mergeWarrantTaxBills, projectedDay, projectionImpact } from '../utils/forecastModel';
 import {
-  addDays, billLinkIds, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
+  addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
 import { MultiSelect, Select } from '../components/ui/Pickers';
 import { sortAccountsByType } from '../utils/accountsModel';
 
-type Tab = 'calendar' | 'upcoming' | 'scheduled' | 'archive';
+type Tab = 'calendar' | 'upcoming' | 'scheduled' | 'commitments' | 'archive';
 type OverdueFilter = 'all' | 'recurring' | 'one-time';
 
-const TABS = [{ id: 'calendar', label: 'Calendar' }, { id: 'upcoming', label: 'Upcoming' }, { id: 'scheduled', label: 'Scheduled' }, { id: 'archive', label: 'Archive' }];
+const TABS = [{ id: 'calendar', label: 'Calendar' }, { id: 'upcoming', label: 'Upcoming' }, { id: 'scheduled', label: 'Scheduled' }, { id: 'commitments', label: 'Commitments' }, { id: 'archive', label: 'Archive' }];
 const FLOWS = [{ id: 'all', label: 'All' }, { id: 'in', label: 'In' }, { id: 'out', label: 'Out' }, { id: 'move', label: 'Transfers' }];
 const SOURCE_OPTIONS = [
   { id: 'all', label: 'All sources' },
@@ -136,6 +136,11 @@ const SchedulePage: React.FC = () => {
     recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts, transactions, loanPaymentOverrides,
     from: rangeStart, to: rangeEnd, today, overdueDays: OVERDUE_DAYS,
   }), [recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, rangeStart, rangeEnd, today]);
+
+  const commitments = useMemo(() => tab === 'commitments' ? buildCommitmentsRegister({
+    recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts,
+    transactions, loanPaymentOverrides, today, to: rangeEnd,
+  }) : [], [tab, recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, today, rangeEnd]);
 
   const summary = useMemo(() => summarize(occurrences, today, convert, 30, OVERDUE_DAYS), [occurrences, today]);
   const days = useMemo(() => dailyCommitted(occurrences, today, convert), [occurrences, today]);
@@ -309,6 +314,7 @@ const SchedulePage: React.FC = () => {
   const detailPayments = detailItem && (detailBill || detailSeries) ? (() => {
     const candidates = paymentCandidates(detailItem, transactions, billsAndPayments, today);
     if (detailSeries) {
+      if (!occurrences.some(item => item.key === detailItem.key)) return undefined;
       const series = detailSeries;
       return {
         linked: [],
@@ -805,6 +811,36 @@ const SchedulePage: React.FC = () => {
         </div>
       )}
 
+      {tab === 'commitments' && (
+        <section aria-label="Commitments register" className="surface-card space-y-5 rounded-[var(--radius-xl)] p-5 max-md:p-4">
+          <div>
+            <h2 className="type-card-title text-ink">Commitments register</h2>
+            <p className="type-caption text-muted">Older items stay available for review outside the cash forecast. Each recurring series shows its oldest unresolved item in that group.</p>
+          </div>
+          {commitments.every(group => !group.items.length) && <EmptyState icon="calendar-03" title="No open commitments" description="Open bills and scheduled payments appear here." />}
+          {commitments.filter(group => group.items.length > 0).map(group => (
+            <div key={group.id}>
+              <h3 className="type-body-strong text-ink">{group.label}</h3>
+              <ul className="divide-y divide-line">
+                {group.items.map(({ occurrence, ageDays, exposureOnly }) => (
+                  <li key={occurrence.key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+                    <div className="min-w-0">
+                      <Button variant="ghost" size="sm" onPress={() => setDetailItem(occurrence)}>{occurrence.description}</Button>
+                      <p className="type-caption text-muted">
+                        {SOURCE_LABEL[occurrence.source]} · Expected {shortDay(occurrence.date)}
+                        {ageDays > 0 && ` · ${ageDays} ${ageDays === 1 ? 'day' : 'days'} past expected`}
+                        {exposureOnly && ' · Review only'}
+                      </p>
+                    </div>
+                    <Amount value={occurrence.flow === 'out' ? -occurrence.amount : occurrence.amount} currency={occurrence.currency} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </section>
+      )}
+
       {tab === 'archive' && (
         <ForecastChangesList
           overrides={recurringTransactionOverrides}
@@ -943,7 +979,7 @@ const SchedulePage: React.FC = () => {
           onClose={() => setDetailItem(null)}
           onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
           onEditSource={o => { setDetailItem(null); actions.onEdit(o); }}
-          onPost={o => { setDetailItem(null); setPosting(o); }}
+          onPost={occurrences.some(item => item.key === detailItem.key) ? o => { setDetailItem(null); setPosting(o); } : undefined}
           payments={detailPayments}
         />
       )}

@@ -957,6 +957,37 @@ export interface Summary {
   next?: Occurrence; largestOut?: Occurrence;
 }
 
+interface CommitmentGroup {
+  id: 'older' | 'overdue' | 'upcoming';
+  label: string;
+  items: { occurrence: Occurrence; ageDays: number; exposureOnly: boolean }[];
+}
+
+/** Use the occurrence engine for an exposure view without widening the cash forecast's overdue window. */
+export const buildCommitmentsRegister = (input: Omit<OccurrenceInput, 'from' | 'overdueDays'>): CommitmentGroup[] => {
+  const today = iso(input.today);
+  const cutoff = iso(addDays(input.today, -OVERDUE_DAYS));
+  const first = liveSeries(input.recurring).reduce((date, series) => series.nextDueDate < date ? series.nextDueDate : date, today);
+  const groups: CommitmentGroup[] = [
+    { id: 'older', label: `More than ${OVERDUE_DAYS} days past expected date`, items: [] },
+    { id: 'overdue', label: 'Recently overdue', items: [] },
+    { id: 'upcoming', label: 'Today and upcoming', items: [] },
+  ];
+  const olderSeries = new Set<string>();
+  for (const occurrence of buildOccurrences({ ...input, from: parseLocalDate(first), overdueDays: OVERDUE_DAYS })) {
+    if (!isOpen(occurrence)) continue;
+    const exposureOnly = occurrence.date < cutoff;
+    if (exposureOnly && occurrence.source === 'recurring') {
+      if (olderSeries.has(occurrence.sourceId)) continue;
+      olderSeries.add(occurrence.sourceId);
+    }
+    const ageDays = Math.max(0, (Date.parse(today) - Date.parse(occurrence.date)) / 86_400_000);
+    const group = exposureOnly ? groups[0] : occurrence.status === 'overdue' ? groups[1] : groups[2];
+    group.items.push({ occurrence, ageDays, exposureOnly });
+  }
+  return groups;
+};
+
 /** Open overdue occurrences within the active `overdueDays` window (shared by Calendar header, banner, and Upcoming tab). */
 export const overdueInWindow = (occurrences: Occurrence[], today: Date, overdueDays = OVERDUE_DAYS): Occurrence[] => {
   const cutoff = iso(addDays(today, -overdueDays));
