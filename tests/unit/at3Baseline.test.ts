@@ -98,7 +98,7 @@ test('TXN-04 undoing a rule run keeps a later manual category edit (A65)', () =>
   assert.equal(buildRevert(run, [tx({ id: 't', category: 'Groceries' })], 'x').payload[0].category, 'Other');
 });
 
-test('TXN-05 a EUR amount rule does not match a USD transaction of the same number (A59)', { todo: 'AT-701' }, () => {
+test('TXN-05 a EUR amount rule does not match a USD transaction of the same number (A59)', () => {
   const usd = { amount: -12, currency: 'USD' } as unknown as Parameters<typeof evaluateRuleCondition>[0];
   assert.equal(evaluateRuleCondition(usd, { field: 'amount', operator: 'equals', value: '12', currency: 'EUR' } as never), false);
 });
@@ -123,7 +123,7 @@ test('TXN-06 keyword rule that renames to an Always-file merchant: documented, d
   assert.equal(applyRules({ ...base, merchant: 'Shop A' }, rules).category, 'Groceries');
 });
 
-test('TXN-07 pathological regex is bounded (A62)', { todo: 'AT-701' }, () => {
+test('TXN-07 pathological regex is bounded (A62)', () => {
   const start = Date.now();
   evaluateRuleCondition({ description: `${'a'.repeat(24)}!` }, { field: 'description', operator: 'matches', value: '^(a+)+$' } as never);
   assert.ok(Date.now() - start < 50, 'catastrophic backtracking must be refused or time-boxed');
@@ -160,7 +160,7 @@ test('TXN-13 / A69 branch stamping skips any record with location evidence (prio
   assert.deepEqual(stamped.map(t => t.id), ['bare']);
 });
 
-test('TXN-13 / A70 stamped branch is labelled inferred, not proof of location', { todo: 'AT-707' }, () => {
+test('TXN-13 / A70 stamped branch is labelled inferred, not proof of location', () => {
   const stamped = transactionsAtBranch([tx({ id: 'bare', merchant: 'Cafe' })], 'cafe', 'Cafe', { label: 'Brussels', city: 'Brussels' } as never);
   assert.equal((stamped[0] as Transaction & { locationSource?: string }).locationSource, 'inferred');
 });

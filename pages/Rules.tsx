@@ -32,6 +32,7 @@ const keepRuns = <T extends { timestamp: string }>(runs: T[]) => retainHistory(r
 const keepLogs = <T extends { timestamp: string }>(logs: T[]) => retainHistory(logs, new Date().toISOString(), 500, 5000);
 const FILING_PAGE = 25;
 const SUGGESTION_PAGE = 5;
+const EMPTY_DISMISSED: string[] = [];
 const EMPTY_RULES: TransactionRule[] = [];
 
 type RuleFilterTab = 'all' | 'always' | 'custom' | 'inactive';
@@ -69,6 +70,7 @@ const Rules: React.FC<RulesProps> = ({
   expenseCategories,
 }) => {
   const rules = preferences.transactionRules ?? EMPTY_RULES;
+  const dismissedSuggestions = preferences.dismissedRuleSuggestions ?? EMPTY_DISMISSED;
   const { accounts } = useAccountsContext();
 
   const accountMap = useMemo(() => new Map(accounts.map(acc => [acc.id, acc.name])), [accounts]);
@@ -83,7 +85,6 @@ const Rules: React.FC<RulesProps> = ({
   const [visibleSuggestions, setVisibleSuggestions] = useState(SUGGESTION_PAGE);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; edge: 'before' | 'after' } | null>(null);
-  const [dismissedSuggestions, setDismissedSuggestions] = useState<Set<string>>(new Set());
 
   const setRules = (update: (current: TransactionRule[]) => TransactionRule[]) =>
     setPreferences(prev => ({ ...prev, transactionRules: update(prev.transactionRules ?? []) }));
@@ -104,7 +105,7 @@ const Rules: React.FC<RulesProps> = ({
   // Rule suggestions from recurring transaction patterns
   const rawSuggestions = useMemo(() => ruleSuggestions(transactions, rules), [rules, transactions]);
   const suggestions = useMemo(
-    () => rawSuggestions.filter(s => !dismissedSuggestions.has(s.id)),
+    () => rawSuggestions.filter(s => !dismissedSuggestions.includes(s.id)),
     [rawSuggestions, dismissedSuggestions]
   );
 
@@ -212,6 +213,54 @@ const Rules: React.FC<RulesProps> = ({
 
   const hasNoRules = rules.length === 0;
 
+
+  const suggestionsPanel = suggestions.length > 0 ? (
+<aside aria-label="Rule suggestions" className="min-w-0 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="type-card-title text-ink">Worth making</h2>
+                      <p className="type-caption text-muted">Recurring transaction patterns</p>
+                    </div>
+                    <Badge tone="attention">{suggestions.length} new</Badge>
+                  </div>
+
+                  <ul className="space-y-3">
+                    {suggestions.slice(0, visibleSuggestions).map(suggestion => (
+                      <li key={suggestion.id} className="surface-card min-w-0 space-y-3 rounded-[var(--radius-xl)] p-4 shadow-sm">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="type-body-strong text-ink">{suggestion.rule.name}</span>
+                          <IconButton
+                            icon="cancel-01"
+                            label="Dismiss suggestion"
+                            onPress={() => setPreferences(prev => ({ ...prev, dismissedRuleSuggestions: [...new Set([...(prev.dismissedRuleSuggestions ?? []), suggestion.id])] }))}
+                          />
+                        </div>
+
+                        <RuleSentence rule={suggestion.rule} nameOf={nameOf} />
+
+                        <p className="type-caption text-muted">{suggestion.reason}</p>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <Button size="sm" icon="add-01" onPress={() => saveRule(suggestion.rule)}>
+                            Add rule
+                          </Button>
+                          <Button size="sm" variant="ghost" onPress={() => setEditing({ rule: suggestion.rule })}>
+                            Edit first
+                          </Button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {suggestions.length > visibleSuggestions && (
+                    <ShowMore
+                      remaining={suggestions.length - visibleSuggestions}
+                      onPress={() => setVisibleSuggestions(count => count + SUGGESTION_PAGE)}
+                      className="mt-2"
+                    />
+                  )}
+                </aside>
+  ) : null;
   return (
     <div className="space-y-6">
       {/* Header with quick stats and primary actions */}
@@ -317,6 +366,7 @@ const Rules: React.FC<RulesProps> = ({
           )}
 
           {hasNoRules ? (
+            <div className={suggestionsPanel ? 'grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]' : undefined}>
             <EmptyState
               icon="flash"
               title="No rules configured"
@@ -324,6 +374,9 @@ const Rules: React.FC<RulesProps> = ({
               actionLabel="Create your first rule"
               onAction={() => setEditing({ rule: null })}
             />
+            {/* Suggestions help most before you have any rules. */}
+            {suggestionsPanel}
+            </div>
           ) : (
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
               {/* Left Column: Rule Groups */}
@@ -406,53 +459,7 @@ const Rules: React.FC<RulesProps> = ({
               </div>
 
               {/* Right Column: Rule Suggestions */}
-              {suggestions.length > 0 && (
-                <aside aria-label="Rule suggestions" className="min-w-0 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="type-card-title text-ink">Worth making</h2>
-                      <p className="type-caption text-muted">Recurring transaction patterns</p>
-                    </div>
-                    <Badge tone="attention">{suggestions.length} new</Badge>
-                  </div>
-
-                  <ul className="space-y-3">
-                    {suggestions.slice(0, visibleSuggestions).map(suggestion => (
-                      <li key={suggestion.id} className="surface-card min-w-0 space-y-3 rounded-[var(--radius-xl)] p-4 shadow-sm">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="type-body-strong text-ink">{suggestion.rule.name}</span>
-                          <IconButton
-                            icon="cancel-01"
-                            label="Dismiss suggestion"
-                            onPress={() => setDismissedSuggestions(prev => new Set([...prev, suggestion.id]))}
-                          />
-                        </div>
-
-                        <RuleSentence rule={suggestion.rule} nameOf={nameOf} />
-
-                        <p className="type-caption text-muted">{suggestion.reason}</p>
-
-                        <div className="flex items-center gap-2 pt-1">
-                          <Button size="sm" icon="add-01" onPress={() => saveRule(suggestion.rule)}>
-                            Add rule
-                          </Button>
-                          <Button size="sm" variant="ghost" onPress={() => setEditing({ rule: suggestion.rule })}>
-                            Edit first
-                          </Button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-
-                  {suggestions.length > visibleSuggestions && (
-                    <ShowMore
-                      remaining={suggestions.length - visibleSuggestions}
-                      onPress={() => setVisibleSuggestions(count => count + SUGGESTION_PAGE)}
-                      className="mt-2"
-                    />
-                  )}
-                </aside>
-              )}
+              {suggestionsPanel}
             </div>
           )}
         </div>

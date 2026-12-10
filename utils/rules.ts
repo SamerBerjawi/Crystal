@@ -9,6 +9,25 @@ interface RuleTarget {
   category?: string;
   notes?: string;
   assetId?: string;
+  currency?: string;
+}
+
+const PATTERNS = new Map<string, RegExp | null>();
+/**
+ * TXN-07 / A62: a rule pattern, compiled once, or null when it can't be used safely. JavaScript regexes can't be timed
+ * out, so patterns that can backtrack without end are refused: a repeated group that itself repeats ((a+)+, (a|b)*)*),
+ * back-references, and anything over 200 characters. The rule editor says why.
+ */
+export function safePattern(pattern: string): RegExp | null {
+  if (PATTERNS.has(pattern)) return PATTERNS.get(pattern)!;
+  let compiled: RegExp | null = null;
+  // A group that repeats and holds a repeat, (a+)+, or a choice, (a|aa)+: the shapes that backtrack without end.
+  const nestedRepeat = /\([^()]*[+*}][^()]*\)[+*{]/.test(pattern) || /\([^()]*\|[^()]*\)[+*{]/.test(pattern);
+  if (pattern.length <= 200 && !nestedRepeat && !/\\[1-9]|\\k</.test(pattern)) {
+    try { compiled = new RegExp(pattern, 'i'); } catch { compiled = null; }
+  }
+  PATTERNS.set(pattern, compiled);
+  return compiled;
 }
 
 export function evaluateRuleCondition(tx: RuleTarget, condition: TransactionRuleCondition): boolean {
@@ -17,6 +36,8 @@ export function evaluateRuleCondition(tx: RuleTarget, condition: TransactionRule
     const decimal = condition.value.trim().replace(',', '.');
     if (!/^\d+(?:\.\d+)?$/.test(decimal)) return false;
     const condAmount = Number(decimal);
+    // TXN-05 / A59: a currency on the condition limits it to that currency; older rules without one match any.
+    if (condition.currency && tx.currency && tx.currency !== condition.currency) return false;
     if (!Number.isFinite(txAmount) || !Number.isFinite(condAmount)) return false;
     if (condition.operator === 'equals') return txAmount === condAmount;
     if (condition.operator === 'greater_than') return txAmount > condAmount;
@@ -29,11 +50,7 @@ export function evaluateRuleCondition(tx: RuleTarget, condition: TransactionRule
   const text = condition.field === 'text' ? [tx.merchant, tx.description, tx.notes].filter(Boolean).join(' ').trim() : tx[condition.field] || '';
 
   if (condition.operator === 'matches') {
-    try {
-      return new RegExp(condition.value, 'i').test(text);
-    } catch {
-      return false;
-    }
+    return safePattern(condition.value)?.test(text) ?? false;
   }
 
   const searchVal = (condition.value || '').toLowerCase();

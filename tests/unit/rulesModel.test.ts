@@ -21,7 +21,7 @@ test('rules read as plain sentences', () => {
   assert.equal(sentenceText(alwaysFileRule('colruyt', 'Colruyt', { category: 'Groceries', description: 'Food' })), 'Always file Colruyt under Groceries, described as Food');
   assert.equal(sentenceText(alwaysFileRule('x', 'X', { description: 'Food' })), 'Always describe X as Food');
   const many = rule('b', 1, { conditionLogic: 'OR', conditions: [{ field: 'amount', operator: 'greater_than', value: '40' }, { field: 'text', operator: 'matches', value: '^a' }] });
-  assert.equal(sentenceText(many), 'When amount is above 40 or anywhere matches pattern ^a, set category to Transport');
+  assert.equal(sentenceText(many), 'When amount is above 40 (any currency) or anywhere matches pattern ^a, set category to Transport');
   assert.ok(ruleSentence(rule('c', 1)).some(part => part.isValue && part.text === 'uber'));
 });
 

@@ -432,6 +432,8 @@ export interface Transaction {
   settlesPendingId?: string;
   /** Synced rows: the bank's own values, kept as evidence apart from the values you edit (AT-105). */
   bankSource?: { merchant: string; description: string; amount: number; date: string };
+  /** TXN-13 / A70: 'inferred' when the location was filled in from a merchant branch, not recorded at purchase. */
+  locationSource?: 'inferred';
 }
 
 export interface DisplayTransaction extends Transaction {
@@ -680,6 +682,8 @@ export interface TransactionRuleCondition {
   field: RuleFieldCondition;
   operator: RuleOperator;
   value: string;
+  /** TXN-05: amount conditions only. Set: matches only transactions in this currency. Unset (older rules): any currency. */
+  currency?: string;
 }
 
 export interface TransactionRuleAction {
@@ -813,6 +817,8 @@ export interface AppPreferences {
   dismissedBillNotifications?: string[];
   /** Insight card ids you dismissed on the Overview (utils/insightsModel.ts). */
   dismissedInsights?: string[];
+  /** A66: rule suggestions you dismissed on Rules (suggestion ids are built from the evidence, so new evidence shows again). */
+  dismissedRuleSuggestions?: string[];
   matcherConfig?: import('./utils/matcherConfig').MatcherConfig;
   /** Import column choices per file layout (utils/importReview.ts). */
   importMappings?: Record<string, import('./utils/importReview').SavedImportMapping>;

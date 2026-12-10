@@ -214,18 +214,18 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
   const setType = (type: string) => update({ type: type as TxType, ...accountsForType(form, type as TxType), ...(isEditing ? {} : { category: initialCategory || (type === 'transfer' ? 'Transfer' : ''), categoryEdited: !!initialCategory }) });
 
   const setBranch = (branch: MerchantLocation) => {
-    update({ ...locationFromBranch(branch), locationEdited: true });
+    update({ ...locationFromBranch(branch), locationEdited: true, locationSource: undefined });
     toast.success(`Location set to ${branch.label || branch.address}`);
   };
 
   const handleAddress = (value: string, data?: AddressData) => {
     if (data) {
-      update({ address: value, locationEdited: true, placeName: data.placeName || '', street: data.street || '', city: data.city || '', postalCode: data.postalCode || '', stateRegion: data.state || '', country: data.country || '', latitude: data.lat, longitude: data.lon, locationLabel: data.placeName || '' });
+      update({ address: value, locationEdited: true, locationSource: undefined, placeName: data.placeName || '', street: data.street || '', city: data.city || '', postalCode: data.postalCode || '', stateRegion: data.state || '', country: data.country || '', latitude: data.lat, longitude: data.lon, locationLabel: data.placeName || '' });
     } else if (!value) {
-      update({ ...clearedLocation(), locationEdited: true });
+      update({ ...clearedLocation(), locationEdited: true, locationSource: undefined });
     } else {
       const parsed = parseLocationString(value);
-      update({ address: value, locationEdited: true, city: parsed.city, country: parsed.country || '' });
+      update({ address: value, locationEdited: true, locationSource: undefined, city: parsed.city, country: parsed.country || '' });
     }
   };
 
@@ -580,15 +580,15 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
               <div className="flex flex-wrap items-center gap-2">
                 {form.latitude !== undefined && form.longitude !== undefined && <a href={`https://www.google.com/maps/search/?api=1&query=${form.latitude},${form.longitude}`} target="_blank" rel="noreferrer" className="type-label text-primary underline underline-offset-2">Open in Google Maps</a>}
                 <Button variant="ghost" size="sm" onPress={() => setShowManualLocation(open => !open)}>{showManualLocation ? 'Hide details' : 'Fine-tune'}</Button>
-                <Button variant="ghost" size="sm" onPress={() => update({ ...clearedLocation(), locationEdited: true })}>Remove</Button>
+                <Button variant="ghost" size="sm" onPress={() => update({ ...clearedLocation(), locationEdited: true, locationSource: undefined })}>Remove</Button>
               </div>
             )}
             {showManualLocation && (
               <div className="grid grid-cols-2 gap-3">
-                <TextInput label="Branch name" value={form.locationLabel} onChange={locationLabel => update({ locationLabel, locationEdited: true })} />
-                <TextInput label="City" value={form.city} onChange={city => update({ city, locationEdited: true })} />
-                <TextInput label="Latitude" inputMode="decimal" value={form.latitude === undefined ? '' : String(form.latitude)} onChange={value => update({ latitude: value ? parseFloat(value) : undefined, locationEdited: true })} />
-                <TextInput label="Longitude" inputMode="decimal" value={form.longitude === undefined ? '' : String(form.longitude)} onChange={value => update({ longitude: value ? parseFloat(value) : undefined, locationEdited: true })} />
+                <TextInput label="Branch name" value={form.locationLabel} onChange={locationLabel => update({ locationLabel, locationEdited: true, locationSource: undefined })} />
+                <TextInput label="City" value={form.city} onChange={city => update({ city, locationEdited: true, locationSource: undefined })} />
+                <TextInput label="Latitude" inputMode="decimal" value={form.latitude === undefined ? '' : String(form.latitude)} onChange={value => update({ latitude: value ? parseFloat(value) : undefined, locationEdited: true, locationSource: undefined })} />
+                <TextInput label="Longitude" inputMode="decimal" value={form.longitude === undefined ? '' : String(form.longitude)} onChange={value => update({ longitude: value ? parseFloat(value) : undefined, locationEdited: true, locationSource: undefined })} />
               </div>
             )}
             {canSyncBranch && <Switch isSelected={form.syncLocationToMerchant} onChange={syncLocationToMerchant => update({ syncLocationToMerchant })}>Save this location to {form.merchant}</Switch>}

@@ -201,6 +201,7 @@ const TransactionDetail: React.FC<{
           <span className="absolute left-4 top-4 z-10 inline-flex h-8 max-w-[65%] items-center gap-1.5 rounded-full bg-black/60 px-3 text-xs font-semibold text-white shadow-sm backdrop-blur-md">
             <Icon name="location-01" size={16} className="shrink-0 text-primary" />
             <span className="truncate">{place}</span>
+            {tx.locationSource === 'inferred' && <span className="shrink-0 font-normal text-white/70" title="Filled in from the merchant's branch, not recorded when you paid">· inferred</span>}
           </span>
         )}
 

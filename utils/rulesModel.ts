@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { RuleExecutionLog, RuleFieldAction, RuleFieldCondition, RuleOperator, RuleRunBackup, Transaction, TransactionRule, TransactionRuleAction, TransactionRuleCondition } from '../types';
 import { normalizeMerchantKey } from './brandfetch';
-import { alwaysFileRule, applyRules, filingFor, isAlwaysFile, ordinaryRules, ruleMatches } from './rules';
+import { safePattern, alwaysFileRule, applyRules, filingFor, isAlwaysFile, ordinaryRules, ruleMatches } from './rules';
 import { convertSuggestionToTransactionRule, generateSmartRuleSuggestions } from './ruleSuggestions';
 
 export const FIELD_LABELS: Record<RuleFieldCondition, string> = {
@@ -60,7 +60,7 @@ export const ruleSentence = (rule: TransactionRule, nameOf: NameOf = ownName): S
   const parts: SentencePart[] = [word('When ')];
   rule.conditions.forEach((condition, index) => {
     if (index > 0) parts.push(word(joiner));
-    parts.push(word(`${FIELD_LABELS[condition.field]} ${OPERATOR_LABELS[condition.operator]} `), value(condition.value));
+    parts.push(word(`${FIELD_LABELS[condition.field]} ${OPERATOR_LABELS[condition.operator]} `), value(condition.field === 'amount' ? `${condition.value} ${condition.currency ?? '(any currency)'}` : condition.value));
   });
   rule.actions.forEach((action, index) => {
     parts.push(word(index === 0 ? ', set ' : ' and '), word(`${ACTION_LABELS[action.field]} to `), value(action.field === 'assetId' ? nameOf(action.value) : action.value));
@@ -261,14 +261,7 @@ export const ruleFromDraft = (draft: RuleDraft, rules: TransactionRule[]): Trans
   };
 };
 
-const isValidPattern = (pattern: string) => {
-  try {
-    new RegExp(pattern, 'i');
-    return true;
-  } catch {
-    return false;
-  }
-};
+const isValidPattern = (pattern: string) => safePattern(pattern) !== null;
 
 /** Why a draft can't be saved, in a sentence, or null when it can. */
 export const findRuleProblem = (draft: RuleDraft): string | null => {
@@ -279,8 +272,8 @@ export const findRuleProblem = (draft: RuleDraft): string | null => {
   }
   for (const condition of draft.conditions) {
     if (!condition.value.trim()) return 'Give every condition a value.';
-    if (condition.field === 'amount' && isNaN(parseFloat(condition.value))) return 'Amounts need a number.';
-    if (condition.operator === 'matches' && !isValidPattern(condition.value)) return 'That pattern isn’t valid.';
+    if (condition.field === 'amount' && !/^\d+(?:[.,]\d+)?$/.test(condition.value.trim())) return 'Amounts need a number, like 12 or 12,50.';
+    if (condition.operator === 'matches' && !isValidPattern(condition.value)) return 'That pattern isn’t valid, or could freeze the app (a repeat inside a repeat, or a back-reference).';
   }
   if (draft.actions.some(action => !action.value.trim())) return 'Choose what each action should set.';
   return null;
@@ -318,7 +311,7 @@ export const ruleSuggestions = (transactions: Transaction[], rules: TransactionR
     })
     .slice(0, MAX_FILING_SUGGESTIONS)
     .map(group => ({
-      id: `always-${group.name}`,
+      id: `always-${group.name}|${group.category}`,
       rule: alwaysFileRule(normalizeMerchantKey(group.name) ?? group.name, group.name, { category: group.category }),
       reason: `${group.count} transactions already filed this way`,
     }));
