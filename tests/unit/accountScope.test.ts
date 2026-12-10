@@ -20,3 +20,11 @@ test('A46 your share scales net worth only; unset or out of range is all of it',
   assert.equal(totals.netWorth, 400);
   assert.deepEqual([ownershipShareOf(''), ownershipShareOf('100'), ownershipShareOf('33.333'), ownershipShareOf('abc')], [undefined, undefined, 33.33, undefined]);
 });
+
+test('A48 a closed account with money left still counts in dashboard totals; one at zero does not', async () => {
+  const { holdsMoney } = await import('../../utils/accountScope');
+  const { computeGlobalAssetAndLiabilityGroups } = await import('../../utils/dashboardModel');
+  assert.deepEqual([holdsMoney(acc({})), holdsMoney(acc({ status: 'closed', balance: 120 })), holdsMoney(acc({ status: 'closed', balance: 0 })), holdsMoney(acc({ status: 'closed', balance: -40 }))], [true, true, false, true]);
+  const groups = computeGlobalAssetAndLiabilityGroups([acc({ id: 'o', balance: 1000 }), acc({ id: 'c', status: 'closed', balance: 120 }), acc({ id: 'z', status: 'closed', balance: 0 })], [], {});
+  assert.equal(groups.globalTotalAssets, 1120);
+});

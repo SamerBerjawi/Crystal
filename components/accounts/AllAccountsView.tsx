@@ -16,7 +16,7 @@ import { Menu, PointerMenu, type MenuAction } from '../ui/Menu';
 import { IconButton } from '../ui/Actions';
 import { Amount } from '../ui/Money';
 import { cn } from '../../lib/utils';
-import { countsIn } from '../../utils/accountScope';
+import { countsIn, holdsMoney } from '../../utils/accountScope';
 import { Board, Donut, Section } from './charts';
 
 const GROUP_COLOR: Record<HubGroup, string> = {
@@ -52,7 +52,7 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
   const main = getMainCurrency();
   const toDisplay = (value: number) => convertCurrency(value, main, preferredCurrency, conversionRates);
 
-  const open = useMemo(() => accounts.filter(account => account.status !== 'closed'), [accounts]);
+  const open = useMemo(() => accounts.filter(holdsMoney), [accounts]);
   const counted = useMemo(() => open.filter(account => countsIn(account, 'netWorth')), [open]);
   const balances = useMemo(() => new Map(open.map(account => [account.id, computeAccountDisplayBalance(account, transactionsByAccount[account.id] || [], loanPaymentOverrides, { conversionRates })])), [open, transactionsByAccount, loanPaymentOverrides, conversionRates]);
   const inMain = (account: Account) => toDisplay(convertToMain(balances.get(account.id) ?? 0, account.currency, conversionRates));

@@ -368,7 +368,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
         {(activeTab === 'accounts' || activeTab === 'loans') && (
           <AccountsSplitBar
             title={activeTab === 'accounts' ? 'Where your money sits' : 'Where your debt sits'}
-            accounts={tabAccounts}
+            accounts={[...tabAccounts, ...accountsInTab(closedWithBalance, activeTab)]}
             balanceOf={account => {
               const balance = toDisplay(convertToMain(computeAccountDisplayBalance(account, transactionsByAccount[account.id] || [], loanPaymentOverrides, { conversionRates }), account.currency));
               // Money you hold counts; an overdrawn account is not a share of it.

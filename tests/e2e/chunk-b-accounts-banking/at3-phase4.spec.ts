@@ -72,6 +72,15 @@ test('AT-401 a closed account with money left has its own group, apart from clos
   await goTo(page, '/accounts');
   const group = page.locator('main section').filter({ has: page.getByRole('heading', { name: 'Closed with a balance' }) });
   await expect(group.getByText('QA Closed Savings')).toBeVisible();
+  // It also sits in the Cash split, so that bar adds up to the Cash total above it.
+  await goTo(page, '/accounts?tab=accounts');
+  // Phones list the groups instead of the split bar.
+  if (await page.getByText('Where your money sits', { exact: true }).isVisible({ timeout: 3000 }).catch(() => false)) {
+    const text = (await page.locator('main').innerText()).replace(/\s+/g, '');
+    const total = text.match(/Totalbalance(€[\d,]+\.\d{2})/)?.[1];
+    expect(total, 'Cash total').toBeTruthy();
+    expect(text.includes(`Whereyourmoneysits${total}`), 'split total equals the Cash total').toBe(true);
+  }
 });
 
 test('AT-402/403 separate inclusion switches and a share change only net worth; Cash shows pending apart', async ({ authedPage: page, user }) => {

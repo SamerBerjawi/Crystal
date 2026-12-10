@@ -24,3 +24,7 @@ export const ownedFraction = (account: Pick<Account, 'ownershipShare'>): number 
 /** Ids of accounts counted in one scope, for the many places that filter transactions by account. */
 export const accountIdsIn = (accounts: readonly Account[], scope: AccountScope) =>
   new Set(accounts.filter(account => countsIn(account, scope)).map(account => account.id));
+
+/** D-AT-08 (AT-401): open, or closed with money still in it or still owed; such an account keeps counting in totals. */
+export const holdsMoney = (account: Pick<Account, 'status' | 'balance'>) =>
+  account.status !== 'closed' || Math.abs(account.balance ?? 0) >= 0.005;

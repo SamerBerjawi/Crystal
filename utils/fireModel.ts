@@ -4,7 +4,7 @@ import { netWorthHistory } from "./accountPagesModel";
 import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, actualAnalyticsTransactions, economicLoanTransactions } from './balanceEngine';
 import { parentCategoryName } from './budgetModel';
 import { isCounted } from './reportsModel';
-import { countsIn } from './accountScope';
+import { countsIn, holdsMoney } from './accountScope';
 
 /*
  * What FIRE starts from: the counted accounts, their history and your savings rate. Pure, and tested in tests/unit/fireModel.test.ts.
@@ -18,7 +18,7 @@ import { countsIn } from './accountScope';
 
 // ---- accounts and history ----
 
-const inAnalytics = (account: Account) => account.status !== 'closed' && countsIn(account, 'netWorth');
+const inAnalytics = (account: Account) => holdsMoney(account) && countsIn(account, 'netWorth');
 
 /** Cash, savings and investments, which is what most people count toward independence. A home or a car is not spendable. */
 export const defaultFireAccounts = (accounts: Account[]): Account[] =>

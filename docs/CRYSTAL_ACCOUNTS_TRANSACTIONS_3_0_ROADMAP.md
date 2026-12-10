@@ -616,3 +616,21 @@ Regression (chunks b + c + f, final build): desktop 95 pass / 10 skip / 0 fail; 
 Screenshots: docs/screenshots/accounts-transactions-3-0/phase4/*.jpg (42; new: account-activity-ledger-link, queue-from-account), reviewed
 Next action: remaining AT-401/403/404/405/406 items listed on each task, then the Phase 4 gate
 ```
+
+#### Phase 4 — checkpoint 5 (2026-12-09, uncommitted on top of 522b8703)
+
+```text
+Task ID / status: AT-401 (D-AT-08) closed-with-balance now counts beyond the Accounts page; AT-401..406 PARTIAL; gate NOT passed
+Rule: `holdsMoney(account)` in utils/accountScope.ts — open, or closed with |balance| >= 0.005
+Applied to: Dashboard asset/debt groups and liquid cash (dashboardModel), dashboard account summaries (ui/Summaries),
+       All accounts view, financial runway widget, FIRE inputs, challenges, Cash split bar (now equals the Cash total),
+       net-worth history today point (accountPagesModel.netWorthHistory, which kept past months but dropped today)
+Changed expectation: fireModel.test 'ledger history…' now [1500, 1425] (its closed account holds 500)
+Left alone: pickers, Forecasting default selections, Investments active list, Invoices (choices, not totals)
+Tests: npm test 972 / 957 pass / 0 fail / 15 todo (new: A48); at3-phase4.spec.ts 4 tests, desktop and mobile pass
+Regression (chunks b + c + d + e + f, final build): desktop 123 pass / 14 skip / 4 fail; mobile 106 pass / 30 skip / 5 fail.
+       The 4 failures on both are chunk-d planning.spec W27 (create a recurring transaction, add a one-time bill,
+       notification center) and W28 (add a subscription service); they fail identically on e37fd96f, before A&T 3.0,
+       because the Planning 3.0 forms (0153008d) no longer have the 'Name' field the tests look for. Mobile's 5th is W35 (also on main).
+Screenshots: phase4 refreshed (42)
+```

@@ -1,3 +1,4 @@
+import { holdsMoney } from './accountScope';
 import type { Account, RecurrenceFrequency, ScheduledPayment, Transaction } from '../types';
 import { safeAdd, safeRound } from '../utils';
 
@@ -366,7 +367,7 @@ export function netWorthHistory(
       const end = index === keys.length - 1 ? isoDay(today) : isoDay(new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0));
       const { openingDate, purchaseDate, closureDetails, status } = item.account;
       if ((openingDate && end < openingDate) || (purchaseDate && end < purchaseDate) ||
-          (closureDetails && end >= closureDetails.date) || (status === 'closed' && !closureDetails && index === keys.length - 1)) return;
+          (closureDetails && end >= closureDetails.date) || (status === 'closed' && !closureDetails && index === keys.length - 1 && !holdsMoney(item.account))) return;
       const value = toMain(series[itemIndex][index] ?? 0, item.account);
       if (value >= 0) assets = safeAdd(assets, value);
       else debts = safeAdd(debts, -value);
