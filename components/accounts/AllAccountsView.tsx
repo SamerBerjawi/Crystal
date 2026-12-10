@@ -118,6 +118,7 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
           <p className="type-body text-muted">
             {monthAgo && <><Amount value={now.net - monthAgo.net} currency={preferredCurrency} tone="flow" /> this month</>}
             {first && first !== monthAgo && <>, <Amount value={now.net - first.net} currency={preferredCurrency} tone="flow" /> over a year</>}
+            {history.some(point => point.estimated) && <span className="block">Earlier months use today's value for property or vehicles with no earlier valuation</span>}
           </p>
         </div>
         <div className="grid gap-6 border-t border-line pt-5 @4xl:grid-cols-2 @4xl:gap-8">

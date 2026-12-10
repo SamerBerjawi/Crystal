@@ -5,7 +5,7 @@ import type { DisplayTransaction } from '../../types';
 import { setMainCurrency } from '../../utils';
 import { computeLedgerSummaryTotals } from '../../utils/transactionsLedgerModel';
 import { actualAnalyticsTransactions, collectReversedTransactionIds, economicLoanTransactions } from '../../utils/balanceEngine';
-import { valuedAssetAt } from '../../utils/accountPagesModel';
+import { valuedAssetAt, valuationKnownAt } from '../../utils/accountPagesModel';
 import { applyRules, evaluateRuleCondition } from '../../utils/rules';
 import { buildRevert } from '../../utils/rulesModel';
 import { syncFill, withEditLocks } from '../../utils/lockedFields';
@@ -72,9 +72,12 @@ test('A78 mortgage economic view: cash -1650, principal 1149 to debt, interest 5
   assert.equal(economic[0].amount, -501);
 });
 
-test('ACC-04 no valuation history and no purchase price: history is unknown, not today\'s value', { todo: 'AT-601' }, () => {
-  const value = valuedAssetAt({ balance: 430000, priceHistory: [] }, '2024-01-31');
-  assert.notEqual(value, 430000);
+test('ACC-04 no valuation history and no purchase price: today\'s value stands in, marked as not known (AT-601)', () => {
+  const asset = { balance: 430000, priceHistory: [] };
+  assert.equal(valuedAssetAt(asset, '2024-01-31'), 430000, 'kept so net worth does not jump');
+  assert.equal(valuationKnownAt(asset, '2024-01-31'), false);
+  assert.equal(valuationKnownAt({ ...asset, purchaseDate: '2025-01-01' }, '2024-01-31'), true, 'before purchase: outside ownership, known zero');
+  assert.equal(valuationKnownAt({ priceHistory: [{ date: '2025-01-01', price: 375000 }] }, '2025-06-01'), true);
 });
 
 test('A86 latest dated valuation wins for a date after it (baseline)', () => {

@@ -197,6 +197,8 @@ export function buildAccount(draft: AccountDraft, { base, isComputed }: BuildOpt
     apy: num(draft.apy),
     noticeDays: type === 'Savings' && (num(draft.noticeDays) ?? 0) > 0 ? num(draft.noticeDays) : undefined,
     rateHistory: withRateChange(base, num(draft.apy), toLocalISOString(new Date())),
+    // D-AT-09: a new property's details never generate forecast items; add them to the forecast from its page.
+    ...(type === 'Property' && !base?.propertySeriesConvertedOn && !base ? { propertySeriesConvertedOn: toLocalISOString(new Date()) } : {}),
     openingDate: draft.openingDate || undefined,
     maturityDate: ['Savings', 'Investment'].includes(type) && draft.maturityDate ? draft.maturityDate : undefined,
     rollsOver: ['Savings', 'Investment'].includes(type) && draft.maturityDate && draft.rollsOver ? true : undefined,

@@ -120,6 +120,11 @@ export const closureBanner = (account: Account, title: string, accounts: Account
     <Banner tone="info">
       <strong>{title}</strong> {account.closureDetails.closureType} on {day(account.closureDetails.date)}, at <Amount value={account.closureDetails.value || 0} currency={account.currency} />.
       {into && <> Paid into <button type="button" className="cursor-pointer font-bold underline" onClick={() => onOpenAccount(into.id)}>{into.name}</button>.</>}
+      {account.closureDetails.closureType === 'Sold' && account.purchasePrice ? (() => {
+        // AT-605: the result against what you paid, less selling costs you entered; costs of owning are not in it.
+        const result = (account.closureDetails!.value || 0) - (account.closureDetails!.fees ?? 0) - account.purchasePrice!;
+        return <> Result <Amount value={result} currency={account.currency} tone="flow" /> against the <Amount value={account.purchasePrice!} currency={account.currency} /> paid{account.closureDetails!.fees ? ', after selling costs' : ''}.</>;
+      })() : null}
       {account.closureDetails.notes && ` ${account.closureDetails.notes}`}
     </Banner>
   );

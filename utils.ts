@@ -453,6 +453,8 @@ export function resolveAccountBalance(
     if (account.type === 'Vehicle' && account.ownership === 'Leased') {
         return safeRound(account.residualValue ?? 0, 2);
     }
+    // A90: a company car is used, not owned.
+    if (account.type === 'Vehicle' && account.ownership === 'Company') return 0;
 
     if (account.type === 'Loan' || account.type === 'Lending') {
         const breakdown = computeLoanBalanceBreakdown(account, own, loanPaymentOverrides[account.id] || {}, asOf);
@@ -956,7 +958,8 @@ export function generateSyntheticCardFees(accounts: Account[], today: Date = new
 
 export function generateSyntheticPropertyTransactions(accounts: Account[], referenceDate: Date = new Date()): RecurringTransaction[] {
     const syntheticItems: RecurringTransaction[] = [];
-    const properties = accounts.filter(acc => acc.type === 'Property');
+    // D-AT-09: only properties not yet converted to ordinary recurring items (utils/propertySeries.ts).
+    const properties = accounts.filter(acc => acc.type === 'Property' && !acc.propertySeriesConvertedOn);
     const today = toLocalISOString(referenceDate);
 
     properties.forEach(property => {

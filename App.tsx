@@ -71,6 +71,7 @@ import { Banner, Spinner } from './components/ui/States';
 import { useIdleLock } from './hooks/useIdleLock';
 import { DEFAULT_AUTO_LOCK_MINUTES } from './utils/lockModel';
 import { migrateRules } from './utils/rulesMigration';
+import { convertPropertySeries } from './utils/propertySeries';
 import NotificationCenter, { type SmartAlertItem } from './components/NotificationCenter';
 const OnboardingModal = lazyWithRetry(() => import('./components/OnboardingModal'));
 const AddTransactionModal = lazyWithRetry(() => import('./components/AddTransactionModal'));
@@ -731,6 +732,16 @@ const App: React.FC = () => {
     setIsOnboardingOpen(false);
   };
 
+  // D-AT-09: once per load, property tax/insurance/HOA/rent generated from details become ordinary recurring items.
+  // Runs after the loaded baseline, so the change is saved like any edit.
+  useEffect(() => {
+    if (!isDataLoaded) return;
+    const result = convertPropertySeries(accounts, recurringTransactions, toLocalISOString(new Date()));
+    if (!result) return;
+    setAccounts(result.accounts);
+    setRecurringTransactions(result.recurring);
+    if (result.added.length && !isDemoMode) toast.info(`${result.added.length} property ${result.added.length === 1 ? 'item is' : 'items are'} now ordinary recurring items in Planning`, { description: 'Tax, insurance, fees and rent from property details no longer update the forecast on their own. Edit or remove them in Schedule.', duration: 12000 });
+  }, [loadGeneration, isDataLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('accounts'); }, [accounts, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('transactions'); }, [transactions, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('investmentTransactions'); }, [investmentTransactions, isDataLoaded, markSliceDirty]);

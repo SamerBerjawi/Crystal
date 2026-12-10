@@ -200,11 +200,11 @@ Each task below is mandatory unless explicitly out of scope. Use the existing im
 
 ### Phase 6 — Assets 3.0
 
-- [TODO] AT-601 — Asset portfolio and valuation history: fix ACC-03/04. Latest valid effective valuation determines current value; backdated/future valuations do not replace today incorrectly. Purchase/disposal/ownership boundaries, actual versus estimated values, currency, method, source, notes and effective/recorded dates. Missing history labeled unknown; no current-value backfill as fact. Preserve market adjustments distinct from cash.
-- [TODO] AT-602 — Property workspace: purchase/acquisition costs, current valuation, linked mortgage, equity and LTV, renovations, maintenance, taxes, insurance, energy, actual ownership costs and sale scenario. Link existing transactions/commitments rather than duplicate. Avoid double-counting principal as operating expense or collateral as another asset. Documents reuse shared attachment infrastructure.
-- [TODO] AT-603 — Rental property analytics: expected versus actual rent, vacancy, operating costs, net rental cash flow and outstanding rent where explicitly tracked. Rental metadata alone does not generate forecast income; create/link user-approved recurring income. Respect overrides and avoid counting rent twice. Preserve rentRoll functionality.
-- [TODO] AT-604 — Vehicle ownership: preserve mileage logs, cost per km, energy/fuel, maintenance, insurance, taxes, actual outflows and depreciation separately. Ownership classification privately owned/financed/leased/company-provided; company car not personally owned asset simply because used. No invented values, usage or costs. Link lease payment only when explicitly configured.
-- [TODO] AT-605 — Asset disposal and other assets: sale effective date, proceeds/fees/debt settlement actuals or explicitly planned events, realized result with documented basis, historical valuation preserved. Do not automatically post sales or settle loans. Archive rather than delete by default, support manual correction and undo. Preserve other assets/debts and investment account interfaces.
+- [DONE (scoped) — ACC-03 fixed in Phase 4 (the latest dated valuation up to today sets today's value; A86 test). ACC-04: `valuationKnownAt` says whether a past value is known (a valuation by then, the price paid, or before purchase = outside ownership); where it isn't, today's value still stands in so net worth does not jump, and the All accounts hero says 'Earlier months use today's value for property or vehicles with no earlier valuation' (the ACC-04 todo is now a passing test). Not done: valuation method, source and recorded-versus-effective dates on each valuation] AT-601 — Asset portfolio and valuation history: fix ACC-03/04. Latest valid effective valuation determines current value; backdated/future valuations do not replace today incorrectly. Purchase/disposal/ownership boundaries, actual versus estimated values, currency, method, source, notes and effective/recorded dates. Missing history labeled unknown; no current-value backfill as fact. Preserve market adjustments distinct from cash.
+- [PARTIAL — the property page already has value and mortgage lines, equity and loan-to-value (A89 test: equity = value less what is owed, the debt counted once), cost of owning, return, rent roll and the valuations list. D-AT-09 done: tax, insurance, HOA and rent no longer reach the forecast from property details; existing ones were converted once into ordinary recurring items (same ids, forecast edits kept) with a notice; anything not planned is listed under 'Not in your forecast' with 'Add to forecast' (the usual recurring form). Not done: acquisition costs, renovations and energy as their own fields, a sale scenario, property documents] AT-602 — Property workspace: purchase/acquisition costs, current valuation, linked mortgage, equity and LTV, renovations, maintenance, taxes, insurance, energy, actual ownership costs and sale scenario. Link existing transactions/commitments rather than duplicate. Avoid double-counting principal as operating expense or collateral as another asset. Documents reuse shared attachment infrastructure.
+- [DONE (scoped) — rent roll (expected against received, empty months, yields) already existed and is kept; rental details alone no longer create forecast income (A91 test): rent is planned only when you add it, and an item you removed from Planning is never put back. Not done: outstanding rent per tenant] AT-603 — Rental property analytics: expected versus actual rent, vacancy, operating costs, net rental cash flow and outstanding rent where explicitly tracked. Rental metadata alone does not generate forecast income; create/link user-approved recurring income. Respect overrides and avoid counting rent twice. Preserve rentRoll functionality.
+- [PARTIAL — mileage logs, cost per km, lease mileage and residual value already existed; added 'Company' ownership (company car): counts as nothing in net worth (A90 test), the form explains that only costs you pay go in as transactions; a lease payment links only when you set its account. Not done: separate fuel/maintenance/insurance/tax breakdowns per vehicle beyond categories, depreciation shown apart from running costs] AT-604 — Vehicle ownership: preserve mileage logs, cost per km, energy/fuel, maintenance, insurance, taxes, actual outflows and depreciation separately. Ownership classification privately owned/financed/leased/company-provided; company car not personally owned asset simply because used. No invented values, usage or costs. Link lease payment only when explicitly configured.
+- [DONE (scoped) — 'Record sale' / 'Retire vehicle' (CloseAssetModal) already existed; now: the money is booked only if you pick 'Paid into' (else nothing is posted), optional selling costs kept for the result only, a linked loan is named and stays open (never settled for you, A92), the close date is recorded, the banner shows the result against the price paid, and Reopen restores the value from before the sale (it used to put back the sale price). Valuation history is kept throughout. Not done: planned (future) sales as forecast events] AT-605 — Asset disposal and other assets: sale effective date, proceeds/fees/debt settlement actuals or explicitly planned events, realized result with documented basis, historical valuation preserved. Do not automatically post sales or settle loans. Archive rather than delete by default, support manual correction and undo. Preserve other assets/debts and investment account interfaces.
 
 ### Phase 7 — Rules and Merchants 3.0
 
@@ -410,7 +410,7 @@ Next action:
 | 3 | GATE PASSED (scoped), committed 8c2c54f5 | Ledger, allocation and queue workflows |
 | 4 | GATE PASSED (scoped) 2026-12-10 | Account scope, lifecycle and liquidity; see the Phase 4 gate entry |
 | 5 | GATE PASSED (scoped) 2026-12-10, uncommitted | Card/loan allocation and schedule regressions; see the Phase 5 gate entry |
-| 6 | TODO | Asset valuation and ownership semantics |
+| 6 | GATE PASSED (scoped) 2026-12-10, uncommitted | Asset valuation and ownership semantics; see the Phase 6 gate entry |
 | 7 | TODO | Rules/merchant simulation, privacy and locks |
 | 8 | TODO | Full integration, security, migration, UX and handoff |
 
@@ -724,4 +724,29 @@ Regression (chunks b + c + d + e + f, both projects, 4 workers): 241 pass / 34 s
        per project, W35 mobile)
 Screenshots: docs/screenshots/accounts-transactions-3-0/phase5/*.jpg (18: card-expected-payment, card-change-payment, loan-import-preview), reviewed
 Next action: commit on request; Phase 6 (asset valuation and ownership)
+```
+
+#### Phase 6 — gate (2026-12-10, uncommitted on top of 1cf49092)
+
+```text
+Task ID / status: AT-601, AT-603, AT-605 DONE (scoped); AT-602, AT-604 PARTIAL; GATE PASSED (scoped)
+Added: `valuationKnownAt` + net-worth 'estimated' flag (ACC-04); D-AT-09 conversion (utils/propertySeries.ts, run once per load in
+       App after the loaded baseline so it saves like an edit; new properties are created already converted) and 'Not in your
+       forecast' on the property page; vehicle ownership 'Company'; sale flow: optional booking, selling costs, loan note, close date,
+       result, value restored on Reopen (`closureDetails.fees`, `closureDetails.valueBefore`, `Account.propertySeriesConvertedOn`;
+       all additive)
+Changed behaviour (approved, D-AT-09): property details no longer generate forecast items; existing ones are kept as ordinary
+       recurring items you can edit or remove, announced once
+Fixed: Reopen after a sale set the asset to the sale price instead of its value before
+Acceptance: A86/A87 at3Baseline; A88-A91 and D-AT-09 tests/unit/at3Phase6.test.ts; A92 at3-phase6.spec.ts
+Carried forward with reason: valuation method/source/recorded date; property acquisition, renovation and energy fields, sale
+       scenario, documents; per-vehicle cost breakdown and depreciation apart; outstanding rent per tenant; planned sales in the forecast
+Binding decisions held: no bank reconciliation; nothing posted, settled or forecast without your action (sale money only into the
+       account you pick, loans never settled, property items only when you add them); budgets untouched
+Tests: npm run lint pass; npm test 999 / 985 pass / 0 fail / 14 todo (ACC-04 todo now passes; new: at3Phase6 x5);
+       at3-phase6.spec.ts 2 tests, desktop and mobile pass
+Regression (chunks b + c + d + e + f, both projects, 4 workers): 245 pass / 34 skip / 9 fail, 8.0 min, all known (planning W27/W28 x4
+       per project, W35 mobile)
+Screenshots: docs/screenshots/accounts-transactions-3-0/phase6/*.jpg (12: property-not-in-forecast, property-record-sale), reviewed
+Next action: commit on request; Phase 7 (rules, merchants, privacy and locks)
 ```

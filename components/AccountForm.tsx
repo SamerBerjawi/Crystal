@@ -219,6 +219,10 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
               {money('purchasePrice', 'Purchase price')}
               {date('purchaseDate', 'Purchase date')}
             </Section>
+          ) : vehicleOwnership === 'Company' ? (
+            <Section title="Company car">
+              <p className="type-caption text-muted md:col-span-2">Provided by your employer, so it isn't counted as yours. Add only the costs you pay yourself as transactions.</p>
+            </Section>
           ) : (
             <Section title="Lease">
               {textField('leaseProvider', 'Provider')}

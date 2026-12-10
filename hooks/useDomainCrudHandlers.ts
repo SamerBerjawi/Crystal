@@ -254,7 +254,8 @@ export function useDomainCrudHandlers({
           return {
             ...acc,
             status: 'closed' as const,
-            closureDetails: incomeTx ? { ...details, transactionId: incomeTx.id } : details,
+            closureDetails: { ...details, valueBefore: acc.balance, ...(incomeTx ? { transactionId: incomeTx.id } : {}) },
+            closedOn: details.date,
             balance: 0
           };
         }
@@ -293,7 +294,10 @@ export function useDomainCrudHandlers({
             ...acc,
             status: 'open' as const,
             closureDetails: undefined,
-            balance: details.value
+            closedOn: undefined,
+            archivedOn: undefined,
+            // AT-605: back to what it was worth before, not the sale price (older closures kept only the sale price).
+            balance: details.valueBefore ?? details.value
           };
         }
         if (details.closureType === 'Sold' && details.incomeAccountId && acc.id === details.incomeAccountId) {

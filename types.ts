@@ -45,7 +45,8 @@ export type OtherLiabilitySubType = 'Tax' | 'Private Debt' | 'Legal Settlement' 
 
 // Vehicle Specific Types
 export type FuelType = 'Gasoline' | 'Diesel' | 'Electric' | 'Hybrid' | 'LPG';
-export type VehicleOwnership = 'Owned' | 'Leased';
+/** Company: provided by an employer; not yours, so it counts as nothing (A90). */
+export type VehicleOwnership = 'Owned' | 'Leased' | 'Company';
 
 export interface AssetClosureDetails {
   closureType: 'Sold' | 'Returned' | 'Gifted' | 'Written Off' | 'Retired';
@@ -54,6 +55,10 @@ export interface AssetClosureDetails {
   incomeAccountId?: string; // Where the money goes if sold
   notes?: string;
   transactionId?: string; // Linked income transaction
+  /** AT-605: selling costs you entered, for the result only; never booked. */
+  fees?: number;
+  /** AT-605: the asset's value just before it was closed, restored by undo. */
+  valueBefore?: number;
 }
 
 export interface MileageLog {
@@ -85,6 +90,9 @@ export interface Account {
   apy?: number; // Annual Percentage Yield for savings
   /** AT-405: the rate from each date on, oldest first; `apy` is the latest. Recorded when you change the rate. */
   rateHistory?: { from: string; apy: number }[];
+  /** D-AT-09: the day this property's tax/insurance/HOA/rent stopped being generated from its details (converted to
+   * ordinary recurring items, or created after the change). Set: nothing is generated from its details. */
+  propertySeriesConvertedOn?: string;
   openingDate?: string; // Date account was opened
   /** A fixed term (a bill, bond or term deposit) ends on this date, and the money is paid out or rolled into a new term. */
   maturityDate?: string;
