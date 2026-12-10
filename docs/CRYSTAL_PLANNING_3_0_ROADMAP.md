@@ -892,3 +892,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `types.ts`, `utils/forecastModel.ts`, `components/InvestmentModal.tsx` and `tests/unit/planning3TaxSubtotals.test.ts`. Warrant records accept the additive optional field.
 - The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, synthetic Playwright verified EUR and GBP subtotals, counted an unverified legacy term, saved and reopened the grant, and observed that a verified EUR-only shortage still blocked save. The legacy fixture also preserved a recorded €100 tax amount without an original tax input.
 - Lint and build passed on the final code. `npm test` finished with 968 tests, 960 pass, 0 fail and 8 expected todos.
+
+### Phase 2 — P2-07 low-balance alert overrides (2026-12-10)
+
+- **P2-07 IN PROGRESS.** The server's existing low-balance evaluator honors saved suppression, skip, manual resolution, date, amount and funding-account overrides for one-time payments and recurring series. The forecast override remains separate from the source record. No migration. Invoice cash parity in server alerts is still open.
+- Changed files are `server/src/alertRules.ts` and `tests/unit/planning3AlertOverrides.test.ts`. The focused regression reproduced a low-balance warning for a suppressed payment and then verified agreement with Forecast.
+- Playwright on port 5185 verified the corresponding Calendar register at 1440, 768 and 390 px in light and dark. The active control was present and both overridden payments were absent. This browser check did not run server notification delivery.
+- Lint, frontend build, backend build and `npm test` passed. The test summary was 969 tests, 961 pass, 0 fail and 8 expected todos. The focused case and backend compile also passed after limiting recurrence scans to the affected accounts.

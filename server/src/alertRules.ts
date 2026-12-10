@@ -554,9 +554,16 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
     const accountsById = new Map(accounts.map(a => [String(a.id || ''), a]));
     const series = list(data.recurringTransactions).filter(s => !s.pausedAt && !s.isSkipped && !s.isSynthetic);
     const overrideMap = new Map<string, Json>();
+    const overrideAccountsBySeries = new Map<string, Set<string>>();
     list(data.recurringTransactionOverrides).forEach(ov => {
         if (ov.recurringTransactionId && typeof ov.originalDate === 'string') {
-            overrideMap.set(`${String(ov.recurringTransactionId)}:${ov.originalDate.slice(0, 10)}`, ov);
+            const sourceId = String(ov.recurringTransactionId);
+            overrideMap.set(`${sourceId}:${ov.originalDate.slice(0, 10)}`, ov);
+            if (typeof ov.accountId === 'string') {
+                const accountIds = overrideAccountsBySeries.get(sourceId) ?? new Set<string>();
+                accountIds.add(ov.accountId);
+                overrideAccountsBySeries.set(sourceId, accountIds);
+            }
         }
     });
     const loanPaymentOverrides: Json = data.loanPaymentOverrides && typeof data.loanPaymentOverrides === 'object' ? data.loanPaymentOverrides : {};
@@ -739,20 +746,22 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
 
         // 1. Recurring transactions (with overrides & reconciliation)
         series.forEach(s => {
+            if (s.accountId !== account.id && !(s.type === 'transfer' && s.toAccountId === account.id)
+                && !overrideAccountsBySeries.get(String(s.id))?.has(String(account.id))) return;
             const amount = num(s.amount);
             if (amount === null || String(s.currency || currency) !== currency) return;
-            const sign: 1 | -1 | 0 = s.type === 'income' && s.accountId === account.id ? 1
-                : s.type === 'expense' && s.accountId === account.id ? -1
-                : s.type === 'transfer' && s.accountId === account.id ? -1
-                : s.type === 'transfer' && s.toAccountId === account.id ? 1 : 0;
-            if (sign === 0) return;
             const closedDates: string[] = Array.isArray(s.nonBusinessDates) ? s.nonBusinessDates.filter((date: unknown) => typeof date === 'string') : [];
             const padding = closureScanPadding(closedDates);
             const addDays = (date: Date, count: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + count);
             occurrencesBetween(s, addDays(searchFrom, -padding), addDays(horizon, padding)).forEach(origDay => {
                 const origIso = isoOf(origDay);
                 const ov = s.id ? overrideMap.get(`${String(s.id)}:${origIso}`) : undefined;
-                if (ov?.isSkipped) return;
+                if (ov?.isSkipped || ov?.suppressed || ov?.manualResolution) return;
+                const fromId = ov?.accountId || s.accountId;
+                const sign: 1 | -1 | 0 = s.type === 'income' && fromId === account.id ? 1
+                    : (s.type === 'expense' || s.type === 'transfer') && fromId === account.id ? -1
+                    : s.type === 'transfer' && s.toAccountId === account.id ? 1 : 0;
+                if (sign === 0) return;
                 const effectiveDay = ov?.date ? dateOf(ov.date) : padding
                     ? dateOf(moveOffClosedDays(origIso, String(s.weekendAdjustment), closedDates)) : origDay;
                 if (!effectiveDay || effectiveDay < windowStart || effectiveDay > horizon) return;
@@ -766,7 +775,7 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
                     sign,
                     label: normLabel(s.merchant || s.description),
                     isTransfer: s.type === 'transfer',
-                    toAccountId: s.type === 'transfer' ? String(s.accountId === account.id ? s.toAccountId : s.accountId) : undefined,
+                    toAccountId: s.type === 'transfer' ? String(fromId === account.id ? s.toAccountId : fromId) : undefined,
                 });
                 if (rem > 0.005) addDue(effectiveDay, sign * rem);
             });
@@ -775,14 +784,19 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
         // 2. Open bills & warrant tax instalments (with explicit-link validation & partial reconciliation)
         bills.forEach(b => {
             if (String(b.currency || currency) !== currency) return;
-            if (b.accountId !== account.id && !(b.type === 'transfer' && b.toAccountId === account.id)) return;
-            const due = dateOf(b.dueDate);
+            const override = overrideMap.get(`${String(b.id)}:${String(b.dueDate ?? '').slice(0, 10)}`);
+            if (override?.isSkipped || override?.suppressed || override?.manualResolution) return;
+            const fromId = override?.accountId || b.accountId;
+            if (fromId !== account.id && !(b.type === 'transfer' && b.toAccountId === account.id)) return;
+            const due = dateOf(override?.date || b.dueDate);
             const rawMag = Math.abs(num(b.amount) ?? 0);
             const linkedTxIds = billPaymentLinkIds(b);
-            const mag = !linkedTxIds.length && b.status === 'partial' && num(b.paidAmount)
+            const remainingSource = !linkedTxIds.length && b.status === 'partial' && num(b.paidAmount)
                 ? Math.max(0, rawMag - Math.abs(num(b.paidAmount) ?? 0))
                 : rawMag;
-            if (!due || due < windowStart || due > horizon || mag <= 0.005) return;
+            const overrideAmount = num(override?.amount);
+            const mag = overrideAmount === null ? remainingSource : Math.abs(overrideAmount);
+            if (!due || due < windowStart || due > horizon || remainingSource <= 0.005 || mag <= 0.005) return;
             const sign: 1 | -1 = b.type === 'deposit' || (b.type === 'transfer' && b.toAccountId === account.id) ? 1 : -1;
             const rem = consumeMatch({
                 due,
@@ -790,7 +804,7 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
                 sign,
                 label: normLabel(b.merchant || b.description),
                 isTransfer: b.type === 'transfer',
-                toAccountId: b.type === 'transfer' ? String(b.accountId === account.id ? b.toAccountId : b.accountId) : undefined,
+                toAccountId: b.type === 'transfer' ? String(fromId === account.id ? b.toAccountId : fromId) : undefined,
                 linkedTxIds,
             });
             if (rem > 0.005) addDue(due, sign * rem);
