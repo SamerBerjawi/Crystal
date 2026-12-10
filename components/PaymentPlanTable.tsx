@@ -6,7 +6,7 @@ import { parseAmountInput, withExtraPrincipal } from '../utils/scheduleModel';
 import { DetailList } from './AccountFrame';
 import LoanDeferPaymentModal from './LoanDeferPaymentModal';
 import LoanEarlyPaymentModal from './LoanEarlyPaymentModal';
-import LoanPaymentBulkEditModal, { BulkPaymentEntry } from './LoanPaymentBulkEditModal';
+import LoanPaymentBulkEditModal from './LoanPaymentBulkEditModal';
 import { Button, IconButton } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { AmountInput } from './ui/Fields';
@@ -91,12 +91,8 @@ const PaymentPlanTable: React.FC<PaymentPlanTableProps> = ({ account, transactio
     interest: sum.interest + payment.interest,
   }), { totalPayment: 0, principal: 0, interest: 0 }), [schedule]);
 
-  const handleBulkApply = (entries: BulkPaymentEntry[]) => {
-    const nextOverrides = { ...overrides };
-    entries.forEach(entry => {
-      nextOverrides[entry.paymentNumber] = { totalPayment: entry.totalPayment, principal: entry.principal, interest: entry.interest };
-    });
-    onOverridesChange(nextOverrides);
+  const handleBulkApply = (edits: Record<number, Partial<ScheduledPayment>>) => {
+    onOverridesChange({ ...overrides, ...edits });
     setIsBulkEditOpen(false);
   };
 
@@ -159,7 +155,7 @@ const PaymentPlanTable: React.FC<PaymentPlanTableProps> = ({ account, transactio
         {deferredCount > 0 && <Badge tone="attention" className="mr-auto">{deferredCount} deferred</Badge>}
         <Button variant="secondary" size="sm" icon="calendar-03" onPress={() => setDeferring({})}>Defer</Button>
         <Button variant="secondary" size="sm" icon="flash" onPress={() => setPayingEarly({})}>Early payment</Button>
-        <Button variant="secondary" size="sm" icon="pencil-edit-02" onPress={() => setIsBulkEditOpen(true)}>Bulk edit</Button>
+        <Button variant="secondary" size="sm" icon="upload-04" onPress={() => setIsBulkEditOpen(true)}>Import or paste</Button>
       </div>
 
       {isNarrow ? (
@@ -225,7 +221,7 @@ const PaymentPlanTable: React.FC<PaymentPlanTableProps> = ({ account, transactio
           onSave={amounts => { onOverridesChange({ ...overrides, [editingPayment.paymentNumber]: amounts }); setEditingPayment(null); }}
         />
       )}
-      {isBulkEditOpen && <LoanPaymentBulkEditModal scheduleLength={schedule.length} onClose={() => setIsBulkEditOpen(false)} onApply={handleBulkApply} />}
+      {isBulkEditOpen && <LoanPaymentBulkEditModal schedule={schedule} onClose={() => setIsBulkEditOpen(false)} onApply={handleBulkApply} />}
       {deferring && (
         <LoanDeferPaymentModal
           onClose={() => setDeferring(null)}
