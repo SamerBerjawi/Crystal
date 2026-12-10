@@ -4,7 +4,7 @@ import React from 'react';
 import { getMainCurrency, parseLocalDate } from '../utils';
 import type { Transaction } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
-import { describeGoalEvent, describeOccurrence, invoiceSourceHref } from '../utils/eventDetail';
+import { describeGoalEvent, describeOccurrence, invoiceSourceHref, tripSourceHref } from '../utils/eventDetail';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { Amount } from './ui/Money';
@@ -49,6 +49,7 @@ const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, ch
 const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, onClose, onAdjust, onEditSource, onPost, payments }) => {
   const d = describeOccurrence(o, transactionDate);
   const invoiceHref = invoiceSourceHref(o);
+  const tripHref = tripSourceHref(o.bill?.tripId);
   const sign = o.flow === 'in' ? 1 : -1;
   const isClosed = d.status === 'paid' || d.status === 'skipped' || d.status === 'left out' || d.status === 'resolved without transaction';
   const account = o.flow === 'move'
@@ -67,6 +68,7 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
           <Button variant="secondary" onPress={() => onAdjust(o)}>Adjust in forecast</Button>
           {onEditSource && !o.isReadOnly && <Button variant="ghost" onPress={() => onEditSource(o)}>{o.source === 'recurring' ? 'Edit series' : 'Edit bill'}</Button>}
           {invoiceHref && <Button variant="ghost" onPress={() => { onClose(); openSource(invoiceHref); }}>Open invoice</Button>}
+          {tripHref && <Button variant="ghost" onPress={() => { onClose(); openSource(tripHref); }}>Open trip</Button>}
           {d.sourceAccountId && <Button variant="ghost" onPress={() => { onClose(); openSource(`/accounts/${encodeURIComponent(d.sourceAccountId!)}`); }}>Open account</Button>}
         </div>
       }

@@ -424,11 +424,12 @@ const Trips: React.FC = () => {
 
   const detected = useMemo(() => detectHomeCountry(scopedTransactions), [scopedTransactions]);
   const trips = useMemo(() => detectTrips(scopedTransactions, settings.homeCountry, settings), [scopedTransactions, settings]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const sourceTripId = new URLSearchParams(window.location.search).get('trip');
+  const [selectedId, setSelectedId] = useState<string | null>(sourceTripId);
   const [isSettingsOpen, setSettingsOpen] = useState(false);
   const [homeDraft, setHomeDraft] = useState(settings.homeCountry ?? '');
   const [tileDraft, setTileDraft] = useState(settings.tileUrl ?? '');
-  const selected = trips.find(trip => trip.id === selectedId) ?? trips[0];
+  const selected = trips.find(trip => trip.id === selectedId) ?? (sourceTripId && selectedId === sourceTripId ? undefined : trips[0]);
 
   const update = (next: Partial<TripSettings>) => setPreferences({ ...preferences, trips: { ...settings, ...next } });
   const tileProblem = settings.map === 'custom' || tileDraft ? tileUrlProblem(tileDraft) : null;
@@ -536,6 +537,7 @@ const Trips: React.FC = () => {
                 onUnpinTx={txId => unpinTx(selected.id, txId)}
               />
             )}
+            {selectedId && !selected && <EmptyState icon="airplane-01" title="Trip unavailable" description="Choose another trip to view its details." />}
           </div>
         </div>
       )}
