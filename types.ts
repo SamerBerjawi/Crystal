@@ -1077,6 +1077,8 @@ export interface Warrant {
   taxType?: 'amount' | 'percentage';
   taxValue?: number;
   taxAmount?: number;
+  /** Verified denomination of the fixed tax amount. */
+  taxCurrency?: Currency;
   taxAccountId?: string;
   taxPayments?: PaymentTerm[];
 }

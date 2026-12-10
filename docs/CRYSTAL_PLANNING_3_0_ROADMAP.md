@@ -885,3 +885,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/forecastModel.ts`, `utils/assistantTools.ts`, `utils/dashboardModel.ts`, `components/CashHorizonWidget.tsx`, `pages/Forecasting.tsx` and `tests/unit/planning3UnassignedCoverage.test.ts`. No migration.
 - The focused regression reproduced an affordability verdict backed by an unassigned bonus. Playwright initially used the unavailable-account warning as its selector. After correcting that assertion, all six synthetic Forecast checks passed at 1440, 768 and 390 px in light and dark.
 - Lint, build and `npm test` passed. The test summary was 967 tests, 959 pass, 0 fail and 8 expected todos.
+
+### Phase 2 — P2-07 warrant-tax currency subtotals (2026-12-10)
+
+- **P2-07 IN PROGRESS.** The user approved native subtotals and comparison only within a verified common currency. The grant editor totals verified terms by denomination, counts terms with an unverified currency, and validates a short or excess schedule only when it can compare to the grant amount. New fixed taxes can record an optional verified currency. Existing terms and recorded tax amounts stay intact on unrelated edits. No backfill or conversion.
+- Changed files are `types.ts`, `utils/forecastModel.ts`, `components/InvestmentModal.tsx` and `tests/unit/planning3TaxSubtotals.test.ts`. Warrant records accept the additive optional field.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, synthetic Playwright verified EUR and GBP subtotals, counted an unverified legacy term, saved and reopened the grant, and observed that a verified EUR-only shortage still blocked save. The legacy fixture also preserved a recorded €100 tax amount without an original tax input.
+- Lint and build passed on the final code. `npm test` finished with 968 tests, 960 pass, 0 fail and 8 expected todos.

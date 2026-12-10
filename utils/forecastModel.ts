@@ -864,6 +864,21 @@ export const warrantTaxTermsForSave = (
   });
 };
 
+export function warrantTaxScheduleTotals(terms: Pick<PaymentTerm, 'amount' | 'currency'>[], taxAmount: number, taxCurrency?: Currency) {
+  const totals = new Map<Currency, number>();
+  let unverifiedCount = 0;
+  for (const term of terms) {
+    if (!term.currency) {
+      unverifiedCount++;
+      continue;
+    }
+    totals.set(term.currency, safeAdd(totals.get(term.currency) ?? 0, term.amount));
+  }
+  const subtotals = [...totals].sort(([a], [b]) => a.localeCompare(b));
+  const comparable = taxCurrency && !unverifiedCount && [...totals.keys()].every(currency => currency === taxCurrency);
+  return { subtotals, unverifiedCount, remaining: comparable ? round2(safeAdd(taxAmount, -(totals.get(taxCurrency) ?? 0))) : undefined };
+}
+
 const warrantTaxDenomination = (tp: PaymentTerm, warrant: Warrant, accounts: Account[]) => {
   const accountId = resolveWarrantTaxAccountId(tp, warrant, accounts);
   const currency = tp.currency ?? accounts.find(account => account.id === accountId)?.currency ?? getMainCurrency();
