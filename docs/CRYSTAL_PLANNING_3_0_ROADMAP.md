@@ -704,3 +704,15 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - The focused regression failed before implementation, then verified that removing the second payment left €40 covered and recorded the deletion. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that matching the second booked payment settled the synthetic term, stored both links and created no transaction.
 - Lint, frontend build, server build and `npm test` passed. The test summary was 943 tests, 934 pass, 0 fail and 9 expected todos.
 - The separate PostgreSQL Planning suite was interrupted by the disposable backend's default registration limit. It reported 9 pass, 1 skip and 32 fail. The failures were fixture registration failures, so this run is not Phase 2 gate evidence.
+
+### Phase 2 — Interim PostgreSQL regression after warrant reconciliation (2026-12-10)
+
+- Re-ran `playwright test chunk-d-planning` after raising only the disposable backend's fixture registration limit. It finished with 36 passes and 6 skips. The full Phase 2 completion gate remains open.
+- A separate Playwright run against disposable PostgreSQL gave a synthetic unscheduled invoice balance an expected date. A fresh authenticated browser session loaded the saved date. Reset restored the undated exposure, and the invoice due date and empty ledger were preserved.
+
+### Phase 2 — P2-04 distant commitments (2026-12-10)
+
+- **P2-04 IN PROGRESS.** Dated one-time payments and issued receivables remain visible in Commitments beyond the active forecast horizon. A valid explicit override may bring a distant due date into the forecast. Undated bills remain outside all forecast overdue policies until a valid expected date exists.
+- Changed files are `utils/scheduleModel.ts` and `tests/unit/planning3DistantCommitments.test.ts`. No migration. The recurring expansion limit is unchanged.
+- The focused distant-date regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the register listed a bill and invoice five years out and search found the distant invoice.
+- Focused checks, lint, build and `npm test` passed. The test summary was 945 tests, 936 pass, 0 fail and 9 expected todos.

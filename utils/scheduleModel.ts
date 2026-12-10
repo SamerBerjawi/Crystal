@@ -77,6 +77,7 @@ export interface OccurrenceInput {
   bills: BillPayment[];
   invoices?: Invoice[];
   includeUndatedReceivables?: boolean;
+  includeDistantCommitments?: boolean;
   accounts: Account[];
   transactions: Transaction[];
   loanPaymentOverrides?: LoanPaymentOverrides;
@@ -829,7 +830,6 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     // For transaction-backed `paid` or `partial` bills, validate against the live Ledger in `matchPaidDetailed`
     // rather than blindly trusting a stale persisted status (REVIEW-004: edited/deleted tx reopens or reduces allocation).
     const startAsPaid = bill.status === 'paid' && !isTransactionBacked;
-    if (!startAsPaid && bill.dueDate > toStr) continue;
     if (startAsPaid && (bill.dueDate < rangeFrom || bill.dueDate > toStr)) continue;
 
     const fullBillAmount = Math.abs(bill.amount);
@@ -839,7 +839,8 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     if (billAmount <= 0.005) continue;
     const ov = overrideMap.get(`${bill.id}|${bill.dueDate}`);
     const billDate = ov?.date || bill.dueDate;
-    if (!startAsPaid && billDate > toStr) continue;
+    if (!isCommitmentDate(billDate)) continue;
+    if (!startAsPaid && billDate > toStr && !input.includeDistantCommitments) continue;
     const sourceValues: SourceValues = { amount: billAmount, date: bill.dueDate, accountId: bill.accountId };
 
     out.push({
@@ -1003,7 +1004,7 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
         const paid = Math.min(gross, Math.max(0, recorded, round2(safeAdd(targetedAmount, general))));
         const amount = round2(Math.max(0, safeSubtract(gross, paid)));
         const datedCash = isCommitmentDate(date) && eligibleAccounts.some(account => account.id === accountId);
-        if (datedCash ? date > toStr : !input.includeUndatedReceivables) continue;
+        if (datedCash ? date > toStr && !input.includeDistantCommitments : !input.includeUndatedReceivables) continue;
         const suppressed = !!ov?.suppressed;
         const status = suppressed || ov?.isSkipped ? 'skipped' : amount <= 0.005 || ov?.manualResolution ? 'paid' :
           isCommitmentDate(date) ? statusFor(date, todayStr) : 'upcoming';
@@ -1134,7 +1135,7 @@ export const buildCommitmentsRegister = (input: Omit<OccurrenceInput, 'from' | '
     { id: 'undated-receivables', label: 'Receivables needing a date or account', items: [] },
   ];
   const olderSeries = new Set<string>();
-  for (const occurrence of buildOccurrences({ ...input, from: parseLocalDate(first), overdueDays: OVERDUE_DAYS, includeUndatedReceivables: true })) {
+  for (const occurrence of buildOccurrences({ ...input, from: parseLocalDate(first), overdueDays: OVERDUE_DAYS, includeUndatedReceivables: true, includeDistantCommitments: true })) {
     if (!isOpen(occurrence)) continue;
     if (!isCommitmentDate(occurrence.date)) {
       if (occurrence.invoiceId) groups[3].items.push({ occurrence, ageDays: 0, exposureOnly: true });
