@@ -4,7 +4,7 @@ import React from 'react';
 import { getMainCurrency, parseLocalDate } from '../utils';
 import type { Transaction } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
-import { describeGoalEvent, describeOccurrence } from '../utils/eventDetail';
+import { describeGoalEvent, describeOccurrence, invoiceSourceHref } from '../utils/eventDetail';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { Amount } from './ui/Money';
@@ -30,8 +30,8 @@ interface EventDetailSheetProps {
 const shortDay = (date: string) => parseLocalDate(date.slice(0, 10)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 
 const longDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
-const openAccount = (accountId: string) => {
-  window.history.pushState(null, '', `/accounts/${encodeURIComponent(accountId)}`);
+const openSource = (path: string) => {
+  window.history.pushState(null, '', path);
   window.dispatchEvent(new PopStateEvent('popstate'));
 };
 
@@ -48,6 +48,7 @@ const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, ch
  */
 const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, onClose, onAdjust, onEditSource, onPost, payments }) => {
   const d = describeOccurrence(o, transactionDate);
+  const invoiceHref = invoiceSourceHref(o);
   const sign = o.flow === 'in' ? 1 : -1;
   const isClosed = d.status === 'paid' || d.status === 'skipped' || d.status === 'left out' || d.status === 'resolved without transaction';
   const account = o.flow === 'move'
@@ -65,7 +66,8 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
           {onPost && !isClosed && !o.isReadOnly && <Button onPress={() => onPost(o)}>Post payment</Button>}
           <Button variant="secondary" onPress={() => onAdjust(o)}>Adjust in forecast</Button>
           {onEditSource && !o.isReadOnly && <Button variant="ghost" onPress={() => onEditSource(o)}>{o.source === 'recurring' ? 'Edit series' : 'Edit bill'}</Button>}
-          {d.sourceAccountId && <Button variant="ghost" onPress={() => { onClose(); openAccount(d.sourceAccountId!); }}>Open account</Button>}
+          {invoiceHref && <Button variant="ghost" onPress={() => { onClose(); openSource(invoiceHref); }}>Open invoice</Button>}
+          {d.sourceAccountId && <Button variant="ghost" onPress={() => { onClose(); openSource(`/accounts/${encodeURIComponent(d.sourceAccountId!)}`); }}>Open account</Button>}
         </div>
       }
     >

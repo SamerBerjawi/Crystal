@@ -739,3 +739,19 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - The focused regression failed before implementation. Focused checks, lint, build and `npm test` passed. The test summary was 949 tests, 940 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the weekly and fortnightly evidence each showed three booked rows, legacy invoice receipts were excluded, and the commitments register stayed empty.
 - The separate PostgreSQL W34 suite verified existing invoice and quote workflows across desktop and phone with 8 passes.
+
+### Phase 2 — P2-02 invoice source navigation (2026-12-10)
+
+- **P2-02 IN PROGRESS.** The shared forecast detail opens the exact source invoice by ID. The navigation uses the existing editor and performs no save. Changed files are `components/EventDetailSheet.tsx`, `pages/Invoices.tsx`, `utils/eventDetail.ts` and `tests/unit/planning3InvoiceSource.test.ts`. No migration.
+- The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the right invoice opened when a second invoice shared its number. The tested ID contained characters requiring URL encoding.
+- **A49 verified for dated invoices.** A separate mock browser run at the same six sizes and themes showed a 95-day-old synthetic invoice with €75 unresolved after a linked €25 receipt. The register labeled it for review outside the default lookback.
+- Explicit matching and unlinking of existing booked receipts to individual invoice installments is awaiting user approval. Automatic review blocked the proposed write because it changes how existing receipts allocate to obligations. That proposal was not applied.
+- The focused financial core and override suites passed 32 tests. A separate synthetic smoke check verified a closed card and closed loan with ledger-backed full settlement generated no duplicate projected payments. The latest W34 PostgreSQL suite passed all 8 invoice and quote tests.
+
+- Focused check, lint, build and `npm test` passed. The test summary was 950 tests, 941 pass, 0 fail and 9 expected todos.
+
+### Phase 2 — Current gate status (2026-12-10)
+
+- P2-01 remains complete. P2-02 through P2-07 remain in progress. The interim Planning PostgreSQL suite, the separate invoice persistence workflow, and the synthetic viewport and theme checks above are recorded individually.
+- Reconciliation work still includes the full review queue integration after Accounts & Transactions lands, per-installment invoice matching pending approval, and additional coverage for recurring reopening evidence. Multi-obligation allocation editing remains omitted by the user's decision.
+- Further work includes comparing recurrence edit scopes, preserving overrides across regenerated or split series, canonical goal occurrence controls, the private scoped calendar feed, invoice parity in server alerts, and warrant grant validation when terms have different currencies. Account closure by itself has not been used as evidence of settlement.

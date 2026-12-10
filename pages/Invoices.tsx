@@ -191,7 +191,11 @@ const InvoicesPage: React.FC = () => {
   const [status, setStatus] = useState<InvoiceStatus | 'all'>('all');
   const [search, setSearch] = useState('');
   const [shown, setShown] = useState(PAGE_SIZE);
-  const [editor, setEditor] = useState<{ type: InvoiceType; invoice?: Invoice } | null>(null);
+  const [editor, setEditor] = useState<{ type: InvoiceType; invoice?: Invoice } | null>(() => {
+    const sourceId = new URLSearchParams(window.location.search).get('invoice');
+    const source = sourceId ? invoices.find(invoice => invoice.id === sourceId) : undefined;
+    return source ? { type: source.type, invoice: source } : null;
+  });
   const [deleting, setDeleting] = useState<Invoice | null>(null);
   const [converting, setConverting] = useState<Invoice | null>(null);
   const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);

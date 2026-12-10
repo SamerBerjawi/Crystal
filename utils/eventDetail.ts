@@ -50,6 +50,9 @@ const REOPENING_REASON: Record<NonNullable<BillPayment['reopeningReason']>, stri
   'coverage-reduced': 'The linked ledger payments now cover less of this bill.',
 };
 
+export const invoiceSourceHref = (event: { invoiceId?: string }): string | undefined =>
+  event.invoiceId ? `/invoices?invoice=${encodeURIComponent(event.invoiceId)}` : undefined;
+
 export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string) => string | undefined): EventDetail => {
   const dates = occurrenceDates(o, transactionDate);
   const ov = o.override;
