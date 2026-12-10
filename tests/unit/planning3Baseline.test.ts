@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Account, BillPayment, FinancialGoal, RecurringTransaction, Transaction, Warrant } from '../../types';
-import { buildOccurrences, iso, makeConverter } from '../../utils/scheduleModel';
-import { firstGoalContributionDate, goalMovements, lowestPoint, MAX_HORIZON_DAYS, projectBalances, transferSuggestions, warrantTaxBills } from '../../utils/forecastModel';
+import type { Account, BillPayment, FinancialGoal, Invoice, RecurringTransaction, Transaction, Warrant } from '../../types';
+import { buildCommitmentsRegister, buildOccurrences, iso, makeConverter } from '../../utils/scheduleModel';
+import { firstGoalContributionDate, forecastFromData, goalMovements, lowestPoint, MAX_HORIZON_DAYS, projectBalances, transferSuggestions, warrantTaxBills } from '../../utils/forecastModel';
 import { monthlyTargets } from '../../utils/goalsModel';
 import { detectSubscriptions } from '../../utils/subscriptionsModel';
 import { setMainCurrency } from '../../utils';
@@ -89,11 +89,25 @@ test('PLN-12 / A47 two recipients cannot both draw the same donor surplus', { to
   assert.ok(fromDonor <= 400, `suggested ${fromDonor} from a €400 donor`);
 });
 
-test('PLN-14 / A49 an unpaid recurring payment older than the lookback stays visible as exposure', { todo: 'P2-04' }, () => {
-  const accounts = [acct('chk')];
+test('PLN-14 / A49 older exposure stays visible without changing forecast cash', () => {
+  const account = acct('chk');
   const rt: RecurringTransaction = { id: 'rent', accountId: 'chk', description: 'Rent', amount: 500, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-09-01', nextDueDate: '2026-09-01', weekendAdjustment: 'on' };
-  const list = occ([rt], [], accounts, '2026-12-31', 7);
-  assert.ok(list.some(o => o.originalDate === '2026-10-01' && o.status === 'overdue'), 'October rent vanished from every view');
+  const invoice = { id: 'old', type: 'invoice', direction: 'sent', status: 'overdue', currency: 'EUR',
+    total: 100, number: 'INV-OLD', entityName: 'Synthetic client', date: '2026-09-04', dueDate: '2026-09-04',
+    paymentAccountId: 'chk', linkedTransactionId: 'receipt' } as Invoice;
+  const receipt = tx({ id: 'receipt', date: '2026-09-04', amount: 25, type: 'income' });
+  const input = {
+    accounts: [account], recurring: [rt], overrides: [], bills: [], invoices: [invoice],
+    transactions: [receipt], today: TODAY, to: d('2026-12-31'),
+  };
+  const older = buildCommitmentsRegister(input).find(group => group.id === 'older')?.items ?? [];
+  assert.deepEqual(older.filter(row => row.occurrence.sourceId === 'rent').map(row => row.occurrence.originalDate), ['2026-09-01']);
+  const unpaid = older.find(row => row.occurrence.invoiceId === 'old');
+  assert.equal(unpaid?.occurrence.amount, 75);
+  assert.equal(unpaid?.ageDays, 95);
+  assert.equal(unpaid?.exposureOnly, true);
+  const projection = forecastFromData(input, [account], [], [], TODAY, input.to, eur);
+  assert.equal(projection.events.some(event => event.occurrence?.invoiceId === 'old' || event.dueDate < '2026-12-01'), false);
 });
 
 test('PLN-18 / A58 one merchant prefix with two services yields separate candidates', { todo: 'P4-06' }, () => {
