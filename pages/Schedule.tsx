@@ -31,7 +31,7 @@ import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, defaultForecastAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, projectedCashDays, projectedDay, projectionImpact } from '../utils/forecastModel';
+import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, defaultForecastAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact } from '../utils/forecastModel';
 import {
   addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
@@ -1019,6 +1019,12 @@ const SchedulePage: React.FC = () => {
           billToEdit={editingBill}
           initialMode={formMode}
           initialDate={formDate}
+          previewSeries={editingSeries && forecastAccounts.length ? draft => previewSeriesEdit(
+            recurringTransactions, draft, pendingEndedSeries, projection, recurring => forecastFromData(
+              { recurring, overrides: recurringTransactionOverrides, bills: allBills, accounts, transactions, loanPaymentOverrides },
+              forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
+            ),
+          ) : undefined}
         />
       )}
 

@@ -1,3 +1,6 @@
+import { getMainCurrency } from '../utils';
+import type { ProjectionImpact } from '../utils/forecastModel';
+import { Amount } from './ui/Money';
 import ScheduledIncomeFields from './ScheduledIncomeFields';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -40,6 +43,7 @@ export interface RecurringTransactionModalProps {
   billToEdit?: (Omit<BillPayment, 'id'> & { id?: string }) | null;
   initialMode?: 'recurring' | 'one-time';
   initialDate?: string;
+  previewSeries?: (series: Omit<RecurringTransaction, 'id'> & { id?: string }) => ProjectionImpact;
 }
 
 const KINDS: SwipeTabItem[] = [{ id: 'recurring', title: 'Recurring' }, { id: 'bill', title: 'One-time' }];
@@ -225,6 +229,14 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
 
   const setKind = (kind: string) => update({ kind: kind as SeriesDraft['kind'] });
 
+  const seriesPlan = () => planSeries(
+    { ...draft, description: draft.description.trim() || draft.merchant.trim(), currency },
+    recurringTransactionToEdit?.id || billToEdit?.id, billToEdit as BillPayment | undefined,
+  );
+  const withDraft = (series: Omit<RecurringTransaction, 'id'> & { id?: string }) => ({ ...(recurringTransactionToEdit ?? {}), ...series });
+  const previewPlan = props.previewSeries && !isBill && (isTransfer || draft.category) ? seriesPlan() : undefined;
+  const impact = previewPlan?.ok && previewPlan.kind === 'recurring' ? props.previewSeries?.(withDraft(previewPlan.series)) : undefined;
+
   const handleSave = () => {
     const num = parseFloat(draft.amount);
     if (!draft.amount || isNaN(num) || num <= 0) {
@@ -264,15 +276,13 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
       return;
     }
 
-    const finalDescription = draft.description.trim() || draft.merchant.trim();
-    const finalDraft = { ...draft, description: finalDescription, currency };
-    const plan = planSeries(finalDraft, recurringTransactionToEdit?.id || billToEdit?.id, billToEdit as BillPayment | undefined);
+    const plan = seriesPlan();
     if ('error' in plan) {
       toast.error(plan.error);
       return;
     }
     if (plan.kind === 'bill') onSaveBill?.(plan.bill);
-    else onSave?.({ ...(recurringTransactionToEdit ?? {}), ...plan.series });
+    else onSave?.(withDraft(plan.series));
     onClose();
   };
 
@@ -596,6 +606,13 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
               </>
             )}
           </>
+        )}
+        {impact && (
+          <section aria-label="Effect on the forecast" aria-live="polite" className="space-y-1 rounded-[var(--radius-md)] bg-inset p-3 type-caption text-muted">
+            <p>If you save, for the selected accounts</p>
+            {impact.lowestBefore && impact.lowestAfter && <p>Lowest point <Amount value={impact.lowestBefore.value} currency={getMainCurrency()} /> → <Amount value={impact.lowestAfter.value} currency={getMainCurrency()} /></p>}
+            <p>End of horizon <Amount value={impact.endBefore} currency={getMainCurrency()} /> → <Amount value={impact.endAfter} currency={getMainCurrency()} /></p>
+          </section>
         )}
       </form>
     </SidePanel>

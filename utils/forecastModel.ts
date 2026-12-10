@@ -1,7 +1,7 @@
 import { collectCreditCardAllocations } from './creditCardModel';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import warrantMatching from '../server/src/warrantBillMatches';
-import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, Transaction, Warrant } from '../types';
+import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, RecurringTransaction, Transaction, Warrant } from '../types';
 import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
 import { asOfAccountBalance, collectReversedTransactionIds, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
 import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, scheduledIncomeDetails, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
@@ -1186,6 +1186,25 @@ export interface ProjectionImpact {
 export const projectionImpact = (before: Projection, after: Projection): ProjectionImpact => {
   const end = (p: Projection) => { const last = p.days.at(-1); return last ? (last.cash ?? last.total) : p.start; };
   return { lowestBefore: lowestPoint(before.days), lowestAfter: lowestPoint(after.days), endBefore: end(before), endAfter: end(after) };
+};
+
+/** Compare the series records that Save would produce, without writing either version. */
+export const previewSeriesEdit = (
+  recurring: RecurringTransaction[],
+  draft: Omit<RecurringTransaction, 'id'> & { id?: string },
+  ended: RecurringTransaction | null,
+  before: Projection,
+  project: (records: RecurringTransaction[]) => Projection,
+): ProjectionImpact => {
+  if (!ended && !draft.id) return projectionImpact(before, before);
+  const targetId = ended?.id ?? draft.id;
+  const next = recurring.map(series => series.id === targetId ? ended ?? { ...draft, id: series.id } : series);
+  if (ended) {
+    let previewId = ended.id + ':forecast-draft';
+    while (recurring.some(series => series.id === previewId)) previewId += ':draft';
+    next.push({ ...draft, id: previewId });
+  }
+  return projectionImpact(before, project(next));
 };
 
 export interface HorizonTile { period: string; lowestBalance: number; date: string }

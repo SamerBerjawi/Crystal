@@ -607,3 +607,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `components/InvestmentModal.tsx`, `utils/forecastModel.ts` and `tests/unit/planning3TaxCurrency.test.ts`.
 - The new regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 930 tests, 921 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 verified the edit at 1440, 768 and 390 px in light and dark. Confirm GBP and Save changes preserved £600 remaining and removed the unverified flag from the Calendar sheet.
+
+### Phase 2 — P2-02 slice 7 (2026-12-10)
+
+- **P2-02 IN PROGRESS.** The Calendar editor now previews the projected low and closing cash while drafting a whole-series or future-only edit. The preview uses the same validated draft as Save and the same projection as the Calendar day panel. Existing single-occurrence previews still work. The series split retains its existing behavior.
+- Changed files are `components/RecurringTransactionModal.tsx`, `pages/Schedule.tsx`, `utils/forecastModel.ts` and `tests/unit/planning3SeriesPreview.test.ts`. No migration.
+- The future-series test failed before implementation. Focused test, lint and build passed. `npm test` finished with 931 tests, 922 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 verified the future-only editor at 1440, 768 and 390 px in light and dark. Changing the synthetic draft amount from €100 to €125.50 moved the displayed low and close from −€300.00 to −€631.50. The preview was checked before Save.
