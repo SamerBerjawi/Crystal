@@ -988,6 +988,17 @@ export const undatedBillCommitments = (bills: BillPayment[], overrides: Recurrin
   });
 };
 
+export const visibleCommitmentRows = <T extends { occurrence: Occurrence }>(
+  entries: T[], query: string, accountName: (id?: string) => string | undefined, limit: number,
+) => {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = words.length ? entries.filter(({ occurrence: o }) => {
+    const text = [o.description, o.merchant, o.source, o.currency, o.originalDate, o.date, accountName(o.accountId)].join(' ').toLowerCase();
+    return words.every(word => text.includes(word));
+  }) : entries;
+  return { rows: hits.slice(0, limit), remaining: Math.max(0, hits.length - limit) };
+};
+
 interface CommitmentGroup {
   id: 'older' | 'overdue' | 'upcoming';
   label: string;

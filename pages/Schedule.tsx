@@ -34,7 +34,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, defaultForecastAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
 import {
   addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
-  postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
+  postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, visibleCommitmentRows, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
 import { MultiSelect, Select } from '../components/ui/Pickers';
@@ -62,6 +62,7 @@ const SCHEDULED_STATUS_FILTERS = [
   { id: 'ended', label: 'Ended' },
 ];
 const HORIZON_DAYS = 365;
+const COMMITMENT_ROWS = 25;
 const CALENDAR_VIEWS = [{ id: 'month', label: 'Month' }, { id: 'week', label: 'Week' }];
 const STATUS_LAYERS: { id: StatusLayer; label: string }[] = [
   { id: 'all', label: 'Everything' },
@@ -99,6 +100,8 @@ const SchedulePage: React.FC = () => {
   const [selected, setSelected] = useState(todayStr);
   const [search, setSearch] = useState('');
   const [archiveSearch, setArchiveSearch] = useState('');
+  const [commitmentSearch, setCommitmentSearch] = useState('');
+  const [commitmentLimits, setCommitmentLimits] = useState<Record<string, number>>({});
   const [flow, setFlow] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [showSkipped, setShowSkipped] = useState(false);
@@ -147,6 +150,13 @@ const SchedulePage: React.FC = () => {
   const undatedCommitments = useMemo(() => tab === 'commitments'
     ? undatedBillCommitments(allBills, recurringTransactionOverrides) : [],
   [tab, allBills, recurringTransactionOverrides]);
+
+  const visibleCommitments = commitments.map(group => ({
+    ...group,
+    ...visibleCommitmentRows(group.items, commitmentSearch, accountName, commitmentLimits[group.id] ?? COMMITMENT_ROWS),
+  }));
+  const visibleUndatedIds = new Set(searchArchivedBills(undatedCommitments.map(row => row.bill), commitmentSearch, accountName).map(bill => bill.id));
+  const visibleUndated = undatedCommitments.filter(row => visibleUndatedIds.has(row.bill.id));
 
   const incomePatterns = useMemo(() => tab === 'commitments' ? suggestIncomePatterns(
     transactions, recurringTransactions, todayStr,
@@ -829,13 +839,24 @@ const SchedulePage: React.FC = () => {
             <h2 className="type-card-title text-ink">Commitments register</h2>
             <p className="type-caption text-muted">Older items stay available for review outside the cash forecast. Each recurring series shows its oldest unresolved item in that group.</p>
           </div>
-          {commitments.every(group => !group.items.length) && !undatedCommitments.length && <EmptyState icon="calendar-03" title="No open commitments" description="Open bills and scheduled payments appear here." />}
-          {undatedCommitments.length > 0 && (
+          {(commitments.some(group => group.items.length > 0) || undatedCommitments.length > 0) && (
+            <TextInput className="max-w-md" label="Search commitments" value={commitmentSearch} onChange={value => {
+              setCommitmentSearch(value);
+              setCommitmentLimits({});
+            }} />
+          )}
+          {visibleCommitments.every(group => !group.rows.length) && !visibleUndated.length && (
+            <EmptyState icon="calendar-03"
+              title={commitmentSearch.trim() ? 'No matching commitments' : 'No open commitments'}
+              description={commitmentSearch.trim() ? 'Try another name, account or date.' : 'Open bills and scheduled payments appear here.'}
+            />
+          )}
+          {visibleUndated.length > 0 && (
             <div>
               <h3 className="type-body-strong text-ink">No expected date</h3>
               <p className="type-caption text-muted">Recorded amounts without a usable date.</p>
               <ul className="divide-y divide-line">
-                {undatedCommitments.map(({ bill, amount }) => (
+                {visibleUndated.slice(0, commitmentLimits.undated ?? COMMITMENT_ROWS).map(({ bill, amount }) => (
                   <li key={bill.id} className="flex items-center justify-between gap-2 py-2">
                     <div className="min-w-0">
                       <p className="type-body-strong text-ink">{bill.description}</p>
@@ -845,13 +866,18 @@ const SchedulePage: React.FC = () => {
                   </li>
                 ))}
               </ul>
+              {visibleUndated.length > (commitmentLimits.undated ?? COMMITMENT_ROWS) && (
+                <Button variant="secondary" size="sm" onPress={() => setCommitmentLimits(current => ({
+                  ...current, undated: (current.undated ?? COMMITMENT_ROWS) + COMMITMENT_ROWS,
+                }))}>Show more undated commitments</Button>
+              )}
             </div>
           )}
-          {commitments.filter(group => group.items.length > 0).map(group => (
+          {visibleCommitments.filter(group => group.rows.length > 0).map(group => (
             <div key={group.id}>
               <h3 className="type-body-strong text-ink">{group.label}</h3>
               <ul className="divide-y divide-line">
-                {group.items.map(({ occurrence, ageDays, exposureOnly }) => (
+                {group.rows.map(({ occurrence, ageDays, exposureOnly }) => (
                   <li key={occurrence.key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
                     <div className="min-w-0">
                       <Button variant="ghost" size="sm" onPress={() => setDetailItem(occurrence)}>{occurrence.description}</Button>
@@ -866,6 +892,11 @@ const SchedulePage: React.FC = () => {
                   </li>
                 ))}
               </ul>
+              {group.remaining > 0 && (
+                <Button variant="secondary" size="sm" onPress={() => setCommitmentLimits(current => ({
+                  ...current, [group.id]: (current[group.id] ?? COMMITMENT_ROWS) + COMMITMENT_ROWS,
+                }))}>Show more ({group.remaining} remaining)</Button>
+              )}
             </div>
           ))}
         </section>

@@ -636,3 +636,11 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `pages/Goals.tsx`, `components/GoalCard.tsx`, `components/GoalTable.tsx`, `utils/forecastModel.ts` and `tests/unit/planning3GoalEntry.test.ts`. No migration.
 - The event selection regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 935 tests, 926 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 verified the goal-card action with fresh synthetic data at 1440, 768 and 390 px in light and dark. The planned €50 transfer showed both accounts and €0 aggregate change. The table action was not exercised in this check. A temporary isolated Vite cache resolved 504 dependency responses in the worktree and was removed from repo configuration.
+
+### Phase 2 — P2-04 slice 4 (2026-12-10)
+
+- **P2-04 IN PROGRESS.** The commitments register searches across all rows and renders 25 per age group initially. Show more reveals the next 25. Search and incremental display also cover undated bills. The existing recurrence lookback still bounds which occurrences are available.
+- Changed files are `pages/Schedule.tsx`, `utils/scheduleModel.ts`, `tests/unit/planning3CommitmentSearch.test.ts` and two synthetic screenshots under `docs/screenshots/planning-3-0/phase2/`. No migration.
+- The focused regression failed before implementation and passed afterward. Lint and build passed. `npm test` finished with 936 tests, 927 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 verified 25 then 50 visible rows and located the 59th synthetic bill through search at 1440, 768 and 390 px in light and dark. Captured `commitments-1440-light.png` and `commitments-390-dark.png`.
+- Across seven synthetic runs, register generation took a median of 12.9 ms for 2,400 rows and 116.6 ms for 24,000 rows. These measurements cover generation only.
