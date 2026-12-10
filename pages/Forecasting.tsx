@@ -1,3 +1,4 @@
+import { useSeriesOverrideReview } from '../hooks/useSeriesOverrideReview';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
@@ -181,6 +182,7 @@ const Forecasting: React.FC = () => {
   }, [splitAccounts, selectedAccounts, chartDays]);
 
   const accountName = (id?: string) => accounts.find(account => account.id === id)?.name;
+  const { saveSeriesEdit, reviewDialog } = useSeriesOverrideReview(iso(today), accountName);
   const dayOf = (date: string) => projection.days.find(day => day.date === date);
 
   const openDay = (date: string) => setPanel({ date, events: dayOf(date)?.events ?? [] });
@@ -317,9 +319,7 @@ const Forecasting: React.FC = () => {
     const series = seriesOf(event);
     if (series) {
       const { ended, started } = moveFuture(series, event.occurrence!.originalDate, toDate);
-      saveRecurringTransaction(ended);
-      saveRecurringTransaction(started);
-      toast.success(`${event.description} moved from ${shortDay(toDate)} on`);
+      saveSeriesEdit(started, ended, () => toast.success(`${event.description} moved from ${shortDay(toDate)} on`));
     }
     setPendingMove(null);
   };
@@ -329,8 +329,11 @@ const Forecasting: React.FC = () => {
     const { event, toDate } = pendingMove;
     const series = seriesOf(event);
     if (series) {
-      saveRecurringTransaction(moveSeries(series, event.occurrence!.originalDate, toDate));
-      toast.success(`${event.description} series moved`, { action: { label: 'Undo', onClick: () => saveRecurringTransaction(series) } });
+      if (saveSeriesEdit(moveSeries(series, event.occurrence!.originalDate, toDate))) {
+        toast.success(`${event.description} series moved`, {
+          action: { label: 'Undo', onClick: () => saveRecurringTransaction({ ...series, dueDateOfMonth: series.dueDateOfMonth }) },
+        });
+      }
     }
     setPendingMove(null);
   };
@@ -946,13 +949,14 @@ const Forecasting: React.FC = () => {
         />
       )}
 
+      {reviewDialog}
+
       {formMode && (
         <RecurringTransactionModal
           isOpen
           onClose={() => { setFormMode(null); setEditingRecurring(null); setPendingEndedRecurring(null); setEditingBill(null); }}
           onSave={data => {
-            if (pendingEndedRecurring) saveRecurringTransaction(pendingEndedRecurring);
-            saveRecurringTransaction(data);
+            saveSeriesEdit(data, pendingEndedRecurring);
             setFormMode(null);
             setEditingRecurring(null);
             setPendingEndedRecurring(null);

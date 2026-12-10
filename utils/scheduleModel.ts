@@ -219,13 +219,29 @@ export function proposeSeriesOverrideRemaps(
   const lastOriginal = iso(addDays(parseLocalDate(last), businessDays.closureScanPadding(prior.nonBusinessDates) || 7));
   const originalDates = expandSeries(prior, first(prior, splitDate), lastOriginal, new Map());
   const indexes = new Map(originalDates.filter(row => row.originalDate >= splitDate).map((row, index) => [row.originalDate, index]));
-  const nextDates = expandSeries(successor, first(successor, successor.nextDueDate),
-    iso(addDays(parseLocalDate(successor.nextDueDate), 1827)), new Map());
+  const successorStart = prior.id === successor.id && splitDate > successor.nextDueDate ? splitDate : successor.nextDueDate;
+  const nextDates = expandSeries(successor, first(successor, successorStart),
+    iso(addDays(parseLocalDate(successorStart), 1827)), new Map()).filter(row => row.originalDate >= successorStart);
   return relevant.map(override => {
     const index = indexes.get(override.originalDate);
     const target = index === undefined || override.manualResolution || (override.amount !== undefined && prior.currency !== successor.currency)
       ? undefined : nextDates[index];
     return { override, target };
+  });
+}
+
+/** Show only affected overrides, and never replace another override at a proposed date. */
+export function proposeInPlaceOverrideRemaps(
+  prior: RecurringTransaction, draft: RecurringTransaction, fromDate: string, overrides: RecurringTransactionOverride[],
+) {
+  const shape = (series: RecurringTransaction) => [series.startDate, series.nextDueDate, series.frequency,
+    series.frequencyInterval || 1, series.dueDateOfMonth, series.weekendAdjustment, series.nonBusinessDates, series.currency];
+  if (JSON.stringify(shape(prior)) === JSON.stringify(shape(draft))) return [];
+  const occupied = new Set(overrides.filter(override => override.recurringTransactionId === prior.id)
+    .map(override => override.originalDate));
+  return proposeSeriesOverrideRemaps(prior, fromDate, draft, overrides).flatMap(row => {
+    if (row.target?.originalDate === row.override.originalDate) return [];
+    return [{ ...row, target: row.target && !occupied.has(row.target.originalDate) ? row.target : undefined }];
   });
 }
 
@@ -1756,7 +1772,7 @@ export const moveSeries = (rt: RecurringTransaction, originalDate: string, toDat
   return {
     ...rt,
     nextDueDate: iso(addDays(parseLocalDate(rt.nextDueDate), shift)),
-    dueDateOfMonth: rt.dueDateOfMonth ? parseLocalDate(toDate).getDate() : rt.dueDateOfMonth,
+    dueDateOfMonth: rt.dueDateOfMonth || rt.frequency === 'monthly' || rt.frequency === 'yearly' ? parseLocalDate(toDate).getDate() : rt.dueDateOfMonth,
   };
 };
 

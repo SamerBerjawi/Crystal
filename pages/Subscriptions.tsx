@@ -1,3 +1,4 @@
+import { useSeriesOverrideReview } from '../hooks/useSeriesOverrideReview';
 import React, { useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
@@ -23,7 +24,7 @@ import { getCategoryDetails } from '../utils/categories';
 import { useAccountsContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { nextDates, monthlyEquivalent, type Occurrence } from '../utils/scheduleModel';
+import { iso, nextDates, monthlyEquivalent, type Occurrence } from '../utils/scheduleModel';
 import EventDetailSheet from '../components/EventDetailSheet';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import { subscriptionAudit } from '../utils/subscriptionAudit';
@@ -205,6 +206,7 @@ const Subscriptions: React.FC = () => {
   }, [memberships, searchQuery]);
 
   const accountName = (id: string) => accounts.find(account => account.id === id)?.name;
+  const { saveSeriesEdit, reviewDialog } = useSeriesOverrideReview(iso(today), accountName);
   // One renewal opens the shared event sheet (P2-02); the series form stays one action away.
   const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
   const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
@@ -225,8 +227,7 @@ const Subscriptions: React.FC = () => {
   };
 
   const resume = (service: RecurringTransaction) => {
-    saveRecurringTransaction(resumeService(service, today));
-    toast.success(`${service.merchant || service.description} resumed`);
+    saveSeriesEdit(resumeService(service, today), null, () => toast.success(`${service.merchant || service.description} resumed`));
   };
 
   const cancel = (service: RecurringTransaction) => {
@@ -624,11 +625,13 @@ const Subscriptions: React.FC = () => {
         </div>
       )}
 
+      {reviewDialog}
+
       {/* MODALS */}
       {isFormOpen && (
         <RecurringTransactionModal
           onClose={() => setFormOpen(false)}
-          onSave={saveRecurringTransaction}
+          onSave={saveSeriesEdit}
           accounts={accounts}
           incomeCategories={incomeCategories}
           expenseCategories={expenseCategories}
