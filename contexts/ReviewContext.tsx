@@ -1,8 +1,9 @@
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { toast } from 'sonner';
+import { invoicePaymentIds } from '../utils/invoicesModel';
 import { liveSeries } from '../utils/scheduleModel';
 import type { Transaction } from '../types';
-import { useAccountsContext, usePreferencesContext, useTransactionsContext } from './DomainProviders';
+import { useAccountsContext, useInvoicesContext, usePreferencesContext, useTransactionsContext } from './DomainProviders';
 import { useScheduleContext } from './FinancialDataContext';
 import { useMatcherConfig, type MatcherConfig } from '../hooks/useMatcherConfig';
 import { useTransactionMatcher, type Suggestion } from '../hooks/useTransactionMatcher';
@@ -51,6 +52,8 @@ export const ReviewProvider: React.FC<{
   onSyncReviewOpenChange?: (open: boolean) => void;
 }> = ({ children, isSyncReviewOpen: controlledOpen, onSyncReviewOpenChange }) => {
   const { accounts } = useAccountsContext();
+  const { invoices } = useInvoicesContext();
+  const invoiceReceiptIds = useMemo(() => invoices.flatMap(invoicePaymentIds), [invoices]);
   const { transactions, saveTransaction } = useTransactionsContext();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const isSyncReviewOpen = controlledOpen ?? uncontrolledOpen;
@@ -75,7 +78,7 @@ export const ReviewProvider: React.FC<{
       ids => setPreferences(prev => ({ ...prev, ignoredTransferMatches: ids }))
     );
   const { billSuggestions, confirmBillMatch, dismissBillMatch, confirmSelectedBillMatches, dismissSelectedBillMatches, dismissAllBillMatches } =
-    useSyncedBillMatcher(transactions, recurringTransactions, billsAndPayments, accounts, saveTransaction, saveRecurringTransaction, saveBillPayment, config, ignoredBillMatches, ids => setPreferences(prev => ({ ...prev, ignoredBillMatches: ids })));
+    useSyncedBillMatcher(transactions, recurringTransactions, billsAndPayments, accounts, saveTransaction, saveRecurringTransaction, saveBillPayment, config, ignoredBillMatches, ids => setPreferences(prev => ({ ...prev, ignoredBillMatches: ids })), invoiceReceiptIds);
 
   // A transaction in both lists goes to whichever matcher is more confident, so it never gets two conflicting prompts.
   const { transfers, billMatches } = useMemo(() => {

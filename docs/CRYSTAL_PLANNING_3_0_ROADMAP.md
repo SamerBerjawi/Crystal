@@ -763,3 +763,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `components/InvoiceModal.tsx`, `pages/Schedule.tsx`, `utils/incomePatterns.ts`, `utils/invoicesModel.ts`, `utils/manualMatch.ts`, `utils/scheduleModel.ts` and `tests/unit/planning3InvoiceTermMatching.test.ts`. No migration.
 - The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that matching a €35 receipt changed the installment's remaining amount from €60 to €25, and unlinking restored €60. The two ledger rows kept their original amounts, dates and accounts after both actions.
 - Desktop browser Undo restored the matched remainder with the ledger fields preserved. The final lint and build passed. `npm test` finished with 951 tests, 942 pass, 0 fail and 9 expected todos.
+
+### Phase 2 — P2-03 protect invoice receipts from duplicate suggestions (2026-12-10)
+
+- **P2-03 IN PROGRESS.** The bank-sync bill matcher excludes receipts already attached to an invoice or installment. Approval rechecks receipt ownership against the current data. This protects existing allocations without changing invoice or Ledger records.
+- Changed files are `contexts/ReviewContext.tsx`, `hooks/useSyncedBillMatcher.ts` and `tests/unit/planning3Reconciliation.test.ts`. No migration.
+- The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the control receipt appeared and both invoice-claimed receipts were absent from Pending matches.
+- Lint, build and `npm test` passed. The test summary was 952 tests, 943 pass, 0 fail and 9 expected todos.

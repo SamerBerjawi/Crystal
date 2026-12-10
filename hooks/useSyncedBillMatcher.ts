@@ -206,6 +206,7 @@ export const findSyncedBillMatches = (
   ignoredMatchIds: string[] = [],
   config: MatcherConfig = DEFAULT_MATCHER_CONFIG,
   now: Date = new Date(),
+  invoiceReceiptIds: readonly string[] = [],
 ): SyncedBillMatchSuggestion[] => {
   const results: SyncedBillMatchSuggestion[] = [];
 
@@ -220,9 +221,9 @@ export const findSyncedBillMatches = (
 
   // Candidate transactions: non-transfer, non-recurring-linked, non-restated transactions within lookback window
   // A payment a bill already holds is spoken for: never offer it again for another item (P2-03, one payment once).
-  const claimedByBills = new Set(billsAndPayments.flatMap(billLinkIds));
+  const claimed = new Set([...billsAndPayments.flatMap(billLinkIds), ...invoiceReceiptIds]);
   const candidateTxs = transactions.filter(tx => {
-    if (tx.transferId || tx.recurringSourceId || claimedByBills.has(tx.id) || tx.isBalanceAdjustment || tx.isSplitParent || tx.isCombinedParent) return false;
+    if (tx.transferId || tx.recurringSourceId || tx.linkedInvoiceId || claimed.has(tx.id) || tx.isBalanceAdjustment || tx.isSplitParent || tx.isCombinedParent) return false;
 
     const txDate = parseLocalDate(tx.date);
     const daysOld = (refTime - txDate.getTime()) / ONE_DAY_MS;
@@ -499,22 +500,26 @@ export const useSyncedBillMatcher = (
   saveBillPayment: (billToSave: BillPayment) => void,
   config: MatcherConfig = DEFAULT_MATCHER_CONFIG,
   ignoredMatchIds: string[] = [],
-  saveIgnoredIds: (ids: string[]) => void = () => undefined
+  saveIgnoredIds: (ids: string[]) => void = () => undefined,
+  invoiceReceiptIds: readonly string[] = [],
 ) => {
 
   const suggestions = useMemo(
-    () => findSyncedBillMatches(transactions, recurringTransactions, billsAndPayments, ignoredMatchIds, config),
-    [transactions, recurringTransactions, billsAndPayments, ignoredMatchIds, config],
+    () => findSyncedBillMatches(transactions, recurringTransactions, billsAndPayments, ignoredMatchIds, config, new Date(), invoiceReceiptIds),
+    [transactions, recurringTransactions, billsAndPayments, ignoredMatchIds, config, invoiceReceiptIds],
   );
 
   /** Applies the matches and returns an undo that puts every bill, series, transaction and dismissed list back (P2-03). */
   const confirmSelectedBillMatches = (selectedList: SyncedBillMatchSuggestion[]) => {
-    const plan = planBillMatches(selectedList, transactions, recurringTransactions, billsAndPayments, accounts, new Date());
+    const claimed = new Set([...invoiceReceiptIds, ...transactions.filter(tx => tx.linkedInvoiceId).map(tx => tx.id)]);
+    const eligible = selectedList.filter(item => !claimed.has(item.transaction.id));
+    if (!eligible.length) return () => undefined;
+    const plan = planBillMatches(eligible, transactions, recurringTransactions, billsAndPayments, accounts, new Date());
     const previousIgnored = ignoredMatchIds;
     if (plan.transactions.length) saveTransaction(plan.transactions);
     plan.bills.forEach(saveBillPayment);
     plan.series.forEach(saveRecurringTransaction);
-    saveIgnoredIds([...ignoredMatchIds, ...selectedList.map(item => item.id)]);
+    saveIgnoredIds([...ignoredMatchIds, ...eligible.map(item => item.id)]);
     return () => {
       if (plan.transactions.length) saveTransaction(plan.transactions.map(tx => restoreOf(transactions.find(t => t.id === tx.id)!, tx)));
       plan.bills.forEach(bill => saveBillPayment(explicitBillLinks(billsAndPayments.find(b => b.id === bill.id)!)));

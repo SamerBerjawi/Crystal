@@ -280,3 +280,12 @@ test('P2-03 a reopened bill explains deletion, reversal or a reduced ledger paym
   const restored = reconcileLinkedObligationsOnTxChange([partial], [], [original], [], [chk], TODAY).bills[0];
   assert.equal(describeOccurrence(build([restored], [original])[0]).reopeningReason, undefined);
 });
+
+test('P2-03 bank sync excludes document-linked and installment-linked receipts', async () => {
+  const { findSyncedBillMatches } = await import('../../hooks/useSyncedBillMatcher');
+  const scheduled = bill({ id: 'expected-income', description: 'Example Payer', type: 'deposit', amount: 120, dueDate: '2026-12-07' });
+  const receipt = pay('invoice-receipt', 120, '2026-12-07', { type: 'income', amount: 120, description: 'Example Payer' });
+  assert.equal(findSyncedBillMatches([receipt], [], [scheduled], [], undefined, TODAY).length, 1);
+  assert.deepEqual(findSyncedBillMatches([{ ...receipt, linkedInvoiceId: 'inv' }], [], [scheduled], [], undefined, TODAY), []);
+  assert.deepEqual(findSyncedBillMatches([receipt], [], [scheduled], [], undefined, TODAY, [receipt.id]), []);
+});
