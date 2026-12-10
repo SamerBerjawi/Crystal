@@ -7,7 +7,7 @@ import {
   getMainCurrency, parseLocalDate, resolveAccountBalance, round2, safeAdd, toLocalISOString,
 } from '../utils';
 import { netWorthHistory } from './challengesModel';
-import { biggestAhead, defaultForecastAccounts, forecastFromData, mergeWarrantTaxBills } from './forecastModel';
+import { biggestAhead, defaultForecastAccounts, forecastFromData, forecastRateGaps, mergeWarrantTaxBills, type Projection } from './forecastModel';
 import { budgetAgainstActual, categoryMatches, expensesIn, groupedSpend, inScope, isCounted, type ReportFilters } from './reportsModel';
 import { computeSafeToSpend } from './safeToSpend';
 import { isDigitalOrService, serviceStatus, serviceTotals, services } from './subscriptionsModel';
@@ -155,11 +155,18 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
 
   const forecastAccounts = () => defaultForecastAccounts(accounts);
 
+  const forecastCoverageError = (projection: Projection): string | undefined => {
+    const selected = forecastAccounts();
+    if (!selected.length) return 'There is nothing to forecast: no open cash account was found.';
+    const missing = forecastRateGaps(projection, selected, data.preferences.conversionRates, currency);
+    return missing.length ? `Forecast coverage is incomplete. Add exchange rates for ${missing.join(', ')}.` : undefined;
+  };
+
   const project = (end: Date) => {
     const selected = forecastAccounts();
     return forecastFromData(
       { recurring: data.recurringTransactions, overrides: data.recurringOverrides, invoices: data.invoices, bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
-      selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, convertToMain,
+      selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, (amount, native) => convertCurrency(amount, native, currency, data.preferences.conversionRates),
     );
   };
 
@@ -426,7 +433,8 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
         if (end <= today) return { error: 'The end date must be after today.' };
         if (end > addDays(today, 730)) return { error: 'The forecast looks at most two years ahead.' };
         const projection = project(end);
-        if (projection.days.length === 0) return { error: 'There is nothing to forecast: no main account was found.' };
+        const coverageError = forecastCoverageError(projection);
+        if (coverageError) return { error: coverageError };
         const low = projection.days.reduce((min, day) => (day.total < min.total ? day : min), projection.days[0]);
         const last = projection.days[projection.days.length - 1];
         return {
@@ -460,6 +468,8 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
         if (payDate > addDays(today, 700)) return { error: 'The forecast looks at most two years ahead.' };
         const horizon = addDays(payDate, 45);
         const projection = project(horizon);
+        const coverageError = forecastCoverageError(projection);
+        if (coverageError) return { error: coverageError };
         const upto = projection.days.filter(day => day.date <= date);
         const onDay = upto.length ? upto[upto.length - 1].total : projection.start;
         const after = projection.days.filter(day => day.date >= date);

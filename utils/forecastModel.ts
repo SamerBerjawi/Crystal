@@ -3,7 +3,7 @@ import { collectCreditCardAllocations } from './creditCardModel';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import warrantMatching from '../server/src/warrantBillMatches';
 import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, RecurringTransaction, Transaction, Warrant } from '../types';
-import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
+import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, missingRates, parseLocalDate, round2, safeAdd } from '../utils';
 import { asOfAccountBalance, collectReversedTransactionIds, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
 import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, scheduledIncomeDetails, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
 
@@ -132,6 +132,17 @@ export interface Projection {
   unassigned?: number;
   valuation?: number;
 }
+
+/** Currency gaps affecting the selected projection, including movements with no account. */
+export const forecastRateGaps = (
+  projection: Pick<Projection, 'events'>,
+  accounts: Account[],
+  rates?: Record<string, number>,
+  currency?: Currency,
+): string[] => missingRates([
+  ...accounts.map(account => account.currency),
+  ...projection.events.map(event => event.native.currency),
+], rates, currency);
 
 /** The longest horizon the walk covers: five years (P1-06). */
 export const MAX_HORIZON_DAYS = 1827;

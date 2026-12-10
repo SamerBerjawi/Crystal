@@ -796,3 +796,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `pages/Forecasting.tsx`, `pages/Schedule.tsx`, `utils/forecastModel.ts`, `utils/assistantTools.ts`, `tests/unit/planning3LiveScope.test.ts` and `tests/unit/assistantTools.test.ts`. No migration.
 - Both focused regressions failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that Calendar and Forecast selected the open default, excluded a closed primary, and preserved an explicit empty scope. Ask Crystal scope was checked by its deterministic tool test.
 - Lint, build and `npm test` passed. The test summary was 956 tests, 947 pass, 0 fail and 9 expected todos.
+
+### Phase 1 — P1-02 Ask Crystal FX coverage (2026-12-10)
+
+- **P1-02 IN PROGRESS.** Ask Crystal's forecast and purchase checks use the same FX coverage check as Forecast. If a necessary rate is missing, the purchase check reports the missing input before calculating a verdict. The forecast tool reports incomplete coverage. Existing financial records are preserved.
+- Changed files are `utils/forecastModel.ts`, `utils/assistantTools.ts`, `pages/Forecasting.tsx` and `tests/unit/planning3AskFx.test.ts`. No migration.
+- The focused regression reproduced a passing affordability verdict while an unconverted negative balance was omitted. It passed after the change. Playwright on port 5185 used fresh synthetic mock sign-ins and the built-in scripted model. At 1440, 768 and 390 px in light and dark, Ask Crystal identified the missing XOF rate and withheld the verdict.
+- Final lint and build passed. `npm test` finished with 957 tests, 948 pass, 0 fail and 9 expected todos.

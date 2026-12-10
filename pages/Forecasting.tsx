@@ -3,7 +3,7 @@ import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { BillPayment, FinancialGoal, RecurringTransaction } from '../types';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
-import { missingRates, formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
+import { formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
 import { sortAccountsByType } from '../utils/accountsModel';
 import { buildDailyBalanceDeltas } from '../utils/balanceEngine';
 import EditRecurrenceModal from '../components/EditRecurrenceModal';
@@ -32,7 +32,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
 import {
-  forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
+  forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
 import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
@@ -118,10 +118,7 @@ const Forecasting: React.FC = () => {
   const movers = useMemo(() => drivers(projection.events, 5), [projection.events]);
   const biggest = useMemo(() => biggestAhead(projection.events, 6), [projection.events]);
   const lows = useMemo(() => lowestPoints(projection.days, today), [projection.days, today]);
-  const missingForecastRates = missingRates([
-    ...selectedAccounts.map(account => account.currency),
-    ...projection.events.map(event => event.native.currency),
-  ], preferences.conversionRates);
+  const missingForecastRates = forecastRateGaps(projection, selectedAccounts, preferences.conversionRates);
   const hasMissingRates = missingForecastRates.length > 0;
   const allSuggestions = useMemo(() => hasMissingRates ? [] : bufferSuggestions(projection, cushion, 12), [projection, cushion, hasMissingRates]);
   const suggestions = useMemo(() => allSuggestions.filter(item => !dismissed.includes(item.id)).slice(0, 4), [allSuggestions, dismissed]);
