@@ -858,3 +858,15 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/accountDetailModel.ts`, `components/accounts/useAccountPage.ts`, `components/accounts/CashLayouts.tsx` and `tests/unit/planning3AccountFx.test.ts`. No migration.
 - The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright verified that account detail named the missing XOF rate and withheld Safe to Spend.
 - Lint, build and `npm test` passed. The test summary was 964 tests, 956 pass, 0 fail and 8 expected todos.
+
+### Phase 2 — P2-03 recurring reversal evidence (2026-12-10)
+
+- **P2-03 IN PROGRESS.** A still-open recurring occurrence explains when an explicitly linked booked payment was reversed. The evidence uses the original occurrence date. It leaves settlement calculations and persisted records alone. Deleted receipts and historical occurrences outside the retained range still need evidence.
+- Changed files are `utils/scheduleModel.ts`, `utils/eventDetail.ts` and `tests/unit/planning3RecurringReversal.test.ts`. No migration.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright showed the reversal explanation and the €40 remaining payment.
+- Lint, build and `npm test` passed. The test summary was 965 tests, 957 pass, 0 fail and 8 expected todos.
+
+### Phase 1 — P1-07 two-browser stale save verification (2026-12-10)
+
+- A disposable PostgreSQL browser check confirmed a stale desktop save received HTTP 409, fetched the latest data and retried successfully. The desktop register refreshed the remote source from €50 to €71. A second browser at 390 px showed the saved €11.25 forecast override, with its €10 underlying source and empty Ledger preserved.
+- The current refresh path runs on save conflict or reload. A view left open with no interaction can still display the older revision, so **P1-07 remains IN PROGRESS**.

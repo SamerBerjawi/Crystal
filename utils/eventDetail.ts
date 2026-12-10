@@ -59,6 +59,7 @@ export const tripSourceHref = (tripId?: string): string | undefined =>
 export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string) => string | undefined): EventDetail => {
   const dates = occurrenceDates(o, transactionDate);
   const ov = o.override;
+  const reopeningReason = o.reopeningReason ?? o.bill?.reopeningReason;
   const income = scheduledIncomeDetails(o);
   const status: EventDetail['status'] =
     o.status === 'skipped' ? (o.suppressed ? 'left out' : 'skipped')
@@ -77,7 +78,7 @@ export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string)
     expectedAmount: o.amount,
     paidAmount: o.allocatedAmount ?? 0,
     missingPaymentCount: o.bill && transactionDate ? billLinkIds(o.bill).filter(id => !transactionDate(id)).length : 0,
-    reopeningReason: o.bill?.reopeningReason ? REOPENING_REASON[o.bill.reopeningReason] : undefined,
+    reopeningReason: reopeningReason ? REOPENING_REASON[reopeningReason] : undefined,
     changed: [
       ...(ov?.amount !== undefined ? ['amount' as const] : []),
       ...(ov?.date ? ['date' as const] : []),

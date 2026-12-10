@@ -53,6 +53,7 @@ export interface Occurrence {
   /** Payments that come from an account (loan, card, property): changed on that account, not here. */
   isReadOnly: boolean;
   matchedTransactionId?: string;
+  reopeningReason?: BillPayment['reopeningReason'];
   /** Amount already allocated by a partial settlement transaction (when remaining > 0). */
   allocatedAmount?: number;
   /** Original full occurrence amount before partial allocation reduction. */
@@ -902,8 +903,15 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     accounts,
   });
 
+  const bookedSeriesLinks = settlementTransactions.filter(tx => !tx.isPending && tx.recurringSourceId && tx.recurringOccurrenceDate);
+  const reversed = bookedSeriesLinks.length || input.invoices?.length ? collectReversedTransactionIds(settlementTransactions) : new Set<string>();
+  const reversedSeriesKeys = new Set(bookedSeriesLinks.filter(tx => reversed.has(tx.id))
+    .map(tx => `${tx.recurringSourceId}|${tx.recurringOccurrenceDate}`));
   for (const o of out) {
     const alloc = allocations.get(o.key);
+    if (o.source === 'recurring' && isOpen(o) && alloc?.status !== 'paid' && reversedSeriesKeys.has(o.key)) {
+      o.reopeningReason = 'reversed';
+    }
     if (!alloc) continue;
     o.matchedTransactionId = alloc.transactionId;
     if (alloc.status === 'paid') {
@@ -930,7 +938,6 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   const invoiceDateKey = '1970-01-01';
   const invoices = input.invoices ?? [];
   if (invoices.length) {
-    const reversed = collectReversedTransactionIds(settlementTransactions);
     const splitParents = collectSplitParentIds(transactions);
     const invoicePayments = new Map<string, Transaction[]>();
     const invoiceById = new Map(invoices.map(invoice => [invoice.id, invoice]));
