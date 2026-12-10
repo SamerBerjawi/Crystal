@@ -36,6 +36,7 @@ import {
 } from '../utils';
 import {
   forecastFromData,
+  forecastRateGaps,
   horizonTiles,
   mergeWarrantTaxBills,
 } from './forecastModel';
@@ -285,7 +286,11 @@ export const computeDashboardForecast = (params: {
     }
     if (!lowest || day.total < lowest.value) lowest = { value: day.total, date: day.date };
   }
+  const missingRates = forecastRateGaps(projection, selectedAccounts, conversionRates);
+  const hasMissingAccounts = !!projection.missingCommitmentAccountIds?.length;
+  const coverage = missingRates.length || hasMissingAccounts ? { missingRates, hasMissingAccounts } : undefined;
   const next30Raw = {
+    coverage,
     days: window30.map(day => ({ date: day.date, total: day.total })),
     expectedIn: safeRound(expectedIn, 2),
     goingOut: safeRound(goingOut, 2),
@@ -294,7 +299,7 @@ export const computeDashboardForecast = (params: {
 
   return {
     forecastChartData: chartData,
-    lowestBalanceForecasts: horizonTiles(projection.days, today),
+    lowestBalanceForecasts: coverage ? [] : horizonTiles(projection.days, today),
     next30Raw,
   };
 };

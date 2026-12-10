@@ -169,7 +169,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const { forecastChartData, lowestBalanceForecasts, next30Raw } = useMemo(
     () => {
       if (!needsForecast) {
-        return { forecastChartData: [], lowestBalanceForecasts: [], next30Raw: { days: [], expectedIn: 0, goingOut: 0, lowest: null } };
+        return { forecastChartData: [], lowestBalanceForecasts: [], next30Raw: { days: [], expectedIn: 0, goingOut: 0, lowest: null, coverage: undefined } };
       }
       return computeDashboardForecast({ accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, invoices, warrants, recurringTransactionOverrides, forecastDuration, conversionRates });
     },
@@ -290,6 +290,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const eurToDisplay = useCallback((eur: number) => convertCurrency(eur, getMainCurrency(), preferredCurrency, conversionRates), [preferredCurrency, conversionRates]);
 
   const next30 = useMemo<HorizonNext30>(() => ({
+    coverage: next30Raw.coverage,
     days: next30Raw.days.map(day => ({ date: day.date, total: eurToDisplay(day.total) })),
     expectedIn: eurToDisplay(next30Raw.expectedIn),
     goingOut: eurToDisplay(next30Raw.goingOut),

@@ -844,3 +844,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/scheduleModel.ts`, `utils/forecastModel.ts`, `components/EventDetailSheet.tsx`, `pages/Forecasting.tsx`, `pages/Schedule.tsx` and `tests/unit/planning3EventRates.test.ts`. No migration.
 - The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright checked Calendar detail for a 0.75 USD-to-EUR rate and a separate missing XOF rate. Local screenshots are in `/tmp/crystal-event-rates/`.
 - Lint, build and `npm test` passed. The test summary was 962 tests, 954 pass, 0 fail and 8 expected todos.
+
+### Phase 1 — P1-02 Home forecast coverage (2026-12-10)
+
+- **P1-02 IN PROGRESS.** Home's upcoming cash widget shows the shared FX and missing-account coverage findings. It withholds longer-horizon low-balance guidance while coverage is incomplete. The currently computable chart remains visible with the coverage warning.
+- Changed files are `utils/dashboardModel.ts`, `pages/Dashboard.tsx`, `components/CashHorizonWidget.tsx` and `tests/unit/planning3HomeCoverage.test.ts`. No migration.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright verified the missing XOF warning and absence of longer-horizon guidance.
+- Lint, build and `npm test` passed. The test summary was 963 tests, 955 pass, 0 fail and 8 expected todos.

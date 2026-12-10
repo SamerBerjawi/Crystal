@@ -11,6 +11,7 @@ import { Amount } from './ui/Money';
 import { useWidgetBox } from './ui/WidgetGrid';
 
 export interface HorizonNext30 {
+  coverage?: { missingRates: string[]; hasMissingAccounts: boolean };
   days: { date: string; total: number }[];
   expectedIn: number;
   goingOut: number;
@@ -70,21 +71,28 @@ const Layer: React.FC<{ today: string; lowest: HorizonNext30['lowest']; buffer: 
  */
 const CashHorizonWidget: React.FC<CashHorizonWidgetProps> = ({ next30, forecasts, currency, toDisplay }) => {
   const box = useWidgetBox();
-  const { days, expectedIn, goingOut, lowest, buffer } = next30;
+  const { coverage, days, expectedIn, goingOut, lowest, buffer } = next30;
   const data = useMemo(() => days.map(day => ({ date: parseLocalDate(day.date), total: day.total })), [days]);
 
   const showChart = data.length > 1 && (box.height === 0 || box.height >= 210);
   const showLonger = forecasts.length > 0 && (box.height === 0 || box.height >= 360);
   const tight = box.height > 0 && (box.height < 260 || box.width < 360);
-  const underBuffer = lowest && buffer > 0 && lowest.value < buffer ? buffer - lowest.value : 0;
+  const underBuffer = !coverage && lowest && buffer > 0 && lowest.value < buffer ? buffer - lowest.value : 0;
   const isNegative = !!lowest && lowest.value < 0;
   const lowTone = isNegative ? 'bg-money-out-soft' : underBuffer > 0 ? 'bg-amber-soft' : 'bg-inset';
-  const lowIcon = isNegative ? { name: 'alert-02', tone: 'text-money-out' } : underBuffer > 0 ? { name: 'alert-circle', tone: 'text-attention-text' } : { name: 'checkmark-circle-02', tone: 'text-money-in' };
+  const lowIcon = coverage ? { name: 'alert-circle', tone: 'text-attention-text' } : isNegative ? { name: 'alert-02', tone: 'text-money-out' } : underBuffer > 0 ? { name: 'alert-circle', tone: 'text-attention-text' } : { name: 'checkmark-circle-02', tone: 'text-money-in' };
   const columns = box.width > 0 && box.width < 420 ? 'grid-cols-1' : 'grid-cols-3';
   const lowestValue = lowest?.value ?? 0;
 
   return (
     <div className="flex h-full flex-col gap-3">
+      {coverage && (
+        <p className="type-caption text-attention-text">
+          Forecast coverage is incomplete.
+          {coverage.missingRates.length > 0 && ` Missing exchange rates for ${coverage.missingRates.join(', ')}.`}
+          {coverage.hasMissingAccounts && ' Some commitments reference unavailable accounts.'}
+        </p>
+      )}
       {showChart && (
         <div className="min-h-[90px] flex-1">
           <LineChart data={data} xDataKey="date" aspectRatio="" className="h-full w-full" margin={{ top: 12, right: 12, bottom: 22, left: tight ? 40 : 52 }}>
