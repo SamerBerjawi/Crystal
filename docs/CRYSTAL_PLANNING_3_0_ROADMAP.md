@@ -914,3 +914,17 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - The focused regression reproduced an affordability verdict including an investment balance. At 1440, 768 and 390 px in light and dark, synthetic Playwright verified that Forecast withheld cash guidance for a mixed selection and restored it after All cash.
 - Lint, build and `npm test` passed. The test summary was 971 tests, 963 pass, 0 fail and 8 expected todos.
 - The opt-in PostgreSQL screenshot test passed and captured 18 images at 375, 768 and 1440 px in both themes under `/tmp/crystal-planning-final-pg-screenshots/`.
+
+### Phase 2 — P2-07 invoice receipt ownership in alerts (2026-12-10)
+
+- **P2-07 IN PROGRESS.** A booked receipt already claimed by an invoice or an installment stays outside ordinary server alert matching, consistent with Forecast. Existing explicit bill or series links retain priority. The booked receipt still belongs to the Ledger. This does not yet add future invoice receivables to server alert cash projections.
+- Changed files are `server/src/alertRules.ts` and `tests/unit/planning3AlertInvoiceClaims.test.ts`. No migration.
+- The focused regression reproduced a false low-balance alert caused by reusing an installment receipt to close a separate scheduled inflow. In synthetic Calendar Playwright checks at 1440, 768 and 390 px in light and dark, the invoice installment was settled and the separate €50 scheduled inflow stayed open. No server notifications were sent in the browser run.
+- Lint, frontend build, backend build and `npm test` passed. The test summary was 972 tests, 964 pass, 0 fail and 8 expected todos.
+
+### Phase 1 and 2 — Current open items (2026-12-10)
+
+- P1-01, P1-07, P2-04 and P2-05 were verified and marked done during the continuation. P1-02 remains open for reserve accounting and credited-interest bridge work.
+- P2-02 remains open for the canonical goal schedule and fuller edit-scope review. P2-03 still needs the full reconciliation queue integration with Accounts & Transactions and reopening evidence when a recurring receipt disappears.
+- P2-06 still needs recurring override lineage across date or cadence changes and the optional private calendar feed. The recurrence remapping decision is pending.
+- P2-07 still needs full server-side issued-invoice cash parity, including installment and reversal checks.

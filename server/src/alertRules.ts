@@ -608,6 +608,14 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             })
     );
     const bills = [...savedBills, ...derivedWarrantBills];
+    const billClaims = new Set([...storedBills, ...derivedWarrantBills].flatMap(billPaymentLinkIds));
+    const invoiceClaims = new Set<string>();
+    for (const invoice of list(data.invoices)) {
+        if (typeof invoice.linkedTransactionId === 'string') invoiceClaims.add(invoice.linkedTransactionId);
+        for (const term of list(invoice.paymentTerms)) {
+            for (const id of billPaymentLinkIds(term)) invoiceClaims.add(id);
+        }
+    }
 
     // Identify split parents & booked non-pending transactions for canonical balance adjustment and reconciliation.
     const allTxs = list(data.transactions);
@@ -662,7 +670,11 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             }
         }
 
-        const candidateTxs = activeTxs.filter(tx => tx.accountId === account.id && !reservedTransfers.has(String(tx.transferId)));
+        const candidateTxs = activeTxs.filter(tx => {
+            if (tx.accountId !== account.id || reservedTransfers.has(String(tx.transferId))) return false;
+            const id = String(tx.id);
+            return billClaims.has(id) || Boolean(tx.recurringSourceId) || !(tx.linkedInvoiceId || invoiceClaims.has(id));
+        });
         const remainingTxBudget = new Map<string, number>();
         for (const tx of candidateTxs) remainingTxBudget.set(String(tx.id), Math.abs(num(tx.amount) ?? 0));
 
