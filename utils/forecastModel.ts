@@ -806,6 +806,19 @@ export const resolveWarrantTaxAccountId = (
     || '';
 };
 
+/** New instalments use their chosen account's currency. A legacy term requires explicit confirmation. */
+export const warrantTaxTermsForSave = (
+  terms: PaymentTerm[], existingIds: readonly string[], accounts: Account[], taxAccountId?: string,
+): PaymentTerm[] => {
+  const existing = new Set(existingIds);
+  const currencies = new Map(accounts.map(account => [account.id, account.currency]));
+  return terms.map(term => {
+    const accountId = term.accountId || taxAccountId;
+    const currency = term.currency ?? (accountId && !existing.has(term.id) ? currencies.get(accountId) : undefined);
+    return { ...term, accountId, ...(currency ? { currency } : {}) };
+  });
+};
+
 const warrantTaxDenomination = (tp: PaymentTerm, warrant: Warrant, accounts: Account[]) => {
   const accountId = resolveWarrantTaxAccountId(tp, warrant, accounts);
   const currency = tp.currency ?? accounts.find(account => account.id === accountId)?.currency ?? getMainCurrency();

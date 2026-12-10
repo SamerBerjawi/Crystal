@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import type { Account, Currency, HoldingSummary, InvestmentSubType, InvestmentTransaction, PaymentTerm, Transaction, Warrant } from '../types';
 import { CURRENCY_OPTIONS } from '../constants';
 import { convertCurrency, formatCurrency, toLocalISOString, getMainCurrency } from '../utils';
-import { isArchivedPaymentTermStatus } from '../utils/forecastModel';
+import { isArchivedPaymentTermStatus, warrantTaxTermsForSave } from '../utils/forecastModel';
 import { parseAmountInput } from '../utils/scheduleModel';
 import { usePreferencesContext } from '../contexts/DomainProviders';
 import { useDebounce } from '../hooks/useDebounce';
@@ -214,10 +214,9 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
       return;
     }
     const resolvedTaxAccountId = draft.taxAccountId || undefined;
-    const resolvedTaxPayments = taxPayments.map(tp => ({
-      ...tp,
-      accountId: tp.accountId || resolvedTaxAccountId,
-    }));
+    const resolvedTaxPayments = warrantTaxTermsForSave(
+      taxPayments, warrantToEdit?.taxPayments?.map(term => term.id) ?? [], cashAccounts, resolvedTaxAccountId,
+    );
     save({
       id: warrantToEdit?.id, isin, name: draft.grantName.trim() || isin, grantDate: draft.grantDate, quantity: num(draft.grantQuantity), grantPrice: num(draft.grantPrice), grantCurrency,
       taxType: draft.taxType, taxValue: num(draft.taxValue), taxAmount, taxAccountId: resolvedTaxAccountId, taxPayments: resolvedTaxPayments,
@@ -393,45 +392,57 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
                   <h3 className="type-label text-ink">Instalments</h3>
                   <Button variant="secondary" size="sm" icon="add-01" onPress={() => setTaxPayments(items => [...items, { id: uuidv4(), label: `Tax payment ${items.length + 1}`, percentage: 0, amount: taxLeft > 0 ? taxLeft : 0, dueDate: today, status: 'pending', accountId: draft.taxAccountId || undefined }])}>Add</Button>
                 </div>
-                {taxPayments.map(payment => (
-                  <div key={payment.id} className="space-y-2 border-t border-line pt-3">
-                    <div className="flex items-end gap-1">
-                      <TextInput className="min-w-0 flex-1" label="Name" value={payment.label} onChange={label => updatePayment(payment.id, { label })} />
-                      <IconButton icon="delete-02" label={`Remove ${payment.label}`} onPress={() => setTaxPayments(items => items.filter(item => item.id !== payment.id))} />
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <AmountInput label="Amount" currency={getMainCurrency()} value={String(payment.amount)} onChange={value => updatePayment(payment.id, { amount: num(value) })} />
-                      <DateInput label="Due" value={payment.dueDate} onChange={dueDate => updatePayment(payment.id, { dueDate })} />
-                    </div>
-                    {cashAccounts.length > 0 && (
+                {taxPayments.map(payment => {
+                  const accountCurrency = cashAccounts.find(account => account.id === (payment.accountId || draft.taxAccountId))?.currency;
+                  const legacy = !payment.currency && warrantToEdit?.taxPayments?.some(term => term.id === payment.id);
+                  return (
+                    <div key={payment.id} className="space-y-2 border-t border-line pt-3">
+                      <div className="flex items-end gap-1">
+                        <TextInput className="min-w-0 flex-1" label="Name" value={payment.label} onChange={label => updatePayment(payment.id, { label })} />
+                        <IconButton icon="delete-02" label={`Remove ${payment.label}`} onPress={() => setTaxPayments(items => items.filter(item => item.id !== payment.id))} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <AmountInput label="Amount" currency={payment.currency ?? accountCurrency ?? getMainCurrency()} value={String(payment.amount)} onChange={value => updatePayment(payment.id, { amount: num(value) })} />
+                        <DateInput label="Due" value={payment.dueDate} onChange={dueDate => updatePayment(payment.id, { dueDate })} />
+                      </div>
+                      {legacy && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="type-caption text-muted">Unverified currency</p>
+                          {accountCurrency && <Button variant="secondary" size="sm" onPress={() => updatePayment(payment.id, { currency: accountCurrency })}>
+                            Confirm {accountCurrency}
+                          </Button>}
+                        </div>
+                      )}
+                      {cashAccounts.length > 0 && (
+                        <Select
+                          label="Account"
+                          options={cashAccountOptions(payment.accountId || draft.taxAccountId)}
+                          value={payment.accountId || draft.taxAccountId}
+                          onChange={accountId => updatePayment(payment.id, { accountId })}
+                        />
+                      )}
                       <Select
-                        label="Account"
-                        options={cashAccountOptions(payment.accountId || draft.taxAccountId)}
-                        value={payment.accountId || draft.taxAccountId}
-                        onChange={accountId => updatePayment(payment.id, { accountId })}
+                        label="Status"
+                        options={[
+                          { id: 'pending', label: 'Pending' },
+                          { id: 'partial', label: 'Partially settled' },
+                          { id: 'paid', label: 'Paid' },
+                          { id: 'withheld', label: 'Withheld from income' },
+                          { id: 'expired', label: 'Expired' },
+                          { id: 'cancelled', label: 'Cancelled' },
+                          { id: 'waived', label: 'Waived' },
+                        ]}
+                        value={payment.status}
+                        onChange={status => updatePayment(payment.id, {
+                          status: status as PaymentTerm['status'],
+                          resolvedDate: (status === 'paid' || isArchivedPaymentTermStatus(status as PaymentTerm['status']))
+                            ? (payment.resolvedDate || today)
+                            : undefined,
+                        })}
                       />
-                    )}
-                    <Select
-                      label="Status"
-                      options={[
-                        { id: 'pending', label: 'Pending' },
-                        { id: 'partial', label: 'Partially settled' },
-                        { id: 'paid', label: 'Paid' },
-                        { id: 'withheld', label: 'Withheld from income' },
-                        { id: 'expired', label: 'Expired' },
-                        { id: 'cancelled', label: 'Cancelled' },
-                        { id: 'waived', label: 'Waived' },
-                      ]}
-                      value={payment.status}
-                      onChange={status => updatePayment(payment.id, {
-                        status: status as PaymentTerm['status'],
-                        resolvedDate: (status === 'paid' || isArchivedPaymentTermStatus(status as PaymentTerm['status']))
-                          ? (payment.resolvedDate || today)
-                          : undefined,
-                      })}
-                    />
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
                 {taxPayments.length > 0 && <p className="type-caption text-muted">{Math.abs(taxLeft) < 0.01 ? 'Instalments match the tax.' : `${formatCurrency(Math.abs(taxLeft), getMainCurrency())} ${taxLeft > 0 ? 'still to schedule' : 'too much scheduled'}.`}</p>}
               </section>
             </>

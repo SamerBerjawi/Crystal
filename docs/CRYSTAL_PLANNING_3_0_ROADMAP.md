@@ -600,3 +600,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `types.ts`, `utils/scheduleModel.ts`, `utils/forecastModel.ts`, `components/RecurringTransactionModal.tsx`, `components/EventDetailSheet.tsx` and `tests/unit/planning3FixedDate.test.ts`. The setting is optional. No migration.
 - The round-trip and forecast suggestion regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 929 tests, 920 pass, 0 fail and 9 expected todos.
 - Playwright in fresh demo contexts on port 5185 verified the fixed-date badge and manual adjustment at 1440, 768 and 390 px in light and dark. Clearing the setting in Edit bill and saving removed the badge.
+
+### Phase 2 — P2-07 slice 2 (2026-12-10)
+
+- **P2-07 IN PROGRESS.** The grant editor uses the term's recorded currency, or the selected funding account's currency for new terms. Existing unverified instalments offer explicit confirmation of the account currency. The save preserves original nominal amounts, paid amounts and recorded currencies. No backfill or migration. The existing grant-level tax-total validation still compares entered numbers and needs a separate design for totals across currencies.
+- Changed files are `components/InvestmentModal.tsx`, `utils/forecastModel.ts` and `tests/unit/planning3TaxCurrency.test.ts`.
+- The new regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 930 tests, 921 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 verified the edit at 1440, 768 and 390 px in light and dark. Confirm GBP and Save changes preserved £600 remaining and removed the unverified flag from the Calendar sheet.
