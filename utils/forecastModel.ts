@@ -151,6 +151,10 @@ export const forecastRateGaps = (
   ...projection.events.map(event => event.native.currency),
 ], rates, currency);
 
+export const isForecastCashAccount = (account: Account): boolean =>
+  account.type === 'Checking' || account.type === 'Savings'
+  || (account.type === 'Other Assets' && account.otherSubType === 'Cash');
+
 export const hasUnassignedForecastMovements = (projection: Pick<Projection, 'events'>): boolean =>
   projection.events.some(event => event.legs.some(leg => leg.accountId === null && leg.amount !== 0));
 

@@ -38,6 +38,7 @@ import {
   forecastFromData,
   forecastRateGaps,
   hasUnassignedForecastMovements,
+  isForecastCashAccount,
   horizonTiles,
   mergeWarrantTaxBills,
 } from './forecastModel';
@@ -290,8 +291,9 @@ export const computeDashboardForecast = (params: {
   const missingRates = forecastRateGaps(projection, selectedAccounts, conversionRates);
   const hasMissingAccounts = !!projection.missingCommitmentAccountIds?.length;
   const hasUnassigned = hasUnassignedForecastMovements(projection);
-  const coverage = missingRates.length || hasMissingAccounts || hasUnassigned
-    ? { missingRates, hasMissingAccounts, hasUnassigned } : undefined;
+  const hasNonCashAccounts = selectedAccounts.some(account => !isForecastCashAccount(account));
+  const coverage = missingRates.length || hasMissingAccounts || hasUnassigned || hasNonCashAccounts
+    ? { missingRates, hasMissingAccounts, hasUnassigned, hasNonCashAccounts } : undefined;
   const next30Raw = {
     coverage,
     days: window30.map(day => ({ date: day.date, total: day.total })),

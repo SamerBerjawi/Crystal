@@ -906,3 +906,11 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/forecastModel.ts`, `pages/Forecasting.tsx`, `components/ForecastDayPanel.tsx`, `components/ForecastList.tsx`, `components/ui/Overlays.tsx` and `tests/unit/planning3LedgerEvidence.test.ts`. Hidden-header dialogs receive the passed accessible title. No migration.
 - The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright opened the €40 future receipt and verified the detail exposed neither edit nor delete actions. The final lint, build and `npm test` passed. The test summary was 970 tests, 962 pass, 0 fail and 8 expected todos.
 - Separate disposable PostgreSQL browser verification of `chunk-d-planning/planning3.spec.ts` passed all four mortgage adjustment, restore, reset and forecast-panel cases on desktop and phone. Two opt-in screenshot cases were skipped in that run.
+
+### Phase 1 — P1-02 mixed-account cash scope (2026-12-10)
+
+- **P1-02 IN PROGRESS.** Mixed account selections retain their balance projection. Forecast and Home identify when that selection includes investments, debt or other non-cash accounts and withhold cash-buffer guidance. Ask Crystal keeps the mixed forecast available and withholds an affordability verdict. The All cash control selects checking, savings and physical cash accounts. The default saved selection is preserved. The reserve and credited-interest bridge still needs work.
+- Changed files are `utils/forecastModel.ts`, `utils/assistantTools.ts`, `utils/dashboardModel.ts`, `components/CashHorizonWidget.tsx`, `pages/Forecasting.tsx` and `tests/unit/planning3NonCashScope.test.ts`. No migration.
+- The focused regression reproduced an affordability verdict including an investment balance. At 1440, 768 and 390 px in light and dark, synthetic Playwright verified that Forecast withheld cash guidance for a mixed selection and restored it after All cash.
+- Lint, build and `npm test` passed. The test summary was 971 tests, 963 pass, 0 fail and 8 expected todos.
+- The opt-in PostgreSQL screenshot test passed and captured 18 images at 375, 768 and 1440 px in both themes under `/tmp/crystal-planning-final-pg-screenshots/`.

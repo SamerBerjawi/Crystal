@@ -7,7 +7,7 @@ import {
   getMainCurrency, parseLocalDate, resolveAccountBalance, round2, safeAdd, toLocalISOString,
 } from '../utils';
 import { netWorthHistory } from './challengesModel';
-import { biggestAhead, defaultForecastAccounts, forecastFromData, forecastRateGaps, hasUnassignedForecastMovements, mergeWarrantTaxBills, type Projection } from './forecastModel';
+import { biggestAhead, defaultForecastAccounts, forecastFromData, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, mergeWarrantTaxBills, type Projection } from './forecastModel';
 import { budgetAgainstActual, categoryMatches, expensesIn, groupedSpend, inScope, isCounted, type ReportFilters } from './reportsModel';
 import { computeSafeToSpend } from './safeToSpend';
 import { isDigitalOrService, serviceStatus, serviceTotals, services } from './subscriptionsModel';
@@ -473,6 +473,9 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
         const payDate = parseLocalDate(date);
         if (payDate > addDays(today, 700)) return { error: 'The forecast looks at most two years ahead.' };
         const horizon = addDays(payDate, 45);
+        if (forecastAccounts().some(account => !isForecastCashAccount(account))) {
+          return { error: 'The default Forecast selection includes balances outside cash accounts. Cash affordability needs a cash-only scope.' };
+        }
         const projection = project(horizon);
         const coverageError = forecastCoverageError(projection);
         if (coverageError) return { error: coverageError };

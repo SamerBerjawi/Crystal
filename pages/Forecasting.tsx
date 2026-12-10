@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { BillPayment, FinancialGoal, RecurringTransaction } from '../types';
-import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import { formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
 import { sortAccountsByType } from '../utils/accountsModel';
 import { buildDailyBalanceDeltas } from '../utils/balanceEngine';
@@ -33,7 +32,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
 import {
-  forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
+  forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
 import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
@@ -126,7 +125,8 @@ const Forecasting: React.FC = () => {
   const hasMissingRates = missingForecastRates.length > 0;
   const hasMissingAccounts = !!projection.missingCommitmentAccountIds?.length;
   const hasUnassigned = hasUnassignedForecastMovements(projection);
-  const hasIncompleteCoverage = hasMissingRates || hasMissingAccounts || hasUnassigned;
+  const hasNonCashAccounts = selectedAccounts.some(account => !isForecastCashAccount(account));
+  const hasIncompleteCoverage = hasMissingRates || hasMissingAccounts || hasUnassigned || hasNonCashAccounts;
   const allSuggestions = useMemo(() => hasIncompleteCoverage ? [] : bufferSuggestions(projection, cushion, 12), [projection, cushion, hasIncompleteCoverage]);
   const suggestions = useMemo(() => allSuggestions.filter(item => !dismissed.includes(item.id)).slice(0, 4), [allSuggestions, dismissed]);
   const allTransferFixes = useMemo(() => hasIncompleteCoverage ? [] : transferSuggestions(projection, selectedAccounts, 3), [projection, selectedAccounts, hasIncompleteCoverage]);
@@ -559,7 +559,7 @@ const Forecasting: React.FC = () => {
 
   const openAccounts = accounts.filter(account => account.status !== 'closed');
   const primaryAccountIds = openAccounts.filter(account => account.isPrimary).map(account => account.id);
-  const cashAccountIds = openAccounts.filter(account => LIQUID_ACCOUNT_TYPES.includes(account.type)).map(account => account.id);
+  const cashAccountIds = openAccounts.filter(isForecastCashAccount).map(account => account.id);
   const sameSelection = (ids: string[]) => ids.length === selectedAccountIds.length && ids.every(id => selectedAccountIds.includes(id));
 
   return (
@@ -730,6 +730,7 @@ const Forecasting: React.FC = () => {
                       {hasMissingRates && <p className="type-caption mt-0.5 text-muted">Add exchange rates for {missingForecastRates.join(', ')} to assess your cash buffer.</p>}
                       {hasMissingAccounts && <p className="type-caption mt-0.5 text-muted">Some planned movements reference unavailable accounts. Review their funding accounts in Commitments.</p>}
                       {hasUnassigned && <p className="type-caption mt-0.5 text-muted">Some planned movements need a funding account. Review them in Commitments.</p>}
+                      {hasNonCashAccounts && <p className="type-caption mt-0.5 text-muted">This selection includes balances outside cash accounts. Choose All cash to assess your buffer.</p>}
                     </>
                   ) : dipsBelow ? (
                     <>

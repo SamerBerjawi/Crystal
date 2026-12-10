@@ -11,7 +11,7 @@ import { Amount } from './ui/Money';
 import { useWidgetBox } from './ui/WidgetGrid';
 
 export interface HorizonNext30 {
-  coverage?: { missingRates: string[]; hasMissingAccounts: boolean; hasUnassigned: boolean };
+  coverage?: { missingRates: string[]; hasMissingAccounts: boolean; hasUnassigned: boolean; hasNonCashAccounts: boolean };
   days: { date: string; total: number }[];
   expectedIn: number;
   goingOut: number;
@@ -92,6 +92,7 @@ const CashHorizonWidget: React.FC<CashHorizonWidgetProps> = ({ next30, forecasts
           {coverage.missingRates.length > 0 && ` Missing exchange rates for ${coverage.missingRates.join(', ')}.`}
           {coverage.hasMissingAccounts && ' Some commitments reference unavailable accounts.'}
           {coverage.hasUnassigned && ' Some commitments need a funding account.'}
+          {coverage.hasNonCashAccounts && ' This selection includes balances outside cash accounts.'}
         </p>
       )}
       {showChart && (
