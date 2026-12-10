@@ -345,6 +345,7 @@ const SchedulePage: React.FC = () => {
 
   // Manual match and unlink (P2-03): stored bills keep links on the bill; a recurring payment marks the transaction.
   // Warrant tax terms use the bill adapter; card and loan payments have dedicated allocation engines.
+  const detailProjectionEvent = detailItem && projection.events.find(event => event.key === detailItem.key);
   const detailBill = detailItem?.source === 'bill' ? allBills.find(b => b.id === detailItem.sourceId) : undefined;
   const detailSeries = detailItem?.source === 'recurring' && !detailItem.isReadOnly ? detailItem.series : undefined;
   const matchedInvoice = detailItem?.invoiceId ? invoices.find(invoice => invoice.id === detailItem.invoiceId) : undefined;
@@ -1127,7 +1128,8 @@ const SchedulePage: React.FC = () => {
           occurrence={detailItem}
           accountName={accountName}
           transactionDate={transactionDate}
-          balanceAfter={projection.events.find(event => event.key === detailItem.key)?.balanceAfter}
+          balanceAfter={detailProjectionEvent?.balanceAfter}
+          fx={detailProjectionEvent?.fx}
           onClose={() => setDetailItem(null)}
           onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
           onEditSource={o => { setDetailItem(null); actions.onEdit(o); }}

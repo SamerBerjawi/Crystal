@@ -878,6 +878,7 @@ const Forecasting: React.FC = () => {
           accountName={accountName}
           transactionDate={id => transactionDates.get(id)}
           balanceAfter={detailEvent.balanceAfter}
+          fx={detailEvent.fx}
           onClose={() => setDetailEvent(null)}
           onAdjust={o => { setDetailEvent(null); setOverrideItem(o); }}
           onEditSource={() => { const event = detailEvent; setDetailEvent(null); editEvent(event); }}

@@ -16,6 +16,7 @@ interface EventDetailSheetProps {
   transactionDate?: (id: string) => string | undefined;
   /** Projected total of the page's selected accounts after this payment, if the page has a projection. */
   balanceAfter?: number;
+  fx?: ForecastEvent['fx'];
   onClose: () => void;
   /** Forecast-only change (amount, date, account, skip, leave out, resolve, reset). Works for derived items too. */
   onAdjust: (o: Occurrence) => void;
@@ -42,11 +43,19 @@ const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, ch
   </div>
 );
 
+const ForecastRateRows = ({ fx }: { fx?: ForecastEvent['fx'] }) => (
+  <>{fx?.map(({ from, to, rate }) => (
+    <Row key={from + to} label="Forecast exchange rate">
+      {rate === null ? `Unavailable for ${from} to ${to}` : `1 ${from} = ${rate.toLocaleString(undefined, { maximumSignificantDigits: 8 })} ${to}`}
+    </Row>
+  ))}</>
+);
+
 /**
  * One planned payment, the same on every page (Planning 3.0 P2-02): where it comes from, its status, due and expected
  * and paid dates, source and forecast amounts side by side, what was changed, and the actions that fit it.
  */
-const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, onClose, onAdjust, onEditSource, onPost, payments }) => {
+const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, fx, onClose, onAdjust, onEditSource, onPost, payments }) => {
   const d = describeOccurrence(o, transactionDate);
   const invoiceHref = invoiceSourceHref(o);
   const tripHref = tripSourceHref(o.bill?.tripId);
@@ -94,6 +103,7 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
         {d.dates.paid && <Row label="Paid on">{longDay(d.dates.paid)}</Row>}
         <Row label="Account">{account}{d.changed.includes('account') ? ' (your change)' : ''}</Row>
         <Row label="Currency">{o.currency}{o.bill?.currencyUnverified && <> · Unverified currency</>}</Row>
+        <ForecastRateRows fx={fx} />
         {balanceAfter !== undefined && !isClosed && <Row label="Balance after (selected accounts)"><Amount value={balanceAfter} currency={getMainCurrency()} /></Row>}
       </dl>
 
@@ -176,6 +186,7 @@ export function GoalEventDetailSheet({ event, accountName, onClose, onEditGoal }
             <Amount value={leg.amount} currency={currency} tone="flow" />
           </Row>
         ))}
+        <ForecastRateRows fx={event.fx} />
         <Row label="Cash change (selected accounts)"><Amount value={d.effect} currency={currency} /></Row>
       </dl>
     </SidePanel>

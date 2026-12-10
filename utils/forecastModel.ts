@@ -5,7 +5,7 @@ import warrantMatching from '../server/src/warrantBillMatches';
 import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, RecurringTransaction, Transaction, Warrant } from '../types';
 import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, missingRates, parseLocalDate, round2, safeAdd } from '../utils';
 import { asOfAccountBalance, collectReversedTransactionIds, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
-import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, scheduledIncomeDetails, type Converter, type Occurrence, type OccurrenceInput } from './scheduleModel';
+import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, scheduledIncomeDetails, type Converter, type ForecastRateBasis, type Occurrence, type OccurrenceInput } from './scheduleModel';
 
 /*
  * Forecast model. Projects the selected accounts'
@@ -82,6 +82,8 @@ export interface ForecastEvent {
   /** Normalized dimensions (P1-01, ADR-001 §1). Independent: an estimate can be overdue, a contract partially paid. */
   certainty?: EventCertainty;
   lifecycle?: EventLifecycle;
+  /** Reporting-currency rates applied to this movement's selected legs. */
+  fx?: ForecastRateBasis[];
   /** Where the event comes from, for provenance and navigation. */
   sourceDomain?: 'ledger' | 'recurring' | 'bill' | 'warrant-tax' | 'loan' | 'card' | 'property' | 'goal';
   sourceId?: string;
@@ -249,10 +251,15 @@ export const projectBalances = (input: ProjectInput): Projection => {
   const capStr = iso(addDays(today, MAX_HORIZON_DAYS));
   const walkEnd = endStr > capStr ? capStr : endStr;
   const byDate = new Map<string, Omit<ForecastEvent, 'balanceAfter'>[]>();
-  const push = (e: Omit<ForecastEvent, 'balanceAfter'>) => {
+  const rateBasis = new Map<Currency, ForecastRateBasis | undefined>();
+  const push = (e: Omit<ForecastEvent, 'balanceAfter'>, currencies = [e.native.currency]) => {
     if (e.legs.length === 0) return;
+    const fx = [...new Set(currencies)].flatMap(currency => {
+      if (!rateBasis.has(currency)) rateBasis.set(currency, convert.rateBasis?.(currency));
+      return rateBasis.get(currency) ?? [];
+    });
     const list = byDate.get(e.date) ?? [];
-    list.push({ ...e, ...describeSource(e) });
+    list.push({ ...e, ...describeSource(e), ...(fx.length ? { fx } : {}) });
     byDate.set(e.date, list);
   };
   const years = (date: string) => (parseLocalDate(date).getTime() - today.getTime()) / (365.25 * 86400000);
@@ -287,9 +294,11 @@ export const projectBalances = (input: ProjectInput): Projection => {
       if (tx.transferId && sameDayTransfer && group) {
         group.forEach(item => processedTxIds.add(item.id));
         const legs: { accountId: string | null; amount: number }[] = [];
+        const currencies: Currency[] = [];
         for (const leg of group) {
           const acc = accountsById.get(leg.accountId);
           if (!acc) continue;
+          currencies.push(acc.currency);
           const nativeEff = effectiveBalanceEffect(leg, acc);
           legs.push({ accountId: acc.id, amount: round2(convert(nativeEff, acc.currency)) });
         }
@@ -308,7 +317,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
           accountId: fromLeg.accountId,
           toAccountId: toLeg?.accountId,
           overdue: false,
-        });
+        }, currencies);
       } else {
         processedTxIds.add(tx.id);
         const acc = accountsById.get(tx.accountId);

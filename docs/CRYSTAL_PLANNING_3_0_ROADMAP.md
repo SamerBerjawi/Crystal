@@ -109,7 +109,7 @@ Modes: manual (default for existing behavior): user manages estimate occurrences
 
 ### Phase 1 — Unified engine and user overrides
 
-- **P1-01 IN PROGRESS — Canonical projection.** Normalize events from existing shared source adapters, maintain stable IDs and precise amounts, centralize date/rate/scope inputs, separate actual and projected state. Ensure selection does not change reconciliation. Same day credit/debit ordering must not hide possible shortfalls.
+- **P1-01 DONE — Canonical projection.** Normalize events from existing shared source adapters, maintain stable IDs and precise amounts, centralize date/rate/scope inputs, separate actual and projected state. Ensure selection does not change reconciliation. Same day credit/debit ordering must not hide possible shortfalls.
 - **P1-02 IN PROGRESS — Accounting bridge.** Implement cash/valuation/credit/reserve separation, explicit unassigned component, native currency/FX trace, aggregate and account conservation, card/loan principal/interest/fee distinctions. Include credited interest only in cash; report unrealized growth separately. Never silently substitute missing rate or account.
 - **P1-03 DONE — Persistent overrides.** Implement common resolver and action contract in section 3; reuse existing overrides and migrate safely. Field-level provenance, effective dating, manual locks, stable suppression and restore, explicit contractual vs expected date/amount. Cover generated tax, loan, card, property, goal, subscription, income, estimate and future ledger views. Keep real ledger facts intact.
 - **P1-04 DONE — Reconciliation integrity.** Extend existing matchPaidDetailed and domain allocation rather than replacing them; exact links before heuristic; validate account/currency/direction/date/status/reversal, split/combined rows, transfer IDs and partial settlement. No transaction amount allocated twice; ambiguous matches reviewable. Stable history across edit/delete/import/pending-to-booked transition; terminal manual resolutions not reopened without explicit reason.
@@ -837,3 +837,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/forecastModel.ts`, `pages/Forecasting.tsx` and `tests/unit/planning3PendingOverlay.test.ts`. No migration.
 - The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright opened the €30 authorization alongside its open €30 commitment. Local screenshots are in `/tmp/crystal-pending-overlay/`.
 - Lint, build and `npm test` passed. The test summary was 961 tests, 953 pass, 0 fail and 8 expected todos.
+
+### Phase 1 — P1-01 forecast event FX basis and completion (2026-12-10)
+
+- **P1-01 DONE.** Shared events from the standard forecast converter record the reporting rate for each converted currency. A missing rate is explicit. For booked transfers the basis comes from the included account legs. Calendar and Forecast show rate evidence in the shared event detail. Legacy injected converters can omit metadata. These changes join the earlier source normalization, separate pending evidence and same-day low-point work.
+- Changed files are `utils/scheduleModel.ts`, `utils/forecastModel.ts`, `components/EventDetailSheet.tsx`, `pages/Forecasting.tsx`, `pages/Schedule.tsx` and `tests/unit/planning3EventRates.test.ts`. No migration.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright checked Calendar detail for a 0.75 USD-to-EUR rate and a separate missing XOF rate. Local screenshots are in `/tmp/crystal-event-rates/`.
+- Lint, build and `npm test` passed. The test summary was 962 tests, 954 pass, 0 fail and 8 expected todos.

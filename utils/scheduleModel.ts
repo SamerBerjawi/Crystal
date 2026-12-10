@@ -9,7 +9,7 @@ import type {
 } from '../types';
 import {
   adjustDateForWeekend, advanceRecurrenceDate, collectAllocatedLoanTransactions, convertCurrency, generateSyntheticCreditCardPayments, generateSyntheticCardFees,
-  generateSyntheticLoanPayments, generateSyntheticPropertyTransactions, parseLocalDate, round2, safeAdd, safeSubtract, toLocalISOString,
+  generateSyntheticLoanPayments, generateSyntheticPropertyTransactions, normalizeCurrency, parseLocalDate, round2, safeAdd, safeSubtract, toLocalISOString,
 } from '../utils';
 import { collectCreditCardAllocations } from './creditCardModel';
 import { ASSET_TYPES } from '../constants';
@@ -1073,10 +1073,23 @@ export const nextDueAfterPaying = (
 // Figures
 // ---------------------------------------------------------------------------------------------------------------
 
-export interface Converter { (amount: number, currency: Currency): number }
+export interface ForecastRateBasis { from: Currency; to: Currency; rate: number | null }
+export interface Converter {
+  (amount: number, currency: Currency): number;
+  rateBasis?: (currency: Currency) => ForecastRateBasis | undefined;
+}
 
-export const makeConverter = (displayCurrency: Currency, rates?: Record<string, number>): Converter =>
-  (amount, currency) => (currency === displayCurrency ? amount : convertCurrency(amount, currency, displayCurrency, rates));
+export const makeConverter = (displayCurrency: Currency, rates?: Record<string, number>): Converter => {
+  const convert: Converter = (amount, currency) => convertCurrency(amount, currency, displayCurrency, rates);
+  convert.rateBasis = (currency) => {
+    const from = normalizeCurrency(currency);
+    const to = normalizeCurrency(displayCurrency);
+    if (from === to) return undefined;
+    const rate = convert(1, currency);
+    return { from, to, rate: rate > 0 ? rate : null };
+  };
+  return convert;
+};
 
 /** Counts in totals: not skipped and not already paid. */
 export const scheduledIncomeDetails = (o?: Occurrence): ScheduledIncomeDetails | undefined =>
