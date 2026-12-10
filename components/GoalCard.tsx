@@ -57,6 +57,7 @@ interface GoalCardProps {
   onToggleIncluded: (goal: FinancialGoal) => void;
   onToggleComplete: (goal: FinancialGoal) => void;
   onEdit: (goal: FinancialGoal) => void;
+  onShowForecast?: (goal: FinancialGoal) => void;
   onContribute?: (goal: FinancialGoal) => void;
   onDuplicate: (goal: FinancialGoal) => void;
   onDelete: (goal: FinancialGoal) => void;
@@ -68,6 +69,7 @@ interface GoalCardProps {
 }
 
 const goalMenu = (goal: FinancialGoal, view: GoalCardView, props: GoalCardProps): MenuAction[] => [
+  ...(!goal.isBucket && !view.done && props.onShowForecast ? [{ id: 'forecast', label: 'Next forecast movement', icon: 'chart-evaluation', onAction: () => props.onShowForecast!(goal) }] : []),
   ...(!goal.isBucket && !view.done && props.onContribute ? [{ id: 'contribute', label: 'Record contribution', icon: 'add-01', onAction: () => props.onContribute!(goal) }] : []),
   { id: 'complete', label: view.done ? 'Mark as not reached' : 'Mark as reached', icon: 'checkmark-circle-02', onAction: () => props.onToggleComplete(goal) },
   ...(goal.isBucket ? [{ id: 'add', label: 'Add an item', icon: 'add-01', onAction: () => props.onAddItem(goal.id) }] : []),

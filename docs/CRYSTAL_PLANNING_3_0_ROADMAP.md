@@ -629,3 +629,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - The new regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 934 tests, 925 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 verified the Calendar goal sheet at 1440, 768 and 390 px in light and dark. A planned €50 transfer showed the two account legs and €0 aggregate cash change. The Forecast entry point was not covered by this focused browser check.
 - The latest isolated PostgreSQL Planning suite returned 35 passed, 6 skipped, and one desktop Forecast page-load timeout. The timed-out case passed on an isolated rerun. This was an interim verification run with Phase 2 still open.
+
+### Phase 2 — P2-02 slice 9 (2026-12-10)
+
+- **P2-02 IN PROGRESS.** Goal cards and the Goals table can open the first movement of the selected goal from the shared forecast, using default forecast accounts and a one-year horizon. The shared event sheet retains Edit goal. The goal recurrence model was not changed. Per-occurrence goal editing still depends on P4-02's canonical schedule.
+- Changed files are `pages/Goals.tsx`, `components/GoalCard.tsx`, `components/GoalTable.tsx`, `utils/forecastModel.ts` and `tests/unit/planning3GoalEntry.test.ts`. No migration.
+- The event selection regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 935 tests, 926 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 verified the goal-card action with fresh synthetic data at 1440, 768 and 390 px in light and dark. The planned €50 transfer showed both accounts and €0 aggregate change. The table action was not exercised in this check. A temporary isolated Vite cache resolved 504 dependency responses in the worktree and was removed from repo configuration.

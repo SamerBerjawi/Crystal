@@ -1091,6 +1091,15 @@ export const defaultForecastAccounts = (accounts: Account[]): Account[] => {
   return primaries.length > 0 ? primaries : open.filter(account => LIQUID_ACCOUNT_TYPES.includes(account.type));
 };
 
+/** First visible cash movement for the selected goal in this projection. */
+export const nextGoalEvent = (events: ForecastEvent[], goalId: string): ForecastEvent | undefined => {
+  let first: ForecastEvent | undefined;
+  for (const event of events) {
+    if (event.kind === 'goal' && event.goalId === goalId && (!first || event.date < first.date)) first = event;
+  }
+  return first;
+};
+
 export interface ProjectedDay {
   /** Cash at the start and end of the day (D-09: valuation growth excluded). */
   opening: number;

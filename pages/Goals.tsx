@@ -1,3 +1,4 @@
+import { toast } from 'sonner';
 import React, { useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
@@ -6,6 +7,7 @@ import { CSS } from '@dnd-kit/utilities';
 import type { FinancialGoal } from '../types';
 import { convertToMain, getMainCurrency } from '../utils';
 import { sortAccountsByType } from '../utils/accountsModel';
+import { GoalEventDetailSheet } from '../components/EventDetailSheet';
 import GoalCard, { progressAccentColor } from '../components/GoalCard';
 import GoalScenarioModal from '../components/GoalScenarioModal';
 import GoalTable from '../components/GoalTable';
@@ -18,14 +20,14 @@ import { Select, type PickerOption } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { useInsightsView } from '../contexts/InsightsViewContext';
-import { useAccountsContext, usePreferencesContext } from '../contexts/DomainProviders';
-import { useGoalsContext } from '../contexts/FinancialDataContext';
+import { useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { AccountLogo, accountIcon } from '../components/AccountCard';
 import { LogoTile } from '../components/EntityIcon';
 import { buildEffectiveMerchantLogoOverrides, getAccountBrandfetchUrl, getMerchantLogoUrl } from '../utils/brandfetch';
 import { goalViews } from '../utils/budgetModel';
 import { RingChart, Ring, RingCenter, RingGrid, RingLabels } from '../src/components/charts';
-import { goalCategoryOf } from '../utils/forecastModel';
+import { defaultForecastAccounts, forecastFromData, goalCategoryOf, horizonEnd, mergeWarrantTaxBills, nextGoalEvent, type ForecastEvent } from '../utils/forecastModel';
 import { parseAmountInput } from '../utils/scheduleModel';
 import { accountCoverage, completionChanges, goalTree, isGoalDone, monthlyNeed, monthlyTargetGroups, moveGoal, summaryRings, type GoalNode } from '../utils/goalsModel';
 
@@ -51,6 +53,10 @@ const Goals: React.FC = () => {
   const { financialGoals, goalOrder, setGoalOrder, saveFinancialGoal, deleteFinancialGoal } = useGoalsContext();
   const { accounts } = useAccountsContext();
   const { preferences } = usePreferencesContext();
+  const { transactions } = useTransactionsContext();
+  const { warrants } = useWarrantsContext();
+  const { billsAndPayments, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides } = useScheduleContext();
+  const [detailEvent, setDetailEvent] = useState<ForecastEvent | null>(null);
   const logoOverrides = useMemo(
     () => buildEffectiveMerchantLogoOverrides(preferences?.merchantLogoOverrides, preferences?.merchantRules),
     [preferences?.merchantLogoOverrides, preferences?.merchantRules],
@@ -148,6 +154,18 @@ const Goals: React.FC = () => {
   };
 
   const toggleComplete = (goal: FinancialGoal) => completionChanges(goal, financialGoals).forEach(saveFinancialGoal);
+
+  const showGoalForecast = (goal: FinancialGoal) => {
+    const selected = defaultForecastAccounts(accounts);
+    const projection = forecastFromData(
+      { accounts, transactions, recurring: recurringTransactions, overrides: recurringTransactionOverrides,
+        bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
+      selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain,
+    );
+    const event = nextGoalEvent(projection.events, goal.id);
+    if (event) setDetailEvent(event);
+    else toast.info('No movement for this goal in the default forecast accounts over the next year.');
+  };
 
   const openForm = (goal?: FinancialGoal, parentId?: string) => {
     setEditingGoal(goal ?? null);
@@ -256,7 +274,7 @@ const Goals: React.FC = () => {
           </div>
 
           {view === 'table' ? (
-            <GoalTable goals={visibleGoals} accounts={accounts} today={today} onEdit={openForm} onDelete={setDeletingGoal} onToggleComplete={toggleComplete} />
+            <GoalTable goals={visibleGoals} accounts={accounts} today={today} onEdit={openForm} onShowForecast={showGoalForecast} onDelete={setDeletingGoal} onToggleComplete={toggleComplete} />
           ) : tree.length > 0 ? (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
               <SortableContext items={tree.map(node => node.goal.id)} strategy={rectSortingStrategy}>
@@ -283,6 +301,7 @@ const Goals: React.FC = () => {
                           onToggleIncluded={toggleIncluded}
                           onToggleComplete={toggleComplete}
                           onEdit={openForm}
+                          onShowForecast={showGoalForecast}
                           onContribute={goal => {
                             setContributingGoal(goal);
                             setContributionAmount(goal.monthlyContribution ? String(goal.monthlyContribution) : '');
@@ -417,6 +436,19 @@ const Goals: React.FC = () => {
             )}
           </section>
         </>
+      )}
+
+      {detailEvent && (
+        <GoalEventDetailSheet
+          event={detailEvent}
+          accountName={id => accounts.find(account => account.id === id)?.name}
+          onClose={() => setDetailEvent(null)}
+          onEditGoal={() => {
+            const goal = financialGoals.find(item => item.id === detailEvent.goalId);
+            setDetailEvent(null);
+            if (goal) openForm(goal);
+          }}
+        />
       )}
 
       {isFormOpen && (
