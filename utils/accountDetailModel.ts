@@ -29,7 +29,7 @@ import {
   toLocalISOYearMonth,
 } from '../utils';
 import { addDays, makeConverter } from './scheduleModel';
-import { forecastFromData } from './forecastModel';
+import { forecastFromData, forecastRateGaps } from './forecastModel';
 
 export interface TxWithMeta {
   tx: Transaction;
@@ -1417,6 +1417,7 @@ export function computeOperatingAccountMetrics(
   return {
     realTodayBalance,
     safeToSpend,
+    missingForecastRates: forecastRateGaps(forecast, [account], effectiveRates, account.currency),
     upcomingOutflows14d: safeRound(upcomingOutflows14d, 2),
     lowestBalanceForecast,
     avgMonthlySpend,

@@ -851,3 +851,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/dashboardModel.ts`, `pages/Dashboard.tsx`, `components/CashHorizonWidget.tsx` and `tests/unit/planning3HomeCoverage.test.ts`. No migration.
 - The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright verified the missing XOF warning and absence of longer-horizon guidance.
 - Lint, build and `npm test` passed. The test summary was 963 tests, 955 pass, 0 fail and 8 expected todos.
+
+### Phase 1 — P1-02 account liquidity coverage (2026-12-10)
+
+- **P1-02 IN PROGRESS.** A cash account's 30-day forecast identifies missing rates for in-scope movements. Its overview withholds Safe to Spend while coverage is incomplete. Booked balance and projected arithmetic are preserved. The broader cash, credit and reserve bridge still needs verification.
+- Changed files are `utils/accountDetailModel.ts`, `components/accounts/useAccountPage.ts`, `components/accounts/CashLayouts.tsx` and `tests/unit/planning3AccountFx.test.ts`. No migration.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright verified that account detail named the missing XOF rate and withheld Safe to Spend.
+- Lint, build and `npm test` passed. The test summary was 964 tests, 956 pass, 0 fail and 8 expected todos.
