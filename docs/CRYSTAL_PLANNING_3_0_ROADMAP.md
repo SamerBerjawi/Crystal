@@ -723,3 +723,11 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/scheduleModel.ts`, `pages/Schedule.tsx`, `components/RecurringOverrideModal.tsx`, `components/ForecastChangesList.tsx` and `tests/unit/planning3UndatedPayables.test.ts`. No migration.
 - The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the existing €150 remainder could be dated, the underlying bill still had no due date, and no transaction was created.
 - Focused check, lint, build and `npm test` passed. The test summary was 946 tests, 937 pass, 0 fail and 9 expected todos.
+
+### Phase 2 — P2-06 configurable business closures (2026-12-10)
+
+- **P2-06 IN PROGRESS.** A series can store its own explicit closed dates. The selected before/after rule considers those dates alongside weekends. Calendar and Forecast show the original contractual due date and the separate expected movement. Overrides keep their original keys and supersede the expected date. Notifications and server alerts use the same closure rule for opted-in series.
+- Changed files are `types.ts`, `utils.ts`, `utils/scheduleModel.ts`, `utils/forecastModel.ts`, `components/RecurringTransactionModal.tsx`, `components/RecurringOverrideModal.tsx`, `hooks/useBillNotifications.ts`, `server/src/businessDays.ts`, `server/src/alertRules.ts` and `tests/unit/planning3BusinessDays.test.ts`. The optional field needs no migration.
+- The focused occurrence regression failed before implementation. Focused checks covered the stable contractual key, override precedence and server alert date. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the editor saved the closure, moved the expected date, and kept the original due date and empty ledger.
+- Captured and inspected `docs/screenshots/planning-3-0/phase2/closed-date-1440-light.png` and `closed-date-390-dark.png`.
+- Lint, frontend build, server build and `npm test` passed. The test summary was 948 tests, 939 pass, 0 fail and 9 expected todos.

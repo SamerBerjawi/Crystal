@@ -10,7 +10,7 @@ import { formatCurrency } from '../utils';
 import { draftFromBill, draftFromSeries, emptySeriesDraft, planSeries, type SeriesDraft } from '../utils/scheduleModel';
 import { withFiling } from '../utils/rules';
 import { Button, IconButton } from './ui/Actions';
-import { DateInput, Switch, TextInput, controlStyles } from './ui/Fields';
+import { DateInput, Switch, Textarea, TextInput, controlStyles } from './ui/Fields';
 import { SidePanel } from './ui/Overlays';
 import { Combobox, Select, type PickerOption } from './ui/Pickers';
 import { HugeiconsIcon } from '@hugeicons/react';
@@ -570,6 +570,10 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
               value={draft.weekendAdjustment}
               onChange={id => update({ weekendAdjustment: id as WeekendAdjustment })}
             />
+            {draft.weekendAdjustment !== 'on' && (
+              <Textarea label="Closed dates" rows={2} help="Optional. Enter one YYYY-MM-DD date per line."
+                value={draft.nonBusinessDates ?? ''} onChange={nonBusinessDates => update({ nonBusinessDates })} />
+            )}
             {draft.type !== 'income' && (
               <>
                 <Switch isSelected={draft.autopay} onChange={autopay => update({ autopay })}>

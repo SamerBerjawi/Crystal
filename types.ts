@@ -294,6 +294,7 @@ export interface RecurringTransaction {
   nextDueDate: string;
   dueDateOfMonth?: number; // Day of month (1-31) for monthly/yearly recurrences
   weekendAdjustment: WeekendAdjustment;
+  nonBusinessDates?: string[]; // Additional user-configured closure dates for expected payments.
   isSynthetic?: boolean;
   /** The day you paused it. A paused item leaves totals and forecasts until you resume it (D-093). */
   pausedAt?: string;

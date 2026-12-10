@@ -1,3 +1,4 @@
+import businessDays from '../server/src/businessDays';
 import { collectCreditCardAllocations } from './creditCardModel';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import warrantMatching from '../server/src/warrantBillMatches';
@@ -360,7 +361,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
     }
     const kind: EventKind = o.source === 'recurring' ? 'recurring' : o.source;
     push({
-      key: o.key, date, dueDate: o.date, kind, seriesKey: o.source === 'recurring' || o.source === 'bill' || !o.series ? `${kind}:${o.sourceId}` : `${kind}:${owningAccountId(o.series) ?? o.sourceId}`,
+      key: o.key, date, dueDate: businessDays.closureScanPadding(o.series?.nonBusinessDates) ? o.originalDate : o.date, kind, seriesKey: o.source === 'recurring' || o.source === 'bill' || !o.series ? `${kind}:${o.sourceId}` : `${kind}:${owningAccountId(o.series) ?? o.sourceId}`,
       description: o.merchant || o.description,
       amount: round2(legs.reduce((s, l) => s + l.amount, 0)),
       legs, native: { amount: o.flow === 'in' ? effectiveOccAmount : -effectiveOccAmount, currency: o.currency },

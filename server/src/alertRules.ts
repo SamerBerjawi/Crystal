@@ -1,3 +1,4 @@
+import { closureScanPadding, moveOffClosedDays } from './businessDays';
 import { warrantBillMatches } from './warrantBillMatches';
 /*
  * Alert rules. Pure functions over a user's data blob: no database, no network, no clock except the one passed in.
@@ -745,11 +746,15 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
                 : s.type === 'transfer' && s.accountId === account.id ? -1
                 : s.type === 'transfer' && s.toAccountId === account.id ? 1 : 0;
             if (sign === 0) return;
-            occurrencesBetween(s, searchFrom, horizon).forEach(origDay => {
+            const closedDates: string[] = Array.isArray(s.nonBusinessDates) ? s.nonBusinessDates.filter((date: unknown) => typeof date === 'string') : [];
+            const padding = closureScanPadding(closedDates);
+            const addDays = (date: Date, count: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + count);
+            occurrencesBetween(s, addDays(searchFrom, -padding), addDays(horizon, padding)).forEach(origDay => {
                 const origIso = isoOf(origDay);
                 const ov = s.id ? overrideMap.get(`${String(s.id)}:${origIso}`) : undefined;
                 if (ov?.isSkipped) return;
-                const effectiveDay = ov?.date ? dateOf(ov.date) : origDay;
+                const effectiveDay = ov?.date ? dateOf(ov.date) : padding
+                    ? dateOf(moveOffClosedDays(origIso, String(s.weekendAdjustment), closedDates)) : origDay;
                 if (!effectiveDay || effectiveDay < windowStart || effectiveDay > horizon) return;
                 const ovAmt = ov ? num(ov.amount) : null;
                 const mag = ovAmt !== null ? Math.abs(ovAmt) : Math.abs(amount);

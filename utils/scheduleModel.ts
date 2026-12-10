@@ -1,3 +1,4 @@
+import businessDays from '../server/src/businessDays';
 import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
 import { invoiceCashAccounts, invoiceOccurrenceId, isIssuedReceivable } from './invoicesModel';
 import Big from 'big.js';
@@ -174,16 +175,18 @@ const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, 
   const endStr = rt.endDate || null;
   let next = parseLocalDate(rt.nextDueDate);
   // An override can move an occurrence up to a week either way, so scan a little wider than the range.
-  const scanFrom = iso(addDays(parseLocalDate(fromStr), -7));
+  const padding = businessDays.closureScanPadding(rt.nonBusinessDates) || 7;
+  const scanFrom = iso(addDays(parseLocalDate(fromStr), -padding));
   let guard = 0;
   while (iso(next) < scanFrom && guard++ < 20000) next = advanceRecurrenceDate(next, rt.frequency, rt.frequencyInterval, anchorDay);
-  const scanTo = iso(addDays(parseLocalDate(toStr), 7));
+  const scanTo = iso(addDays(parseLocalDate(toStr), padding));
   guard = 0;
   while (guard++ < 20000) {
     const raw = iso(next);
     if (raw > scanTo || (endStr && raw > endStr)) break;
     const override = overrides.get(`${rt.id}|${raw}`);
-    const date = override?.date || adjustDateForWeekend(raw, rt.weekendAdjustment);
+    const scheduledDate = adjustDateForWeekend(raw, rt.weekendAdjustment, rt.nonBusinessDates);
+    const date = override?.date || scheduledDate;
     if (date >= fromStr && date <= toStr) {
       result.push({
         originalDate: raw,
@@ -193,7 +196,7 @@ const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, 
         isOverride: !!override,
         isSkipped: !!override?.isSkipped,
         override,
-        scheduledDate: adjustDateForWeekend(raw, rt.weekendAdjustment),
+        scheduledDate,
       });
     }
     next = advanceRecurrenceDate(next, rt.frequency, rt.frequencyInterval, anchorDay);
@@ -1274,7 +1277,7 @@ export const cadenceLabel = (rt: Pick<RecurringTransaction, 'frequency' | 'frequ
 };
 
 /** The next `n` dates a series lands on (weekend rule applied), for the composer preview. */
-export const nextDates = (rt: Pick<RecurringTransaction, 'frequency' | 'frequencyInterval' | 'dueDateOfMonth' | 'startDate' | 'nextDueDate' | 'endDate' | 'weekendAdjustment'>, from: Date, n = 3): string[] => {
+export const nextDates = (rt: Pick<RecurringTransaction, 'frequency' | 'frequencyInterval' | 'dueDateOfMonth' | 'startDate' | 'nextDueDate' | 'endDate' | 'weekendAdjustment' | 'nonBusinessDates'>, from: Date, n = 3): string[] => {
   const anchorDay = rt.dueDateOfMonth || parseLocalDate(rt.startDate || rt.nextDueDate).getDate();
   let next = parseLocalDate(rt.nextDueDate || rt.startDate);
   const fromStr = iso(from);
@@ -1283,7 +1286,7 @@ export const nextDates = (rt: Pick<RecurringTransaction, 'frequency' | 'frequenc
   while (out.length < n && guard++ < 5000) {
     const raw = iso(next);
     if (rt.endDate && raw > rt.endDate) break;
-    const date = adjustDateForWeekend(raw, rt.weekendAdjustment);
+    const date = adjustDateForWeekend(raw, rt.weekendAdjustment, rt.nonBusinessDates);
     if (date >= fromStr) out.push(date);
     next = advanceRecurrenceDate(next, rt.frequency, rt.frequencyInterval, anchorDay);
   }
@@ -1378,7 +1381,7 @@ export interface OccurrenceDates {
 /** Due, expected and paid dates of one occurrence, kept apart (P2-01). `transactionDate` looks up a linked Ledger row. */
 export const occurrenceDates = (o: Occurrence, transactionDate?: (id: string) => string | undefined): OccurrenceDates => ({
   // Without an override `date` is the scheduled date (after the weekend rule); `originalDate` is the raw series date.
-  due: o.sourceValues?.date ?? o.date,
+  due: businessDays.closureScanPadding(o.series?.nonBusinessDates) ? o.originalDate : o.sourceValues?.date ?? o.date,
   expected: o.date,
   paid: o.matchedTransactionId ? transactionDate?.(o.matchedTransactionId)?.slice(0, 10) : undefined,
   partial: !!o.allocatedAmount && o.status !== 'paid',
@@ -1488,6 +1491,7 @@ export interface SeriesDraft {
   frequencyInterval: string;
   dueDateOfMonth: string;
   weekendAdjustment: WeekendAdjustment;
+  nonBusinessDates?: string;
   endDate: string;
   autopay: boolean;
   paymentUrl: string;
@@ -1508,7 +1512,7 @@ export const draftFromSeries = (rt: RecurringTransaction): SeriesDraft => ({
   kind: 'recurring', type: rt.type, amount: String(Math.abs(rt.amount)), currency: rt.currency, description: rt.description,
   merchant: rt.merchant ?? '', category: rt.category ?? '', accountId: rt.accountId, toAccountId: rt.toAccountId ?? '',
   startDate: rt.nextDueDate || rt.startDate, frequency: rt.frequency, frequencyInterval: String(rt.frequencyInterval || 1),
-  dueDateOfMonth: rt.dueDateOfMonth ? String(rt.dueDateOfMonth) : '', weekendAdjustment: rt.weekendAdjustment, endDate: rt.endDate ?? '',
+  dueDateOfMonth: rt.dueDateOfMonth ? String(rt.dueDateOfMonth) : '', weekendAdjustment: rt.weekendAdjustment, nonBusinessDates: Array.isArray(rt.nonBusinessDates) ? rt.nonBusinessDates.join('\n') : undefined, endDate: rt.endDate ?? '',
   autopay: !!rt.autopay, paymentUrl: rt.paymentUrl ?? '', notifyDaysBefore: rt.notifyDaysBefore != null ? String(rt.notifyDaysBefore) : '',
   overdueGraceDays: rt.overdueGraceDays != null ? String(rt.overdueGraceDays) : '', trialEndsOn: rt.trialEndsOn ?? '',
 });
@@ -1641,6 +1645,8 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
   const interval = Math.max(1, Math.floor(Number(draft.frequencyInterval) || 1));
   const day = Number(draft.dueDateOfMonth);
   const usesDay = draft.frequency === 'monthly' || draft.frequency === 'yearly';
+  const closedDates = [...new Set((draft.nonBusinessDates ?? '').split(/[\s,]+/).filter(Boolean))].sort();
+  if (closedDates.some(date => !isCommitmentDate(date))) return { ok: false, error: 'Use YYYY-MM-DD for each closed date' };
   return {
     ok: true, kind: 'recurring',
     series: {
@@ -1662,6 +1668,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
       endDate: draft.endDate || undefined,
       dueDateOfMonth: usesDay && day >= 1 && day <= 31 ? day : undefined,
       weekendAdjustment: draft.weekendAdjustment,
+      nonBusinessDates: closedDates.length ? closedDates : undefined,
       autopay: draft.autopay || undefined,
       paymentUrl: paymentUrl || undefined,
       notifyDaysBefore,
