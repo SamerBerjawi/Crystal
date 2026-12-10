@@ -675,3 +675,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/invoicesModel.ts`, `utils/scheduleModel.ts`, `pages/Schedule.tsx`, `components/EventDetailSheet.tsx`, `components/RecurringOverrideModal.tsx` and `tests/unit/planning3InvoiceForecast.test.ts`.
 - The new regression failed before implementation. Focused tests passed. Lint and production build passed. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the register showed €40 and €54.75 dated amounts and €25 undated exposure. Setting an expected date moved the €25 into the dated register.
 - `npm test` finished with 939 tests, 930 pass, 0 fail and 9 expected todos. Standalone checks completed.
+
+### Phase 2 — P2-07 invoice installment authoring (2026-12-10)
+
+- **P2-07 IN PROGRESS.** The invoice editor can add, edit and remove unlinked pending installments on outgoing drafts and issued invoices. Each installment has a name, decimal amount and optional due date. Issuing the invoice makes eligible dated terms forecastable. Unchanged terms retain their exact record; linked and settled terms remain read-only in this editor.
+- Changed files are `components/InvoiceModal.tsx`, `utils/invoicesModel.ts` and `tests/unit/planning3InvoiceInstallments.test.ts`. Uses the existing payment terms field, no migration.
+- Confirmed the validation regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the editor preserved the linked installment, rejected an installment above the invoice total, and saved a €40.25 undated installment that appeared in Commitments.
+- `npm run lint`, `npm run build` and `npm test` passed. The test summary was 940 tests, 931 pass, 0 fail and 9 expected todos.

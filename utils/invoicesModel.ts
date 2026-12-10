@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { Account, Currency, Invoice, InvoiceItem, InvoiceStatus, InvoiceType, Transaction } from '../types';
-import { parseLocalDate, safeAdd } from '../utils';
+import type { Account, Currency, Invoice, InvoiceItem, InvoiceStatus, InvoiceType, PaymentTerm, Transaction } from '../types';
+import { parseLocalDate, round2, safeAdd } from '../utils';
 
 export const isIssuedReceivable = (invoice: Pick<Invoice, 'type' | 'direction' | 'status'>): boolean =>
   invoice.type === 'invoice' && invoice.direction === 'sent' &&
@@ -12,6 +12,13 @@ export const invoiceCashAccounts = (accounts: Account[], currency: Currency): Ac
 
 export const invoiceOccurrenceId = (id: string, termId?: string): string =>
   termId === undefined ? `invoice:${id}` : `invoice:${id}:term:${encodeURIComponent(termId)}`;
+
+export function invoiceInstallmentError(terms: Pick<PaymentTerm, 'label' | 'amount'>[], total: number): string | undefined {
+  if (terms.some(term => !term.label.trim())) return 'Give each installment a name.';
+  if (terms.some(term => !Number.isFinite(term.amount) || round2(term.amount) <= 0)) return 'Enter a positive amount for each installment.';
+  const scheduled = round2(terms.reduce((sum, term) => safeAdd(sum, round2(term.amount)), 0));
+  if (scheduled > round2(total)) return 'Installments cannot exceed the invoice total.';
+}
 
 export const INVOICE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'paid', 'overdue'];
 export const QUOTE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'accepted', 'rejected'];
