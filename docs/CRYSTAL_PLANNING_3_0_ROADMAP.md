@@ -830,3 +830,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - **P2-04 DONE.** Commitments shows unresolved dated obligations and undated payable and receivable exposure. The register keeps older recurring exposure to one unresolved occurrence per series within recorded recurrence history, consistent with D-10. Existing archive search, explicit schedule adjustments and applicable restoration are covered by the earlier slices.
 - Updated `tests/unit/planning3Baseline.test.ts` so PLN-14 and A49 exercise Commitments and default forecast cash together. The old assertion applied the forecast lookback to the register acceptance case. The verified regression checks one old recurring exposure and a 95-day-old invoice with €75 unresolved, with both outside default forecast cash. This completion slice changes test and roadmap only.
 - Playwright on port 5185 reconfirmed the €75 invoice exposure at 1440, 768 and 390 px in light and dark. Lint, build and `npm test` passed. The test summary was 960 tests, 952 pass, 0 fail and 8 expected todos.
+
+### Phase 1 — P1-01 pending bank evidence (2026-12-10)
+
+- **P1-01 IN PROGRESS.** The shared forecast returns scoped pending authorizations as a separate evidence layer. Forecast lists the native amount, date and account. A pending row linked to an open commitment leaves the commitment projected and has zero effect on opening and closing cash. The overlay excludes reversed rows and split duplicates.
+- Changed files are `utils/forecastModel.ts`, `pages/Forecasting.tsx` and `tests/unit/planning3PendingOverlay.test.ts`. No migration.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright opened the €30 authorization alongside its open €30 commitment. Local screenshots are in `/tmp/crystal-pending-overlay/`.
+- Lint, build and `npm test` passed. The test summary was 961 tests, 953 pass, 0 fail and 8 expected todos.

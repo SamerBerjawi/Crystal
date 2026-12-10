@@ -615,6 +615,26 @@ const Forecasting: React.FC = () => {
         </div>
       </div>
 
+      {!!projection.pendingLedger?.length && (
+        <details className="surface-card mb-4 rounded-[var(--radius-xl)] px-5 py-3">
+          <summary className="type-body-strong cursor-pointer text-ink">
+            Pending bank transactions ({projection.pendingLedger.length})
+          </summary>
+          <p className="type-caption mt-2 text-muted">Authorizations are shown separately from cash and upcoming commitments.</p>
+          <ul className="mt-2 max-h-64 divide-y divide-line overflow-y-auto">
+            {projection.pendingLedger.map(tx => (
+              <li key={tx.id} className="flex items-center justify-between gap-3 py-2">
+                <div className="min-w-0">
+                  <p className="type-body-strong break-words text-ink">{tx.merchant || tx.description}</p>
+                  <p className="type-caption text-muted">{shortDay(tx.date.slice(0, 10))} · {accountName(tx.accountId)}</p>
+                </div>
+                <Amount value={tx.amount} currency={tx.currency} />
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
       {!hasAccounts ? (
         <EmptyState icon="bank" title="Choose an account" description="The forecast follows the accounts you pick." />
       ) : (

@@ -124,6 +124,8 @@ export interface Projection {
   startByAccount: Record<string, number>;
   days: ForecastDay[];
   events: ForecastEvent[];
+  /** Open bank authorizations, shown as evidence outside the balance walk. */
+  pendingLedger?: Transaction[];
   /** Account references missing from the source data for otherwise eligible commitments. */
   missingCommitmentAccountIds?: string[];
   /** Open overdue obligations outside the active overdue lookback window, preserved for explicit disclosure (AUD-004). */
@@ -1095,7 +1097,7 @@ export const forecastFromData = (
     if (bill.linkedTransactionId && bill.dueDate > matchEnd) matchEnd = bill.dueDate;
   }
   const overdueDays = options?.overduePolicy === 'all' ? 3650 : (options?.overdueLookbackDays ?? OVERDUE_DAYS);
-  return projectBalances({
+  const projection = projectBalances({
     accounts: selected,
     knownAccountIds: new Set(data.accounts.map(account => account.id)),
     startBalances,
@@ -1110,6 +1112,16 @@ export const forecastFromData = (
     overduePolicy: options?.overduePolicy,
     overdueLookbackDays: options?.overdueLookbackDays,
   });
+  const selectedIds = new Set(selected.map(account => account.id));
+  const pending = allTransactions.filter(tx => tx.isPending && selectedIds.has(tx.accountId)
+    && tx.date.slice(0, 10) <= (projection.truncatedAt ?? endStr)
+    && !isRestatedForBalance({ ...tx, isPending: false }, splitParentIds));
+  if (pending.length) {
+    const reversedIds = collectReversedTransactionIds(allTransactions);
+    projection.pendingLedger = pending.filter(tx => !reversedIds.has(tx.id))
+      .sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
+  }
+  return projection;
 };
 
 /**
