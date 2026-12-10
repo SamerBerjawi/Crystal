@@ -6,7 +6,7 @@ import { dailyBalanceHistory, isoDay, toDatedAmounts, type DatedAmount } from '.
 import { forecastFromData, mergeWarrantTaxBills, type ForecastEvent } from '../../utils/forecastModel';
 import { makeConverter } from '../../utils/scheduleModel';
 import { resolveRealTodayBalance } from '../../utils/accountDetailModel';
-import { useAccountsContext, usePreferencesSelector, useTransactionsContext, useWarrantsContext } from '../../contexts/DomainProviders';
+import { useInvoicesContext, useAccountsContext, usePreferencesSelector, useTransactionsContext, useWarrantsContext } from '../../contexts/DomainProviders';
 import { useGoalsContext, useScheduleContext } from '../../contexts/FinancialDataContext';
 import { useInsightsView } from '../../contexts/InsightsViewContext';
 import { sortAccountsByType } from '../../utils/accountsModel';
@@ -57,6 +57,7 @@ export function useAccountProjection(account: Account, todayBalance: number, day
   const { warrants } = useWarrantsContext();
   const { financialGoals } = useGoalsContext();
   const { activeGoalIds } = useInsightsView();
+  const { invoices } = useInvoicesContext();
   const { recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments } = useScheduleContext();
   const conversionRates = usePreferencesSelector(p => p.conversionRates);
 
@@ -68,6 +69,7 @@ export function useAccountProjection(account: Account, todayBalance: number, day
       {
         recurring: recurringTransactions,
         overrides: recurringTransactionOverrides,
+        invoices,
         bills: mergeWarrantTaxBills(billsAndPayments, warrants, [], accounts),
         accounts: accounts.length ? accounts : [account],
         transactions,
@@ -88,5 +90,5 @@ export function useAccountProjection(account: Account, todayBalance: number, day
       .filter(event => event.own !== 0);
     const lowest = days.reduce<{ date: string; value: number } | null>((low, day) => (!low || day.value < low.value ? day : low), null);
     return { days, events, lowest };
-  }, [account, accounts, transactions, warrants, financialGoals, activeGoalIds, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, conversionRates, todayBalance, daysAhead]);
+  }, [account, accounts, transactions, invoices, warrants, financialGoals, activeGoalIds, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, conversionRates, todayBalance, daysAhead]);
 }

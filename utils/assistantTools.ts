@@ -1,3 +1,4 @@
+import type { Invoice } from '../types';
 import type {
   Account, AppPreferences, BillPayment, Budget, Category, FinancialGoal, LoanPaymentOverrides, RecurringTransaction, RecurringTransactionOverride, Transaction, Warrant,
 } from '../types';
@@ -42,6 +43,7 @@ export interface AssistantData {
   recurringTransactions: RecurringTransaction[];
   recurringOverrides: RecurringTransactionOverride[];
   bills: BillPayment[];
+  invoices?: Invoice[];
   loanPaymentOverrides: LoanPaymentOverrides;
   warrants: Warrant[];
   goals: FinancialGoal[];
@@ -161,7 +163,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
   const project = (end: Date) => {
     const selected = forecastAccounts();
     return forecastFromData(
-      { recurring: data.recurringTransactions, overrides: data.recurringOverrides, bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
+      { recurring: data.recurringTransactions, overrides: data.recurringOverrides, invoices: data.invoices, bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
       selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, convertToMain,
     );
   };

@@ -99,7 +99,7 @@ const describeSource = (e: Omit<ForecastEvent, 'balanceAfter'>): Pick<ForecastEv
   if (e.kind === 'goal') return { certainty: 'planned', lifecycle, sourceDomain: 'goal', sourceId: e.goalId };
   const isTax = !!o?.bill?.id?.startsWith('warrant-tax-');
   const sourceDomain = isTax ? 'warrant-tax' : e.kind === 'recurring' ? 'recurring' : e.kind;
-  const certainty: EventCertainty = isTax || e.kind === 'loan' || e.kind === 'card' || e.kind === 'property' ? 'contractual' : 'scheduled';
+  const certainty: EventCertainty = isTax || e.occurrence?.invoiceId || e.kind === 'loan' || e.kind === 'card' || e.kind === 'property' ? 'contractual' : 'scheduled';
   return { certainty: scheduledIncomeDetails(o)?.conditional ? 'conditional' : certainty, lifecycle, sourceDomain, sourceId: o?.sourceId, overridden: !!o?.override };
 };
 
@@ -1017,7 +1017,7 @@ export const mergeWarrantTaxBills = (
   return [...filteredBills, ...warrantTaxBills(warrants, selected, accounts)];
 };
 
-export type ForecastData = Pick<OccurrenceInput, 'recurring' | 'overrides' | 'bills' | 'accounts' | 'transactions' | 'loanPaymentOverrides'>;
+export type ForecastData = Pick<OccurrenceInput, 'recurring' | 'overrides' | 'bills' | 'invoices' | 'accounts' | 'transactions' | 'loanPaymentOverrides'>;
 
 export interface ForecastOptions {
   overduePolicy?: OverduePolicy;

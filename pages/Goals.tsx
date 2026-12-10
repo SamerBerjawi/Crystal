@@ -20,7 +20,7 @@ import { Select, type PickerOption } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { useInsightsView } from '../contexts/InsightsViewContext';
-import { useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useInvoicesContext, useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { AccountLogo, accountIcon } from '../components/AccountCard';
 import { LogoTile } from '../components/EntityIcon';
@@ -55,6 +55,7 @@ const Goals: React.FC = () => {
   const { preferences } = usePreferencesContext();
   const { transactions } = useTransactionsContext();
   const { warrants } = useWarrantsContext();
+  const { invoices } = useInvoicesContext();
   const { billsAndPayments, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides } = useScheduleContext();
   const [detailEvent, setDetailEvent] = useState<ForecastEvent | null>(null);
   const logoOverrides = useMemo(
@@ -159,7 +160,7 @@ const Goals: React.FC = () => {
     const selected = defaultForecastAccounts(accounts);
     const projection = forecastFromData(
       { accounts, transactions, recurring: recurringTransactions, overrides: recurringTransactionOverrides,
-        bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
+        invoices, bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
       selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain,
     );
     const event = nextGoalEvent(projection.events, goal.id);

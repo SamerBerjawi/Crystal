@@ -26,7 +26,7 @@ import { MultiSelect } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { useInsightsView } from '../contexts/InsightsViewContext';
-import { useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useInvoicesContext, useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
@@ -96,6 +96,7 @@ const Forecasting: React.FC = () => {
   const selectedAccounts = useMemo(() => accounts.filter(account => selectedAccountIds.includes(account.id)), [accounts, selectedAccountIds]);
   const end = useMemo(() => rangeEnd(range, today), [range, today]);
 
+  const { invoices } = useInvoicesContext();
   const allBills = useMemo<BillPayment[]>(
     () => mergeWarrantTaxBills(billsAndPayments, warrants, selectedAccounts, accounts),
     [billsAndPayments, warrants, selectedAccounts, accounts]
@@ -103,10 +104,10 @@ const Forecasting: React.FC = () => {
 
   const projection = useMemo(() => {
     return forecastFromData(
-      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts, transactions, loanPaymentOverrides },
+      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
       selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
     );
-  }, [recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions]);
+  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
   const isWeekly = projection.days.length > WEEKLY_AFTER_DAYS;
@@ -273,7 +274,7 @@ const Forecasting: React.FC = () => {
     if (!pendingMove || !occurrence || !series) return undefined;
     const { toDate } = pendingMove;
     const run = (recurring: RecurringTransaction[], overrides = recurringTransactionOverrides) => projectionImpact(projection, forecastFromData(
-      { recurring, overrides, bills: allBills, accounts, transactions, loanPaymentOverrides },
+      { recurring, overrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
       selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
     ));
     const others = recurringTransactions.filter(rt => rt.id !== series.id);
@@ -879,7 +880,7 @@ const Forecasting: React.FC = () => {
           onSave={saveRecurringOverride}
           onDelete={deleteRecurringOverride}
           preview={draft => projectionImpact(projection, forecastFromData(
-            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, accounts, transactions, loanPaymentOverrides },
+            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
             selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
           ))}
         />

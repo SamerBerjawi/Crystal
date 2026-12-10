@@ -1,3 +1,4 @@
+import { invoiceCashAccounts } from '../utils/invoicesModel';
 import React, { useMemo, useState } from 'react';
 import { getMainCurrency, parseLocalDate, safeRound } from '../utils';
 import type { ProjectionImpact } from '../utils/forecastModel';
@@ -90,7 +91,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
       isOpen
       onClose={onClose}
       title={`Change ${o.merchant || o.description}`}
-      description={`Only the payment planned for ${longDay(o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
+      description={`Only the payment planned for ${longDay(o.invoiceId ? source.date : o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
       isDirty={isDirty}
       footer={close => (
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -115,7 +116,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
             <span>From the source:</span>
             <span className="font-medium text-ink"><Amount value={source.amount} currency={o.currency} /></span>
             <span>on {longDay(source.date)}</span>
-            {source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the weekend rule)</span>}
+            {!o.invoiceId && source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the weekend rule)</span>}
             {existing && <Badge tone="neutral">Changed{existing.updatedAt ? `, ${new Date(existing.updatedAt).toLocaleDateString()}` : ''}</Badge>}
             {isSuppressed && <Badge tone="neutral">Left out</Badge>}
             {isResolved && <Badge tone="neutral">Resolved without transaction</Badge>}
@@ -129,7 +130,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
           <AmountInput label="Expected amount" value={amount} onChange={setAmount} currency={o.currency} />
         </div>
         {o.flow !== 'move' && (
-          <Select label="Paying account" options={accountOptions({ selected: accountId })} value={accountId || null} onChange={setAccountId} placeholder="No account" />
+          <Select label={o.invoiceId ? "Receiving account" : "Paying account"} options={accountOptions({ selected: accountId }).filter(option => !o.invoiceId || invoiceCashAccounts(accounts, o.currency).some(account => account.id === option.id))} value={accountId || null} onChange={setAccountId} placeholder="No account" />
         )}
         <TextInput label="Reason (optional)" value={reason} onChange={setReason} />
         {impact && (

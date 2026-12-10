@@ -7,7 +7,7 @@ import { dailyBalanceHistory, isoMonth, lastMonths, monthLabel, monthlyBalanceHi
 import { transferPartners } from '../../utils/accountLinks';
 import { liveSeries, type Occurrence } from '../../utils/scheduleModel';
 import { mergeWarrantTaxBills } from '../../utils/forecastModel';
-import { usePreferencesSelector, useWarrantsContext } from '../../contexts/DomainProviders';
+import { useInvoicesContext, usePreferencesSelector, useWarrantsContext } from '../../contexts/DomainProviders';
 import { useScheduleContext } from '../../contexts/FinancialDataContext';
 import { useInsightsView } from '../../contexts/InsightsViewContext';
 import CardFace from '../CardFace';
@@ -177,6 +177,7 @@ const TopMerchants: React.FC<{ account: Account; own: Transaction[]; tile?: Tile
 export const CheckingLayout: React.FC<AccountPanelProps> = props => {
   const { account } = props;
   const page = useAccountPage(account, props);
+  const { invoices } = useInvoicesContext();
   const { recurringTransactions: everySeries, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
   const { warrants } = useWarrantsContext();
   const { activeGoalIds } = useInsightsView();
@@ -186,11 +187,12 @@ export const CheckingLayout: React.FC<AccountPanelProps> = props => {
     showBalanceAdjustments: props.showBalanceAdjustments,
     recurringTransactions,
     recurringTransactionOverrides,
+    invoices,
     billsAndPayments: mergeWarrantTaxBills(billsAndPayments, warrants, [], page.accounts),
     financialGoals: page.goals,
     activeGoalIds,
     loanPaymentOverrides,
-  }), [account, page.accounts, page.transactions, page.conversionRates, props.showBalanceAdjustments, recurringTransactions, recurringTransactionOverrides, billsAndPayments, warrants, page.goals, activeGoalIds, loanPaymentOverrides]);
+  }), [account, page.accounts, page.transactions, page.conversionRates, props.showBalanceAdjustments, recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices, warrants, page.goals, activeGoalIds, loanPaymentOverrides]);
   const { change } = useBalanceChange(page.todayBalance, page.amounts, 30);
   const flows = useMemo(() => monthlyFlows(page.amounts, 12), [page.amounts]);
   const current = flows[flows.length - 1];

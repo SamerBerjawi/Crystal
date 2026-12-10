@@ -1,8 +1,9 @@
-import { collectReversedTransactionIds } from './balanceEngine';
+import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
+import { invoiceCashAccounts, isIssuedReceivable } from './invoicesModel';
 import Big from 'big.js';
 import type {
   ScheduledPayment,
-  Account, BillPayment, Currency, LoanPaymentOverrides, RecurrenceFrequency, RecurringTransaction,
+  Account, BillPayment, Currency, Invoice, LoanPaymentOverrides, RecurrenceFrequency, RecurringTransaction,
   RecurringTransactionOverride, ScheduledIncomeDetails, ScheduledItem, Transaction, WeekendAdjustment,
 } from '../types';
 import {
@@ -29,6 +30,7 @@ export interface Occurrence {
   /** `sourceId|originalDate`: stable across overrides. */
   key: string;
   source: OccurrenceSource;
+  invoiceId?: string;
   sourceId: string;
   /** The date the series puts it on (before weekend rule and overrides): the key of an override. */
   originalDate: string;
@@ -73,6 +75,7 @@ export interface OccurrenceInput {
   recurring: RecurringTransaction[];
   overrides: RecurringTransactionOverride[];
   bills: BillPayment[];
+  invoices?: Invoice[];
   accounts: Account[];
   transactions: Transaction[];
   loanPaymentOverrides?: LoanPaymentOverrides;
@@ -874,8 +877,13 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     loanAlloc.allocatedTransferIds.forEach(id => preAllocatedTransferIds.add(id));
   }
 
+  const billClaims = new Set(bills.flatMap(billLinkIds));
+  const invoiceLinks = new Set((input.invoices ?? []).flatMap(invoice => invoice.linkedTransactionId ? [invoice.linkedTransactionId] : []));
+  const invoiceOwnedIds = settlementTransactions
+    .filter(tx => !billClaims.has(tx.id) && !tx.recurringSourceId && (tx.linkedInvoiceId || invoiceLinks.has(tx.id)))
+    .map(tx => tx.id);
   const { allocations } = matchPaidDetailed(out, settlementTransactions, seriesById, {
-    preAllocatedTxIds,
+    preAllocatedTxIds: new Set([...preAllocatedTxIds, ...invoiceOwnedIds]),
     preAllocatedTransferIds,
     domainReconciledSynthetic: includeSynthetic,
     accounts,
@@ -904,6 +912,63 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     }
     return o.date >= rangeFrom || o.status === 'overdue' || (o.status === 'today' && o.date < todayStr);
   });
+
+  // An invoice is a single obligation. Its override key survives edits to both document dates.
+  const invoiceDateKey = '1970-01-01';
+  const invoices = input.invoices ?? [];
+  if (invoices.length) {
+    const reversed = collectReversedTransactionIds(settlementTransactions);
+    const splitParents = collectSplitParentIds(transactions);
+    const legacyClaims = new Map<string, number>();
+    for (const invoice of invoices) {
+      const id = invoice.linkedTransactionId;
+      if (id) legacyClaims.set(id, (legacyClaims.get(id) ?? 0) + 1);
+    }
+    const invoicePayments = new Map<string, Transaction[]>();
+    const invoiceById = new Map(invoices.map(invoice => [invoice.id, invoice]));
+    const legacyOwner = new Map(invoices.filter(invoice => !!invoice.linkedTransactionId)
+      .map(invoice => [invoice.linkedTransactionId!, invoice.id]));
+    for (const tx of settlementTransactions) {
+      const ownerId = tx.linkedInvoiceId ?? (legacyClaims.get(tx.id) === 1 ? legacyOwner.get(tx.id) : undefined);
+      if (!ownerId || billClaims.has(tx.id) || tx.recurringSourceId || tx.transferId ||
+          preAllocatedTxIds.has(tx.id) || reversed.has(tx.id) || isRestatedForBalance(tx, splitParents) ||
+          tx.currency !== invoiceById.get(ownerId)?.currency) continue;
+      const payments = invoicePayments.get(ownerId) ?? [];
+      payments.push(tx);
+      invoicePayments.set(ownerId, payments);
+    }
+
+    for (const invoice of invoiceById.values()) {
+      if (!isIssuedReceivable(invoice) || !invoice.dueDate || !isCommitmentDate(invoice.dueDate) ||
+          !Number.isFinite(invoice.total) || invoice.total <= 0) continue;
+      const eligibleAccounts = invoiceCashAccounts(accounts, invoice.currency);
+      if (!eligibleAccounts.some(account => account.id === invoice.paymentAccountId)) continue;
+      const sourceId = `invoice:${invoice.id}`;
+      const key = `${sourceId}|${invoiceDateKey}`;
+      const ov = overrideMap.get(key);
+      const date = ov?.date ?? invoice.dueDate;
+      if (date > toStr) continue;
+      const sourceValues: SourceValues = { amount: invoice.total, date: invoice.dueDate, accountId: invoice.paymentAccountId };
+      const payments = invoicePayments.get(invoice.id) ?? [];
+      const gross = ov?.amount ?? invoice.total;
+      const paid = round2(Math.max(0, payments.reduce((net, tx) => safeAdd(net, tx.amount), 0)));
+      const amount = round2(Math.max(0, safeSubtract(gross, paid)));
+      const suppressed = !!ov?.suppressed;
+      const status = suppressed || ov?.isSkipped ? 'skipped' : amount <= 0.005 || ov?.manualResolution ? 'paid' : statusFor(date, todayStr);
+      if (status === 'paid' && date < rangeFrom) continue;
+      kept.push({
+        key, source: 'bill', sourceId, invoiceId: invoice.id, originalDate: invoiceDateKey, date, amount,
+        currency: invoice.currency, flow: 'in', type: 'deposit',
+        description: `${invoice.number} · ${invoice.entityName}`,
+        accountId: eligibleAccounts.some(account => account.id === ov?.accountId) ? ov?.accountId : invoice.paymentAccountId,
+        status, isReadOnly: true, isOverride: !!ov, sourceValues,
+        originalAmount: gross, allocatedAmount: Math.min(gross, paid),
+        matchedTransactionId: payments.at(-1)?.id,
+        suppressed, manualResolution: ov?.manualResolution, override: ov,
+        conflicts: ov ? overrideConflicts(ov, sourceValues) : undefined,
+      });
+    }
+  }
 
   return kept.sort(compareOccurrences);
 };

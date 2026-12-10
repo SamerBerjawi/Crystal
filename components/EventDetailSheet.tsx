@@ -59,7 +59,7 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
       isOpen
       onClose={onClose}
       title={o.merchant || o.description}
-      description={`${d.sourceLabel}, ${d.certainty === 'contractual' ? 'set by the contract or account' : 'planned by you'}`}
+      description={o.invoiceId ? d.sourceLabel : `${d.sourceLabel}, ${d.certainty === 'contractual' ? 'set by the contract or account' : 'planned by you'}`}
       footer={
         <div className="flex flex-wrap gap-2">
           {onPost && !isClosed && !o.isReadOnly && <Button onPress={() => onPost(o)}>Post payment</Button>}

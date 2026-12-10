@@ -1,3 +1,4 @@
+import { useInvoicesContext } from '../contexts/DomainProviders';
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Suggestion } from '../hooks/useTransactionMatcher';
@@ -107,6 +108,7 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   const { activeGoalIds } = useInsightsView();
   const { recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
   const today = useLocalDate();
+  const { invoices } = useInvoicesContext();
   const impacts = useMemo(() => {
     const results = new Map<string, ProjectionImpact>();
     if (!isOpen || !review.billMatches.length) return results;
@@ -114,7 +116,7 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
     if (!selected.length) return results;
     const data: ForecastData = {
       accounts, transactions, recurring: recurringTransactions, overrides: recurringTransactionOverrides,
-      bills: billsAndPayments, loanPaymentOverrides,
+      bills: billsAndPayments, invoices, loanPaymentOverrides,
     };
     const end = horizonEnd('1Y', today);
     const project = (input: ForecastData) => forecastFromData(
@@ -125,7 +127,7 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
     for (const match of review.billMatches) results.set(match.id, previewBillMatch(match, data, today, before, project));
     return results;
   }, [isOpen, review.billMatches, accounts, transactions, recurringTransactions, recurringTransactionOverrides,
-    billsAndPayments, loanPaymentOverrides, warrants, financialGoals, activeGoalIds, today]);
+    billsAndPayments, invoices, loanPaymentOverrides, warrants, financialGoals, activeGoalIds, today]);
 
   const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts]);
 

@@ -62,9 +62,9 @@ export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string)
             : o.status === 'overdue' ? 'overdue'
               : 'open';
   return {
-    sourceLabel: isTax(o) ? 'Tax payment term' : SOURCE_LABEL[o.source],
+    sourceLabel: o.invoiceId ? 'Issued invoice' : isTax(o) ? 'Tax payment term' : SOURCE_LABEL[o.source],
     incomeKind: income?.kind,
-    certainty: income?.conditional ? 'conditional' : isTax(o) || o.source === 'loan' || o.source === 'card' || o.source === 'property' ? 'contractual' : 'scheduled',
+    certainty: income?.conditional ? 'conditional' : isTax(o) || o.invoiceId || o.source === 'loan' || o.source === 'card' || o.source === 'property' ? 'contractual' : 'scheduled',
     status,
     dates,
     sourceAmount: o.sourceValues?.amount ?? o.originalAmount ?? o.amount,

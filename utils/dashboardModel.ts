@@ -1,3 +1,4 @@
+import type { Invoice } from '../types';
 import {
   Account,
   AccountType,
@@ -210,6 +211,7 @@ export const computeDashboardForecast = (params: {
   warrants: Warrant[];
   recurringTransactionOverrides: RecurringTransactionOverride[];
   forecastDuration: ForecastDuration;
+  invoices?: Invoice[];
 }) => {
   const {
     accounts,
@@ -223,6 +225,7 @@ export const computeDashboardForecast = (params: {
     warrants,
     recurringTransactionOverrides,
     forecastDuration,
+    invoices,
   } = params;
 
   const projectionEndDate = new Date();
@@ -248,6 +251,7 @@ export const computeDashboardForecast = (params: {
     {
       recurring: recurringTransactions,
       overrides: recurringTransactionOverrides,
+      invoices,
       bills: mergeWarrantTaxBills(billsAndPayments, warrants, selectedAccounts, accounts),
       accounts,
       transactions,

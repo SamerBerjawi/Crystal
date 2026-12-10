@@ -28,7 +28,7 @@ import { MerchantLogo } from '../components/EntityIcon';
 import { AccountLogo } from '../components/AccountCard';
 import { cn } from '../lib/utils';
 import { useInsightsView } from '../contexts/InsightsViewContext';
-import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useInvoicesContext, useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, defaultForecastAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
@@ -132,20 +132,21 @@ const SchedulePage: React.FC = () => {
     return monthStart < today ? monthStart : today;
   }, [month, today]);
 
+  const { invoices } = useInvoicesContext();
   const allBills = useMemo<BillPayment[]>(
     () => mergeWarrantTaxBills(billsAndPayments, warrants, [], accounts),
     [billsAndPayments, warrants, accounts],
   );
 
   const occurrences = useMemo(() => buildOccurrences({
-    recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts, transactions, loanPaymentOverrides,
+    recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides,
     from: rangeStart, to: rangeEnd, today, overdueDays: OVERDUE_DAYS,
-  }), [recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, rangeStart, rangeEnd, today]);
+  }), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, rangeStart, rangeEnd, today]);
 
   const commitments = useMemo(() => tab === 'commitments' ? buildCommitmentsRegister({
     recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts,
-    transactions, loanPaymentOverrides, today, to: rangeEnd,
-  }) : [], [tab, recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, today, rangeEnd]);
+    transactions, invoices, loanPaymentOverrides, today, to: rangeEnd,
+  }) : [], [tab, recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, today, rangeEnd]);
 
   const undatedCommitments = useMemo(() => tab === 'commitments'
     ? undatedBillCommitments(allBills, recurringTransactionOverrides) : [],
@@ -176,8 +177,9 @@ const SchedulePage: React.FC = () => {
     const map = new Map<string, { name: string; currency: BillPayment['currency'] }>();
     for (const rt of [...recurringTransactions, ...syntheticSeries(accounts, transactions, loanPaymentOverrides)]) map.set(rt.id, { name: rt.merchant || rt.description, currency: rt.currency });
     for (const b of allBills) map.set(b.id, { name: b.merchant || b.description, currency: b.currency });
+    for (const invoice of invoices) map.set(`invoice:${invoice.id}`, { name: invoice.number, currency: invoice.currency });
     return map;
-  }, [recurringTransactions, accounts, transactions, loanPaymentOverrides, allBills]);
+  }, [recurringTransactions, accounts, transactions, loanPaymentOverrides, allBills, invoices]);
 
   const restoreOverride = (o: typeof recurringTransactionOverrides[number]) => {
     const result = applyOccurrenceAction(o, { sourceId: o.recurringTransactionId, originalDate: o.originalDate, source: o.source ?? { amount: 0, date: o.originalDate } }, { type: 'reset', fields: ['skip', 'suppress', 'resolve'] }, new Date(), o.revision ?? 0);
@@ -191,9 +193,9 @@ const SchedulePage: React.FC = () => {
   const [scopeIds, setScopeIds] = useState<string[]>(() => defaultForecastAccounts(accounts).map(account => account.id));
   const forecastAccounts = useMemo(() => accounts.filter(account => scopeIds.includes(account.id)), [accounts, scopeIds]);
   const projection = useMemo(() => forecastFromData(
-    { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts, transactions, loanPaymentOverrides },
+    { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
     forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
-  ), [recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd]);
+  ), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd]);
   const yearDays = useMemo(() => forecastAccounts.length ? projectedCashDays(projection, HORIZON_DAYS) : [], [projection, forecastAccounts]);
   const goalDays = useMemo(() => goalEventDays(projection), [projection]);
   const selectedProjection = useMemo(() => projectedDay(projection, selected), [projection, selected]);
@@ -1054,7 +1056,7 @@ const SchedulePage: React.FC = () => {
           initialDate={formDate}
           previewSeries={editingSeries && forecastAccounts.length ? draft => previewSeriesEdit(
             recurringTransactions, draft, pendingEndedSeries, projection, recurring => forecastFromData(
-              { recurring, overrides: recurringTransactionOverrides, bills: allBills, accounts, transactions, loanPaymentOverrides },
+              { recurring, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
               forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
             ),
           ) : undefined}
@@ -1096,7 +1098,7 @@ const SchedulePage: React.FC = () => {
           onSave={saveRecurringOverride}
           onDelete={deleteRecurringOverride}
           preview={draft => projectionImpact(projection, forecastFromData(
-            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, accounts, transactions, loanPaymentOverrides },
+            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
             forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
           ))}
         />

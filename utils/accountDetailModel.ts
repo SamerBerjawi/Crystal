@@ -1,3 +1,4 @@
+import type { Invoice } from '../types';
 import { assetForLoan, loansForAsset } from './accountLinks';
 import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from './balanceEngine';
 import {
@@ -1288,6 +1289,7 @@ export interface OperatingAccountOptions extends DetailModelOptions {
   recurringTransactions?: RecurringTransaction[];
   recurringTransactionOverrides?: RecurringTransactionOverride[];
   billsAndPayments?: BillPayment[];
+  invoices?: Invoice[];
   financialGoals?: FinancialGoal[];
   /** Goals counted in the forecast, as chosen on Forecast. Every goal when left out. */
   activeGoalIds?: string[];
@@ -1333,6 +1335,7 @@ export function computeOperatingAccountMetrics(
     recurring: options.recurringTransactions ?? [],
     overrides: options.recurringTransactionOverrides ?? [],
     bills: options.billsAndPayments ?? [],
+    invoices: options.invoices,
     accounts: contextAccounts,
     transactions: allTransactions,
     loanPaymentOverrides: options.loanPaymentOverrides,

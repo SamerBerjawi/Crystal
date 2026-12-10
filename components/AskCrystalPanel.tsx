@@ -6,7 +6,7 @@ import { fetchAssistantSettings, runServerAgent, serverChat, type AssistantSetti
 import { explainUnavailable, type Unavailable } from '../utils/apiError';
 import { buildAssistantTools, type AssistantData } from '../utils/assistantTools';
 import { addProposal, buildProposalTools } from '../utils/assistantProposals';
-import { useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useInvoicesContext, useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { Button, IconButton } from './ui/Actions';
 import { Badge } from './ui/Display';
@@ -112,13 +112,14 @@ const AskCrystalPanel: React.FC<AskCrystalPanelProps> = ({ isOpen, onClose, onOp
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const { budgets } = useBudgetsContext();
   const { financialGoals } = useGoalsContext();
+  const { invoices } = useInvoicesContext();
   const { recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
 
   // Read when a question is asked, so the answer uses the data as it is then, not as it was when the panel mounted.
   const dataRef = useRef<Omit<AssistantData, 'today'> | undefined>(undefined);
   dataRef.current = {
     accounts, transactions, incomeCategories, expenseCategories, budgets, recurringTransactions, recurringOverrides: recurringTransactionOverrides,
-    bills: billsAndPayments, loanPaymentOverrides, warrants, goals: financialGoals, preferences,
+    bills: billsAndPayments, invoices, loanPaymentOverrides, warrants, goals: financialGoals, preferences,
   };
 
   const [readiness, setReadiness] = useState<Readiness>('loading');
