@@ -339,11 +339,11 @@ const SchedulePage: React.FC = () => {
   };
 
   // Manual match and unlink (P2-03): stored bills keep links on the bill; a recurring payment marks the transaction.
-  // Warrant tax terms and derived card/loan payments keep their own flows.
-  const detailBill = detailItem?.source === 'bill' ? billsAndPayments.find(b => b.id === detailItem.sourceId) : undefined;
+  // Warrant tax terms use the bill adapter; card and loan payments have dedicated allocation engines.
+  const detailBill = detailItem?.source === 'bill' ? allBills.find(b => b.id === detailItem.sourceId) : undefined;
   const detailSeries = detailItem?.source === 'recurring' && !detailItem.isReadOnly ? detailItem.series : undefined;
   const detailPayments = detailItem && (detailBill || detailSeries) ? (() => {
-    const candidates = paymentCandidates(detailItem, transactions, billsAndPayments, today);
+    const candidates = paymentCandidates(detailItem, transactions, allBills, today);
     if (detailSeries) {
       if (!occurrences.some(item => item.key === detailItem.key)) return undefined;
       const series = detailSeries;

@@ -576,10 +576,10 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
         (b.status === 'unpaid' || !b.status || b.status === 'partial' || (b.status === 'paid' && billPaymentLinkIds(b).length > 0)));
     const derivedWarrantBills: Json[] = warrants.flatMap(w =>
         list(w.taxPayments)
-            .filter(tp => (tp.status === 'pending' || tp.status === 'partial' || tp.status === undefined || (tp.status === 'paid' && tp.linkedTransactionId)) && (num(tp.amount) ?? 0) > 0 && typeof tp.dueDate === 'string')
+            .filter(tp => (tp.status === 'pending' || tp.status === 'partial' || tp.status === undefined || (tp.status === 'paid' && billPaymentLinkIds(tp).length > 0)) && (num(tp.amount) ?? 0) > 0 && typeof tp.dueDate === 'string')
             .flatMap(tp => {
                 const full = Math.abs(num(tp.amount) ?? 0);
-                const hasLink = Boolean(tp.linkedTransactionId);
+                const hasLink = billPaymentLinkIds(tp).length > 0;
                 const paid = !hasLink && tp.status === 'partial' ? Math.abs(num(tp.paidAmount) ?? 0) : 0;
                 const amount = Math.max(0, full - paid);
                 if (amount <= 0.005) return [];
@@ -594,6 +594,7 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
                     currency,
                     status: tp.status === 'partial' ? 'partial' : tp.status === 'paid' ? 'paid' : 'unpaid',
                     linkedTransactionId: tp.linkedTransactionId,
+                    linkedTransactionIds: tp.linkedTransactionIds,
                     description: `${String(w.name || w.isin || 'Warrant')} tax instalment`,
                 }];
             })

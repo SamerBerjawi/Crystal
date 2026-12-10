@@ -920,6 +920,8 @@ export interface PaymentTerm {
   accountId?: string;
   resolvedDate?: string;
   linkedTransactionId?: string;
+  linkedTransactionIds?: string[]; // Additional booked installments for a warrant tax term.
+  reopeningReason?: BillPayment['reopeningReason'];
 }
 
 export interface Invoice {

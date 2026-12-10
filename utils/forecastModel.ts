@@ -861,7 +861,11 @@ export const applyWarrantTaxBillUpdate = (
         paidAmount,
         status: nextStatus,
         resolvedDate,
-        linkedTransactionId: billData.linkedTransactionId ?? (nextStatus === 'pending' ? undefined : tp.linkedTransactionId),
+        linkedTransactionId: 'linkedTransactionId' in billData
+          ? billData.linkedTransactionId : nextStatus === 'pending' ? undefined : tp.linkedTransactionId,
+        linkedTransactionIds: 'linkedTransactionIds' in billData
+          ? billData.linkedTransactionIds : nextStatus === 'pending' ? undefined : tp.linkedTransactionIds,
+        reopeningReason: nextStatus === 'paid' ? undefined : 'reopeningReason' in billData ? billData.reopeningReason : tp.reopeningReason,
       };
     });
     return { ...w, taxPayments: nextTaxPayments };
@@ -877,9 +881,9 @@ export const applyWarrantTaxBillUpdate = (
 export const warrantTaxBills = (warrants: Warrant[], _selected: Account[], accounts: Account[]): BillPayment[] => {
   return warrants.flatMap(w =>
     (w.taxPayments || [])
-      .filter(tp => (isOpenPaymentTermStatus(tp.status) || (tp.status === 'paid' && !!tp.linkedTransactionId)) && tp.amount > 0 && tp.dueDate)
+      .filter(tp => (isOpenPaymentTermStatus(tp.status) || (tp.status === 'paid' && billLinkIds(tp).length > 0)) && tp.amount > 0 && tp.dueDate)
       .flatMap(tp => {
-        const hasTxLink = !!tp.linkedTransactionId;
+        const hasTxLink = billLinkIds(tp).length > 0;
         const fullAmount = round2(Math.abs(tp.amount));
         // When transaction-backed, pass the full amount + linkedTransactionId so `buildOccurrences`
         // validates the live transaction amount (reopening or reducing cleanly if edited/deleted).
@@ -899,6 +903,8 @@ export const warrantTaxBills = (warrants: Warrant[], _selected: Account[], accou
           status: paymentTermStatusToBillStatus(tp.status ?? 'pending'),
           resolvedDate: tp.resolvedDate,
           linkedTransactionId: tp.linkedTransactionId,
+          linkedTransactionIds: tp.linkedTransactionIds,
+          reopeningReason: tp.reopeningReason,
           ...warrantTaxDenomination(tp, w, accounts),
           warrantId: w.id,
         }];
@@ -957,16 +963,15 @@ export const reconcileLinkedObligationsOnTxChange = (
     if (status !== bill.status || paidAmount !== bill.paidAmount || resolvedDate !== bill.resolvedDate || kept.length !== links.length) {
       const { linkedTransactionIds: _previous, ...rest } = bill;
       const updated: BillPayment = { ...rest, status, paidAmount, resolvedDate, linkedTransactionId: kept[0], ...(kept.length > 1 ? { linkedTransactionIds: kept.slice(1) } : {}) };
-      if (stored.has(bill)) {
-        const previousPaid = bill.status === 'paid' ? Math.abs(bill.amount) : bill.paidAmount ?? 0;
-        if (status === 'paid') updated.reopeningReason = undefined;
-        else if ((allocation?.allocatedAmount ?? 0) < previousPaid) {
-          if (links.some(id => deleted.has(id))) updated.reopeningReason = 'deleted';
-          else if (links.some(id => reversed.has(id) || byId.get(id)?.isReversed)) updated.reopeningReason = 'reversed';
-          else updated.reopeningReason = 'coverage-reduced';
-        }
-        updates.set(bill, updated);
-      } else termUpdates.set(bill.id, updated);
+      const previousPaid = bill.status === 'paid' ? Math.abs(bill.amount) : bill.paidAmount ?? 0;
+      if (status === 'paid') updated.reopeningReason = undefined;
+      else if ((allocation?.allocatedAmount ?? 0) < previousPaid) {
+        if (links.some(id => deleted.has(id))) updated.reopeningReason = 'deleted';
+        else if (links.some(id => reversed.has(id) || byId.get(id)?.isReversed)) updated.reopeningReason = 'reversed';
+        else updated.reopeningReason = 'coverage-reduced';
+      }
+      if (stored.has(bill)) updates.set(bill, updated);
+      else termUpdates.set(bill.id, updated);
     }
   }
   const nextBills = bills.map(b => updates.get(b) ?? b);
@@ -974,7 +979,7 @@ export const reconcileLinkedObligationsOnTxChange = (
     if (!w.taxPayments?.some(t => termUpdates.has(`warrant-tax-${w.id}-${t.id}`))) return w;
     return { ...w, taxPayments: w.taxPayments.map(t => {
       const b = termUpdates.get(`warrant-tax-${w.id}-${t.id}`);
-      return b ? { ...t, status: billStatusToPaymentTermStatus(b.status), paidAmount: b.paidAmount, resolvedDate: b.resolvedDate, linkedTransactionId: b.linkedTransactionId } : t;
+      return b ? { ...t, status: billStatusToPaymentTermStatus(b.status), paidAmount: b.paidAmount, resolvedDate: b.resolvedDate, linkedTransactionId: b.linkedTransactionId, linkedTransactionIds: b.linkedTransactionIds, reopeningReason: b.reopeningReason } : t;
     }) };
   });
   return { bills: nextBills, warrants: nextWarrants, billsChanged: nextBills.some((b, i) => b !== bills[i]), warrantsChanged: nextWarrants.some((w, i) => w !== warrants[i]) };
@@ -996,6 +1001,7 @@ export const archivedWarrantTaxBills = (warrants: Warrant[], accounts: Account[]
         status: paymentTermStatusToBillStatus(tp.status),
         resolvedDate: tp.resolvedDate,
         linkedTransactionId: tp.linkedTransactionId,
+        linkedTransactionIds: tp.linkedTransactionIds,
         ...warrantTaxDenomination(tp, w, accounts),
         warrantId: w.id,
       }))

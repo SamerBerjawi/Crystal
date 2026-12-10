@@ -40,6 +40,7 @@ import { applyBalanceChanges, applyTransactionChanges, planTransactionChanges } 
 import { collectCategorySubtreeNames, reassignDeletedCategoryAcrossEntities, renameCategoryAcrossEntities } from '../utils/categoryRefactor';
 import { updateActivityStreak } from '../utils/challengesModel';
 import { applyWarrantTaxBillUpdate, isOpenPaymentTermStatus, reconcileLinkedObligationsOnTxChange } from '../utils/forecastModel';
+import { billLinkIds } from '../utils/scheduleModel';
 import { planQuickBillPayment } from '../utils/manualMatch';
 
 interface UseDomainCrudHandlersParams {
@@ -744,7 +745,8 @@ export function useDomainCrudHandlers({
         status: 'paid',
         accountId: paymentAccountId,
         resolvedDate: paymentDate,
-        linkedTransactionId: paymentAccount ? txId : undefined,
+        linkedTransactionId: term.linkedTransactionId || (paymentAccount ? txId : undefined),
+        linkedTransactionIds: paymentAccount && term.linkedTransactionId ? [...billLinkIds(term).slice(1), txId] : term.linkedTransactionIds,
       }, paymentDate));
       setBillsAndPayments(prev => prev.filter(b => b.id !== billId));
       return true;

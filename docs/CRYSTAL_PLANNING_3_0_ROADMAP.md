@@ -696,3 +696,11 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `App.tsx`, `hooks/useBillNotifications.ts`, `hooks/useDomainCrudHandlers.ts`, `utils/manualMatch.ts` and `tests/unit/planning3QuickBillPayment.test.ts`. No migration.
 - The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the alert showed €60 due after a €40 payment, posted exactly one €60 transaction, and retained the earlier link and due date in the synthetic snapshot.
 - Focused check, lint, build and `npm test` passed. The test summary was 942 tests, 933 pass, 0 fail and 9 expected todos.
+
+### Phase 2 — P2-03 warrant payment links (2026-12-10)
+
+- **P2-03 IN PROGRESS.** A warrant tax term can retain additional linked payments. Calendar can match and unlink existing booked payments for those terms. The forecast, ledger reconciliation and server alerts read all saved links. Removing a linked payment reopens only the uncovered amount and records the reason.
+- Changed files are `types.ts`, `utils/forecastModel.ts`, `pages/Schedule.tsx`, `hooks/useDomainCrudHandlers.ts`, `server/src/alertRules.ts` and `tests/unit/planning3WarrantLinks.test.ts`. Additional links and the reopening reason are optional fields. No backfill or migration.
+- The focused regression failed before implementation, then verified that removing the second payment left €40 covered and recorded the deletion. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that matching the second booked payment settled the synthetic term, stored both links and created no transaction.
+- Lint, frontend build, server build and `npm test` passed. The test summary was 943 tests, 934 pass, 0 fail and 9 expected todos.
+- The separate PostgreSQL Planning suite was interrupted by the disposable backend's default registration limit. It reported 9 pass, 1 skip and 32 fail. The failures were fixture registration failures, so this run is not Phase 2 gate evidence.
