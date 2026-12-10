@@ -866,13 +866,16 @@ const SchedulePage: React.FC = () => {
               <h3 className="type-body-strong text-ink">No expected date</h3>
               <p className="type-caption text-muted">Recorded amounts without a usable date.</p>
               <ul className="divide-y divide-line">
-                {visibleUndated.slice(0, commitmentLimits.undated ?? COMMITMENT_ROWS).map(({ bill, amount }) => (
+                {visibleUndated.slice(0, commitmentLimits.undated ?? COMMITMENT_ROWS).map(({ bill, amount, occurrence }) => (
                   <li key={bill.id} className="flex items-center justify-between gap-2 py-2">
                     <div className="min-w-0">
                       <p className="type-body-strong text-ink">{bill.description}</p>
-                      <p className="type-caption text-muted">{accountName(bill.accountId) ?? 'No account assigned'}</p>
+                      <p className="type-caption text-muted">{accountName(occurrence.accountId) ?? 'No account assigned'}</p>
                     </div>
-                    <Amount value={-amount} currency={bill.currency} />
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Amount value={-amount} currency={bill.currency} />
+                      <Button variant="ghost" size="sm" onPress={() => setOverrideItem(occurrence)}>Adjust in forecast</Button>
+                    </div>
                   </li>
                 ))}
               </ul>

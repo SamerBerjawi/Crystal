@@ -36,6 +36,7 @@ const ForecastChangesList: React.FC<ForecastChangesListProps> = ({ overrides, so
         {rows.map(o => {
           const source = sourceOf(o.recurringTransactionId);
           const isInvoice = o.recurringTransactionId.startsWith('invoice:');
+          const due = isInvoice || o.source?.date === '' ? o.source?.date : o.originalDate;
           const state = !source ? 'Source no longer exists' : o.suppressed ? 'Left out' : o.manualResolution ? 'Resolved, no transaction' : 'Skipped';
           return (
             <li key={`${o.recurringTransactionId}|${o.originalDate}`} className="-mx-2 flex min-h-14 flex-wrap items-center gap-3 rounded-[var(--radius-md)] px-2 py-2.5">
@@ -46,7 +47,7 @@ const ForecastChangesList: React.FC<ForecastChangesListProps> = ({ overrides, so
                   <Badge tone={source ? 'neutral' : 'attention'}>{state}</Badge>
                 </p>
                 <p className="type-caption mt-0.5 text-muted">
-                  {isInvoice ? (o.source?.date ? `Due ${day(o.source.date)}` : 'Issued invoice') : `Due ${day(o.originalDate)}`}{o.reason ? ` · ${o.reason}` : ''}{o.updatedAt ? ` · changed ${new Date(o.updatedAt).toLocaleDateString()}` : ''}
+                  {due ? `Due ${day(due)}` : 'No due date recorded'}{o.reason ? ` · ${o.reason}` : ''}{o.updatedAt ? ` · changed ${new Date(o.updatedAt).toLocaleDateString()}` : ''}
                 </p>
               </div>
               {o.source && source && <span className="type-figure-row shrink-0 text-ink"><Amount value={isInvoice ? o.source.amount : -o.source.amount} currency={source.currency} /></span>}

@@ -1102,7 +1102,15 @@ export const undatedBillCommitments = (bills: BillPayment[], overrides: Recurrin
     const override = byKey.get([bill.id, bill.dueDate].join('|'));
     if (isCommitmentDate(override?.date || bill.dueDate) || override?.isSkipped || override?.suppressed || override?.manualResolution) return [];
     const amount = round2(safeSubtract(Math.abs(bill.amount), bill.status === 'partial' ? bill.paidAmount ?? 0 : 0));
-    return amount > 0 ? [{ bill, amount }] : [];
+    const effectiveAmount = override?.amount ?? amount;
+    if (effectiveAmount <= 0) return [];
+    const occurrence: Occurrence = {
+      key: `${bill.id}|${bill.dueDate}`, source: 'bill', sourceId: bill.id, originalDate: bill.dueDate, date: '',
+      amount: effectiveAmount, currency: bill.currency, flow: 'out', type: 'payment', description: bill.description,
+      accountId: override?.accountId || bill.accountId, status: 'upcoming', isReadOnly: false, isOverride: !!override, override, bill,
+      sourceValues: { amount, date: '', accountId: bill.accountId },
+    };
+    return [{ bill, amount: effectiveAmount, occurrence }];
   });
 };
 

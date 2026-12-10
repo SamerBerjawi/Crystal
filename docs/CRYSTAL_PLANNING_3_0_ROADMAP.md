@@ -716,3 +716,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/scheduleModel.ts` and `tests/unit/planning3DistantCommitments.test.ts`. No migration. The recurring expansion limit is unchanged.
 - The focused distant-date regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the register listed a bill and invoice five years out and search found the distant invoice.
 - Focused checks, lint, build and `npm test` passed. The test summary was 945 tests, 936 pass, 0 fail and 9 expected todos.
+
+### Phase 2 — P2-04 undated payable controls (2026-12-10)
+
+- **P2-04 IN PROGRESS.** The undated payables list opens the existing forecast-only adjustment editor. Assigning an expected date moves the remaining balance into dated commitments. The contractual date and existing ledger entries are preserved. Undated exclusions and resolutions show in Archive.
+- Changed files are `utils/scheduleModel.ts`, `pages/Schedule.tsx`, `components/RecurringOverrideModal.tsx`, `components/ForecastChangesList.tsx` and `tests/unit/planning3UndatedPayables.test.ts`. No migration.
+- The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the existing €150 remainder could be dated, the underlying bill still had no due date, and no transaction was created.
+- Focused check, lint, build and `npm test` passed. The test summary was 946 tests, 937 pass, 0 fail and 9 expected todos.

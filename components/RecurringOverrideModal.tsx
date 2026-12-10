@@ -96,7 +96,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
       isOpen
       onClose={onClose}
       title={`Change ${o.merchant || o.description}`}
-      description={o.invoiceId && !source.date ? "Set an expected date for this receivable in the forecast." : `Only the payment planned for ${longDay(o.invoiceId ? source.date : o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
+      description={!source.date ? "Set an expected date for this item in the forecast." : `Only the payment planned for ${longDay(o.invoiceId ? source.date : o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
       isDirty={isDirty}
       footer={close => (
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -121,7 +121,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
             <span>From the source:</span>
             <span className="font-medium text-ink"><Amount value={source.amount} currency={o.currency} /></span>
             <span>{source.date ? `on ${longDay(source.date)}` : 'No due date recorded'}</span>
-            {!o.invoiceId && source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the weekend rule)</span>}
+            {!o.invoiceId && source.date && source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the weekend rule)</span>}
             {existing && <Badge tone="neutral">Changed{existing.updatedAt ? `, ${new Date(existing.updatedAt).toLocaleDateString()}` : ''}</Badge>}
             {isSuppressed && <Badge tone="neutral">Left out</Badge>}
             {isResolved && <Badge tone="neutral">Resolved without transaction</Badge>}
