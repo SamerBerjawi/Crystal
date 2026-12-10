@@ -928,3 +928,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - P2-02 remains open for the canonical goal schedule and fuller edit-scope review. P2-03 still needs the full reconciliation queue integration with Accounts & Transactions and reopening evidence when a recurring receipt disappears.
 - P2-06 still needs recurring override lineage across date or cadence changes and the optional private calendar feed. The recurrence remapping decision is pending.
 - P2-07 still needs full server-side issued-invoice cash parity, including installment and reversal checks.
+
+### Phase 2 — P2-06 confirmed Calendar override remaps (2026-12-10)
+
+- **P2-06 IN PROGRESS.** The user approved previewing and confirming each remap. Calendar's This one and later flow proposes successor dates by occurrence order. Each original override requires an explicit choice before the split saves. Unconfirmed remaps stay on the original series only. Manual resolutions and amounts with a changed denomination stay with the original. Existing payments and Ledger records are preserved.
+- Changed files are `pages/Schedule.tsx`, `utils/scheduleModel.ts` and `tests/unit/planning3OverrideRemap.test.ts`. No migration. Other edit paths still need the same review, including Forecast moves. The optional private feed remains open.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, synthetic Playwright verified a monthly-to-weekly change offered shifted dates, required both decisions and carried only the confirmed suppression. The disposable PostgreSQL browser check confirmed both originals, one successor suppression and an empty Ledger in persisted data. Screenshots are under `/tmp/crystal-remap-preview/`.
+- Lint, build and `npm test` passed. The test summary was 973 tests, 965 pass, 0 fail and 8 expected todos.

@@ -206,6 +206,29 @@ const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, 
   return result;
 };
 
+/** Propose by occurrence order. The editor must obtain a separate decision for each row. */
+export function proposeSeriesOverrideRemaps(
+  prior: RecurringTransaction, splitDate: string, successor: RecurringTransaction, overrides: RecurringTransactionOverride[],
+) {
+  const relevant = overrides.filter(override => override.recurringTransactionId === prior.id && override.originalDate >= splitDate)
+    .sort((a, b) => a.originalDate.localeCompare(b.originalDate));
+  if (!relevant.length) return [];
+  const first = (series: RecurringTransaction, date: string) =>
+    iso(addDays(parseLocalDate(date), -(businessDays.closureScanPadding(series.nonBusinessDates) || 7)));
+  const last = relevant[relevant.length - 1].originalDate;
+  const lastOriginal = iso(addDays(parseLocalDate(last), businessDays.closureScanPadding(prior.nonBusinessDates) || 7));
+  const originalDates = expandSeries(prior, first(prior, splitDate), lastOriginal, new Map());
+  const indexes = new Map(originalDates.filter(row => row.originalDate >= splitDate).map((row, index) => [row.originalDate, index]));
+  const nextDates = expandSeries(successor, first(successor, successor.nextDueDate),
+    iso(addDays(parseLocalDate(successor.nextDueDate), 1827)), new Map());
+  return relevant.map(override => {
+    const index = indexes.get(override.originalDate);
+    const target = index === undefined || override.manualResolution || (override.amount !== undefined && prior.currency !== successor.currency)
+      ? undefined : nextDates[index];
+    return { override, target };
+  });
+}
+
 export interface MatchableOccurrence {
   key: string;
   source?: OccurrenceSource;

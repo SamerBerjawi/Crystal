@@ -2,6 +2,7 @@ import { changeInvoiceTermPayment, invoiceOccurrenceId, invoicePaymentIds, invoi
 import React, { useMemo, useRef, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
+import { v4 as uuidv4 } from 'uuid';
 import type { BillPayment, RecurringTransaction, Transaction } from '../types';
 import { parseLocalDate, getMainCurrency, round2, safeAdd } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
@@ -22,7 +23,7 @@ import { TextInput, Switch } from '../components/ui/Fields';
 import Icon from '../components/ui/Icon';
 import { Menu } from '../components/ui/Menu';
 import { Amount } from '../components/ui/Money';
-import { ConfirmDialog } from '../components/ui/Overlays';
+import { ConfirmDialog, Dialog } from '../components/ui/Overlays';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { MerchantLogo } from '../components/EntityIcon';
@@ -35,7 +36,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, forecastScopeAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
 import {
   addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
-  makeConverter, postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, visibleCommitmentRows, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
+  makeConverter, postDetails, proposeSeriesOverrideRemaps, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, visibleCommitmentRows, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
 import { MultiSelect, Select } from '../components/ui/Pickers';
@@ -277,6 +278,14 @@ const SchedulePage: React.FC = () => {
     toast.success(isSkipped ? 'Skipped this one' : 'Back in the plan', { action: { label: 'Undo', onClick: () => saveRecurringOverride({ ...existing, recurringTransactionId: o.sourceId, originalDate: o.originalDate, isSkipped: !isSkipped }) } });
   };
 
+  const [remapReview, setRemapReview] = useState<{
+    prior: RecurringTransaction;
+    ended: RecurringTransaction;
+    successor: RecurringTransaction;
+    splitDate: string;
+    rows: ReturnType<typeof proposeSeriesOverrideRemaps>;
+    choices: Record<string, string>;
+  } | null>(null);
   const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
   const [goalDetail, setGoalDetail] = useState<ForecastEvent | null>(null);
   const actions: OccurrenceActions = {
@@ -444,6 +453,54 @@ const SchedulePage: React.FC = () => {
       });
     }
     setPosting(null);
+  };
+
+  const reviewFutureEdit = (data: Omit<RecurringTransaction, 'id'> & { id?: string }) => {
+    const ended = pendingEndedSeries;
+    if (!ended) {
+      saveRecurringTransaction(data);
+      return;
+    }
+    const prior = recurringTransactions.find(series => series.id === ended.id);
+    if (!ended.endDate || !prior) {
+      toast.error('The original series is unavailable. Reopen the series edit to review it.');
+      return;
+    }
+    const currentEnded = { ...prior, endDate: ended.endDate };
+    const splitDate = iso(addDays(parseLocalDate(ended.endDate), 1));
+    const successor = { ...data, id: `rec-${uuidv4()}` };
+    const rows = proposeSeriesOverrideRemaps(prior, splitDate, successor, recurringTransactionOverrides);
+    if (rows.length) {
+      setRemapReview({ prior, ended: currentEnded, successor, splitDate, rows, choices: {} });
+    } else {
+      saveRecurringTransaction(currentEnded);
+      saveRecurringTransaction(successor);
+    }
+  };
+
+  const confirmFutureEdit = () => {
+    if (!remapReview) return;
+    const { prior, ended, successor, splitDate, rows, choices } = remapReview;
+    const currentPrior = recurringTransactions.find(series => series.id === prior.id);
+    const currentRows = currentPrior && proposeSeriesOverrideRemaps(currentPrior, splitDate, successor, recurringTransactionOverrides);
+    if (JSON.stringify(currentPrior) !== JSON.stringify(prior) || JSON.stringify(currentRows) !== JSON.stringify(rows)) {
+      toast.error('The series or its overrides changed. Reopen the series edit to review the latest values.');
+      setRemapReview(null);
+      return;
+    }
+    if (rows.some(({ override }) => !choices[override.originalDate])) return;
+    saveRecurringTransaction(ended);
+    saveRecurringTransaction(successor);
+    const updatedAt = new Date().toISOString();
+    for (const { override, target } of rows) {
+      if (!target || choices[override.originalDate] !== 'carry') continue;
+      saveRecurringOverride({
+        ...override, recurringTransactionId: successor.id, originalDate: target.originalDate,
+        source: { amount: Math.abs(successor.amount), date: target.scheduledDate, accountId: successor.accountId },
+        revision: 1, updatedAt,
+      });
+    }
+    setRemapReview(null);
   };
 
   const editFuture = () => {
@@ -1086,11 +1143,7 @@ const SchedulePage: React.FC = () => {
       {formMode && (
         <RecurringTransactionModal
           onClose={() => { setFormMode(null); setEditingSeries(null); setPendingEndedSeries(null); setEditingBill(null); }}
-          onSave={data => {
-            if (pendingEndedSeries) saveRecurringTransaction(pendingEndedSeries);
-            saveRecurringTransaction(data);
-            setPendingEndedSeries(null);
-          }}
+          onSave={reviewFutureEdit}
           onSaveBill={data => {
             saveBillPayment(data);
             setPendingEndedSeries(null);
@@ -1119,6 +1172,43 @@ const SchedulePage: React.FC = () => {
           onEditFuture={editFuture}
           onEditSeries={() => { setEditingSeries(editChoice.series ?? null); setFormMode('recurring'); setEditChoice(null); }}
         />
+      )}
+
+      {remapReview && (
+        <Dialog isOpen title="Review future overrides" onClose={() => setRemapReview(null)}
+          footer={<div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" onPress={() => setRemapReview(null)}>Cancel</Button>
+            <Button isDisabled={remapReview.rows.some(({ override }) => !remapReview.choices[override.originalDate])}
+              onPress={confirmFutureEdit}>Apply series change</Button>
+          </div>}
+        >
+          <p className="type-caption mb-3 text-muted">Choose how each override applies to the new series. Existing overrides stay on the original series.</p>
+          <ul className="divide-y divide-line">
+            {remapReview.rows.map(({ override, target }) => (
+              <li key={override.originalDate} className="space-y-2 py-3">
+                <p className="type-body-strong text-ink">{shortDay(override.originalDate)}</p>
+                <div className="type-caption flex flex-wrap gap-2 text-muted">
+                  {override.suppressed && <span>Left out</span>}
+                  {override.isSkipped && <span>Skipped</span>}
+                  {override.manualResolution && <span>Resolved manually</span>}
+                  {override.amount !== undefined && <Amount value={Math.abs(override.amount)} currency={remapReview.prior.currency} />}
+                  {override.date && <span>Expected {shortDay(override.date)}</span>}
+                  {override.accountId && <span>{accountName(override.accountId) ?? 'Unavailable account'}</span>}
+                </div>
+                <Select label={`Override for ${shortDay(override.originalDate)}`} value={remapReview.choices[override.originalDate] ?? ''}
+                  placeholder="Choose what to do"
+                  options={[
+                    ...(target ? [{ id: 'carry', label: `Apply to ${shortDay(target.originalDate)}` }] : []),
+                    { id: 'keep', label: 'Keep on original series only' },
+                  ]}
+                  onChange={choice => setRemapReview(previous => previous && ({
+                    ...previous, choices: { ...previous.choices, [override.originalDate]: choice },
+                  }))}
+                />
+              </li>
+            ))}
+          </ul>
+        </Dialog>
       )}
 
       {goalDetail && <GoalEventDetailSheet event={goalDetail} accountName={accountName} onClose={() => setGoalDetail(null)} />}
