@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type { Currency, Invoice, InvoiceDirection, InvoiceItem, InvoiceStatus, InvoiceType, PaymentTerm } from '../types';
 import { CURRENCY_OPTIONS } from '../constants';
 import { round2, toLocalISOString } from '../utils';
-import { documentNumber, documentTotals, INVOICE_STATUSES, invoiceCashAccounts, invoiceInstallmentError, isIssuedReceivable, lineTotal, QUOTE_STATUSES, STATUS_LABELS } from '../utils/invoicesModel';
+import { documentNumber, documentTotals, INVOICE_STATUSES, invoiceCashAccounts, invoiceInstallmentError, invoiceTermPaymentIds, isIssuedReceivable, lineTotal, QUOTE_STATUSES, STATUS_LABELS } from '../utils/invoicesModel';
 import { parseAmountInput } from '../utils/scheduleModel';
 import { useAccountSelector, usePreferencesSelector } from '../contexts/DomainProviders';
 import { BrandMark } from './ServiceCard';
@@ -247,7 +247,7 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
             )}>
               {draft.terms.length > 0 && <ul className="divide-y divide-line">
                 {draft.terms.map((term, index) => {
-                  const editable = editableTerms && term.status === 'pending' && !term.linkedTransactionId;
+                  const editable = editableTerms && term.status === 'pending' && !invoiceTermPaymentIds(term).length;
                   return (
                     <li key={term.id} className="space-y-2 py-3">
                       {editable ? <>

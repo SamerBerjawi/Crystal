@@ -16,19 +16,19 @@ const dayGap = (a: string, b: string) => Math.abs(parseLocalDate(a).getTime() - 
  * today, within 45 days of the due date, and not already claimed by a bill or a series. Rows the engine would reject
  * (pending, reversed, transfers, adjustments, split or combined parents) are left out. Closest amount, then date.
  */
-export const paymentCandidates = (o: Occurrence, transactions: Transaction[], bills: BillPayment[], today: Date, limit = 5): Transaction[] => {
-  const isBill = o.source === 'bill' && !!o.bill;
+export const paymentCandidates = (o: Occurrence, transactions: Transaction[], bills: BillPayment[], today: Date, limit = 5, otherClaims: readonly string[] = []): Transaction[] => {
+  const isBill = o.source === 'bill' && !!(o.bill || o.invoiceTermId);
   const isSeries = o.source === 'recurring' && !!o.series && !o.isReadOnly;
   if ((!isBill && !isSeries) || o.flow === 'move') return [];
-  const claimed = new Set(bills.flatMap(billLinkIds));
-  const due = o.originalDate;
+  const claimed = new Set([...bills.flatMap(billLinkIds), ...otherClaims]);
+  const due = o.invoiceTermId ? (o.sourceValues?.date || o.date || iso(today)) : o.originalDate;
   const todayIso = iso(today);
   const wantsOut = o.flow === 'out';
   return transactions
     .filter(tx =>
       tx.accountId === o.accountId && tx.currency === o.currency && !tx.isPending && !tx.isReversed && !tx.transferId &&
       !tx.isBalanceAdjustment && !tx.isMarketAdjustment && !tx.isSplitParent && !tx.isCombinedParent &&
-      !tx.recurringSourceId && !claimed.has(tx.id) &&
+      !tx.recurringSourceId && !tx.linkedInvoiceId && (!o.invoiceTermId || !tx.parentTransactionId) && !claimed.has(tx.id) &&
       (wantsOut ? tx.type === 'expense' && tx.amount < 0 : tx.type === 'income' && tx.amount > 0) &&
       tx.date.slice(0, 10) <= todayIso && dayGap(tx.date.slice(0, 10), due) <= WINDOW_DAYS)
     .sort((a, b) => Math.abs(Math.abs(a.amount) - o.amount) - Math.abs(Math.abs(b.amount) - o.amount) || dayGap(a.date.slice(0, 10), due) - dayGap(b.date.slice(0, 10), due) || a.id.localeCompare(b.id))

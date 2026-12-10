@@ -1,6 +1,6 @@
 import businessDays from '../server/src/businessDays';
 import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
-import { invoiceCashAccounts, invoiceOccurrenceId, isIssuedReceivable } from './invoicesModel';
+import { invoiceCashAccounts, invoiceOccurrenceId, invoicePaymentIds, invoiceTermPaymentIds, isIssuedReceivable } from './invoicesModel';
 import Big from 'big.js';
 import type {
   ScheduledPayment,
@@ -32,6 +32,7 @@ export interface Occurrence {
   key: string;
   source: OccurrenceSource;
   invoiceId?: string;
+  invoiceTermId?: string;
   sourceId: string;
   /** The date the series puts it on (before weekend rule and overrides): the key of an override. */
   originalDate: string;
@@ -885,9 +886,7 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   const billClaims = new Set(bills.flatMap(billLinkIds));
   const invoiceClaims = new Map<string, Set<string>>();
   for (const invoice of input.invoices ?? []) {
-    const ids = [invoice.linkedTransactionId, ...(invoice.paymentTerms ?? []).map(term => term.linkedTransactionId)];
-    for (const id of ids) {
-      if (!id) continue;
+    for (const id of invoicePaymentIds(invoice)) {
       const owners = invoiceClaims.get(id) ?? new Set<string>();
       owners.add(invoice.id);
       invoiceClaims.set(id, owners);
@@ -965,14 +964,23 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
       const payments = invoicePayments.get(invoice.id) ?? [];
       let available = round2(Math.max(0, payments.reduce((net, tx) => safeAdd(net, tx.amount), 0)));
       const explicit = new Map<string, { amount: number; tx: Transaction }>();
+      const termClaims = new Map<string, number>();
       for (const term of termRows) {
-        if (!term.linkedTransactionId || terminal.has(term.status) ||
-            terms.filter(other => other.linkedTransactionId === term.linkedTransactionId).length !== 1) continue;
-        const tx = payments.find(row => row.id === term.linkedTransactionId);
-        if (!tx || tx.amount <= 0) continue;
-        const amount = Math.min(available, round2(term.amount), round2(tx.amount));
-        explicit.set(term.id, { amount, tx });
-        available = round2(safeSubtract(available, amount));
+        for (const id of invoiceTermPaymentIds(term)) termClaims.set(id, (termClaims.get(id) ?? 0) + 1);
+      }
+      const paymentById = new Map(payments.map(tx => [tx.id, tx]));
+      for (const term of termRows) {
+        if (terminal.has(term.status)) continue;
+        for (const id of invoiceTermPaymentIds(term)) {
+          if (termClaims.get(id) !== 1) continue;
+          const tx = paymentById.get(id);
+          if (!tx || tx.amount <= 0) continue;
+          const prior = explicit.get(term.id)?.amount ?? 0;
+          const amount = Math.min(available, Math.max(0, round2(safeSubtract(term.amount, prior))), round2(tx.amount));
+          if (amount <= 0) continue;
+          explicit.set(term.id, { amount: round2(safeAdd(prior, amount)), tx });
+          available = round2(safeSubtract(available, amount));
+        }
       }
 
       const rows: { sourceId: string; label: string; amount: number; date: string; accountId?: string; term?: PaymentTerm }[] = termRows.map(term => ({
@@ -1002,8 +1010,9 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
         const targetedAmount = targeted?.amount ?? 0;
         const general = Math.min(available, Math.max(0, round2(safeSubtract(row.amount, targetedAmount))));
         available = round2(safeSubtract(available, general));
-        const recorded = !row.term?.linkedTransactionId && row.term?.status === 'paid' ? row.amount :
-          !row.term?.linkedTransactionId && row.term?.status === 'partial' ? row.term.paidAmount ?? 0 : 0;
+        const isLinked = row.term && invoiceTermPaymentIds(row.term).length > 0;
+        const recorded = !isLinked && row.term?.status === 'paid' ? row.amount :
+          !isLinked && row.term?.status === 'partial' ? row.term.paidAmount ?? 0 : 0;
         const paid = Math.min(gross, Math.max(0, recorded, round2(safeAdd(targetedAmount, general))));
         const amount = round2(Math.max(0, safeSubtract(gross, paid)));
         const datedCash = isCommitmentDate(date) && eligibleAccounts.some(account => account.id === accountId);
@@ -1013,7 +1022,7 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
           isCommitmentDate(date) ? statusFor(date, todayStr) : 'upcoming';
         if (status === 'paid' && date < rangeFrom) continue;
         kept.push({
-          key, source: 'bill', sourceId: row.sourceId, invoiceId: invoice.id, originalDate: invoiceDateKey,
+          key, source: 'bill', sourceId: row.sourceId, invoiceId: invoice.id, invoiceTermId: row.term?.id, originalDate: invoiceDateKey,
           date: datedCash ? date : '', amount, currency: invoice.currency, flow: 'in', type: 'deposit',
           description: [invoice.number, invoice.entityName, row.label].filter(Boolean).join(' · '),
           accountId, status, isReadOnly: true, isOverride: !!ov, sourceValues,

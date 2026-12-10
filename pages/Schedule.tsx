@@ -1,5 +1,5 @@
-import { invoiceOccurrenceId } from '../utils/invoicesModel';
-import React, { useMemo, useState } from 'react';
+import { changeInvoiceTermPayment, invoiceOccurrenceId, invoicePaymentIds, invoiceTermPaymentIds } from '../utils/invoicesModel';
+import React, { useMemo, useRef, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { BillPayment, RecurringTransaction, Transaction } from '../types';
@@ -133,7 +133,9 @@ const SchedulePage: React.FC = () => {
     return monthStart < today ? monthStart : today;
   }, [month, today]);
 
-  const { invoices } = useInvoicesContext();
+  const { invoices, saveInvoice } = useInvoicesContext();
+  const latestInvoices = useRef(invoices);
+  latestInvoices.current = invoices;
   const allBills = useMemo<BillPayment[]>(
     () => mergeWarrantTaxBills(billsAndPayments, warrants, [], accounts),
     [billsAndPayments, warrants, accounts],
@@ -342,8 +344,38 @@ const SchedulePage: React.FC = () => {
   // Warrant tax terms use the bill adapter; card and loan payments have dedicated allocation engines.
   const detailBill = detailItem?.source === 'bill' ? allBills.find(b => b.id === detailItem.sourceId) : undefined;
   const detailSeries = detailItem?.source === 'recurring' && !detailItem.isReadOnly ? detailItem.series : undefined;
+  const matchedInvoice = detailItem?.invoiceId ? invoices.find(invoice => invoice.id === detailItem.invoiceId) : undefined;
+  const invoiceTerm = matchedInvoice?.paymentTerms?.find(term => term.id === detailItem?.invoiceTermId);
+  const invoiceClaims = () => invoices.flatMap(invoicePaymentIds);
+  const invoiceTermPayments = detailItem && matchedInvoice && invoiceTerm ? (() => {
+    const change = (txId: string, action: 'match' | 'unlink') => {
+      const updated = changeInvoiceTermPayment(matchedInvoice, invoiceTerm.id, txId, action);
+      if (updated === matchedInvoice) return;
+      saveInvoice(updated);
+      setDetailItem(null);
+      const savedTerm = updated.paymentTerms?.find(term => term.id === invoiceTerm.id);
+      toast.success(action === 'match' ? 'Payment matched to installment' : 'Payment unlinked from installment', {
+        action: { label: 'Undo', onClick: () => {
+          const latest = latestInvoices.current.find(invoice => invoice.id === matchedInvoice.id);
+          const currentTerm = latest?.paymentTerms?.find(term => term.id === invoiceTerm.id);
+          const receiptClaimed = action === 'unlink' && latestInvoices.current.some(invoice => invoicePaymentIds(invoice).includes(txId));
+          if (!latest || !currentTerm || receiptClaimed || JSON.stringify(currentTerm) !== JSON.stringify(savedTerm)) {
+            toast.error('The installment changed. Review its current payment links.');
+            return;
+          }
+          saveInvoice({ ...latest, paymentTerms: latest.paymentTerms?.map(term => term.id === invoiceTerm.id ? invoiceTerm : term) });
+        } },
+      });
+    };
+    return {
+      linked: invoiceTermPaymentIds(invoiceTerm).map(id => transactions.find(tx => tx.id === id)).filter((tx): tx is Transaction => !!tx),
+      candidates: paymentCandidates(detailItem, transactions, allBills, today, 5, invoiceClaims()),
+      onMatch: (txId: string) => change(txId, 'match'),
+      onUnmatch: (txId: string) => change(txId, 'unlink'),
+    };
+  })() : undefined;
   const detailPayments = detailItem && (detailBill || detailSeries) ? (() => {
-    const candidates = paymentCandidates(detailItem, transactions, allBills, today);
+    const candidates = paymentCandidates(detailItem, transactions, allBills, today, 5, invoiceClaims());
     if (detailSeries) {
       if (!occurrences.some(item => item.key === detailItem.key)) return undefined;
       const series = detailSeries;
@@ -1097,7 +1129,7 @@ const SchedulePage: React.FC = () => {
           onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
           onEditSource={o => { setDetailItem(null); actions.onEdit(o); }}
           onPost={occurrences.some(item => item.key === detailItem.key) ? o => { setDetailItem(null); setPosting(o); } : undefined}
-          payments={detailPayments}
+          payments={invoiceTermPayments ?? detailPayments}
         />
       )}
 

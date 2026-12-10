@@ -753,5 +753,13 @@ Current branch/commit and base; task status changes; reproducible test commands;
 ### Phase 2 — Current gate status (2026-12-10)
 
 - P2-01 remains complete. P2-02 through P2-07 remain in progress. The interim Planning PostgreSQL suite, the separate invoice persistence workflow, and the synthetic viewport and theme checks above are recorded individually.
-- Reconciliation work still includes the full review queue integration after Accounts & Transactions lands, per-installment invoice matching pending approval, and additional coverage for recurring reopening evidence. Multi-obligation allocation editing remains omitted by the user's decision.
+- Reconciliation work still includes the full review queue integration after Accounts & Transactions lands and additional coverage for recurring reopening evidence. Multi-obligation allocation editing remains omitted by the user's decision.
 - Further work includes comparing recurrence edit scopes, preserving overrides across regenerated or split series, canonical goal occurrence controls, the private scoped calendar feed, invoice parity in server alerts, and warrant grant validation when terms have different currencies. Account closure by itself has not been used as evidence of settlement.
+
+### Phase 2 — P2-03 invoice installment receipt matching (2026-12-10)
+
+- **P2-03 IN PROGRESS.** The user explicitly approved matching and unlinking booked receipts to individual invoice installments while preserving the original ledger amounts, dates and accounts. Calendar's installment details now offer the actions using invoice term links only. The shared forecast applies explicitly linked receipts to their term before allocating invoice-level receipts, and invoice ledger status reads all term links.
+- Candidate receipts must be booked, in the same currency and account, and available for matching. Receipts already attached to another obligation stay unavailable. Undo operates on the affected term and checks for changes or a newly claimed receipt before restoring it. Invoice-level receipts retain their existing association and allocation path.
+- Changed files are `components/InvoiceModal.tsx`, `pages/Schedule.tsx`, `utils/incomePatterns.ts`, `utils/invoicesModel.ts`, `utils/manualMatch.ts`, `utils/scheduleModel.ts` and `tests/unit/planning3InvoiceTermMatching.test.ts`. No migration.
+- The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that matching a €35 receipt changed the installment's remaining amount from €60 to €25, and unlinking restored €60. The two ledger rows kept their original amounts, dates and accounts after both actions.
+- Desktop browser Undo restored the matched remainder with the ledger fields preserved. The final lint and build passed. `npm test` finished with 951 tests, 942 pass, 0 fail and 9 expected todos.

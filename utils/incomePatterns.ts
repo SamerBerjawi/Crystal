@@ -1,3 +1,4 @@
+import { invoicePaymentIds } from './invoicesModel';
 import type { Invoice, RecurringTransaction, Transaction } from '../types';
 import { actualAnalyticsTransactions, isRestatedForAnalytics } from './balanceEngine';
 
@@ -27,9 +28,7 @@ export const suggestIncomePatterns = (
   transactions: Transaction[], recurring: RecurringTransaction[], today: string, invoices: Invoice[] = [],
 ): IncomePattern[] => {
   const planned = new Set(recurring.filter(series => series.type === 'income').map(keyFor));
-  const invoiceReceipts = new Set(invoices.flatMap(invoice => [
-    invoice.linkedTransactionId, ...(invoice.paymentTerms ?? []).map(term => term.linkedTransactionId),
-  ]));
+  const invoiceReceipts = new Set(invoices.flatMap(invoicePaymentIds));
   const groups = new Map<string, Transaction[]>();
   for (const tx of actualAnalyticsTransactions(transactions, today)) {
     if (tx.type !== 'income' || !(tx.amount > 0) || tx.transferId || tx.recurringSourceId || tx.linkedInvoiceId || invoiceReceipts.has(tx.id) ||

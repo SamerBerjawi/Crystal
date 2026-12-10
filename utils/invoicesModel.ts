@@ -20,6 +20,27 @@ export function invoiceInstallmentError(terms: Pick<PaymentTerm, 'label' | 'amou
   if (scheduled > round2(total)) return 'Installments cannot exceed the invoice total.';
 }
 
+export const invoiceTermPaymentIds = (term: Pick<PaymentTerm, 'linkedTransactionId' | 'linkedTransactionIds'>): string[] =>
+  [...new Set([term.linkedTransactionId, ...(Array.isArray(term.linkedTransactionIds) ? term.linkedTransactionIds : [])].filter((id): id is string => !!id))];
+
+export const invoicePaymentIds = (invoice: Invoice): string[] =>
+  [...new Set([invoice.linkedTransactionId, ...(invoice.paymentTerms ?? []).flatMap(invoiceTermPaymentIds)].filter((id): id is string => !!id))];
+
+export function changeInvoiceTermPayment(invoice: Invoice, termId: string, txId: string, action: 'match' | 'unlink'): Invoice {
+  if (!invoice.paymentTerms?.some(term => term.id === termId)) return invoice;
+  if (action === 'match' && invoicePaymentIds(invoice).includes(txId)) return invoice;
+  return { ...invoice, paymentTerms: invoice.paymentTerms.map(term => {
+    if (term.id !== termId) return term;
+    const before = invoiceTermPaymentIds(term);
+    if (action === 'unlink' && !before.includes(txId)) return term;
+    const links = action === 'match' ? [...before, txId] : before.filter(id => id !== txId);
+    return {
+      ...term, linkedTransactionId: links[0], linkedTransactionIds: links.length > 1 ? links.slice(1) : undefined,
+      ...(!links.length ? { status: 'pending', paidAmount: undefined, resolvedDate: undefined } : {}),
+    };
+  }) };
+}
+
 export const INVOICE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'paid', 'overdue'];
 export const QUOTE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'accepted', 'rejected'];
 export const STATUS_LABELS: Record<InvoiceStatus, string> = { draft: 'Draft', sent: 'Sent', paid: 'Paid', overdue: 'Overdue', accepted: 'Accepted', rejected: 'Rejected' };
@@ -234,13 +255,13 @@ export const buildInvoicePaymentTransaction = ({
 
 /** Only invoices marked as paid that do not yet have a linked ledger transaction can be recorded. */
 export const canRecordInvoiceInLedger = (doc: Invoice): boolean =>
-  doc.type === 'invoice' && doc.status === 'paid' && !doc.linkedTransactionId;
+  doc.type === 'invoice' && doc.status === 'paid' && !invoicePaymentIds(doc).length;
 
 /** Resolves the transaction linked to an invoice, if it exists in the ledger. */
 export const findLinkedTransaction = (doc: Invoice, transactions: Transaction[]): Transaction | undefined => {
-  if (doc.linkedTransactionId) {
-    const found = transactions.find(tx => tx.id === doc.linkedTransactionId);
-    if (found) return found;
+  for (const id of invoicePaymentIds(doc)) {
+    const linked = transactions.find(tx => tx.id === id && (!tx.linkedInvoiceId || tx.linkedInvoiceId === doc.id));
+    if (linked) return linked;
   }
   return transactions.find(tx => tx.linkedInvoiceId === doc.id);
 };
@@ -248,9 +269,9 @@ export const findLinkedTransaction = (doc: Invoice, transactions: Transaction[])
 
 /** Document status is user-entered. Settlement describes the linked ledger evidence today. */
 export function invoiceLedgerStatus(doc: Invoice, transactions: Transaction[], actualIds: Set<string>): string {
-  const links = transactions.filter(tx => tx.linkedInvoiceId === doc.id ||
-    (tx.id === doc.linkedTransactionId && !tx.linkedInvoiceId));
-  if (!links.length) return doc.linkedTransactionId ? 'Linked payment missing' : '';
+  const ids = new Set(invoicePaymentIds(doc));
+  const links = transactions.filter(tx => tx.linkedInvoiceId === doc.id || (ids.has(tx.id) && !tx.linkedInvoiceId));
+  if (!links.length) return ids.size ? 'Linked payment missing' : '';
   const booked = links.filter(tx => actualIds.has(tx.id));
   if (!booked.length) return 'No booked payment';
   if (booked.some(tx => tx.currency !== doc.currency)) return 'Check payment currency';
