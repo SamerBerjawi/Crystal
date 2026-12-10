@@ -1107,6 +1107,10 @@ export const defaultForecastAccounts = (accounts: Account[]): Account[] => {
   return primaries.length > 0 ? primaries : open.filter(account => LIQUID_ACCOUNT_TYPES.includes(account.type));
 };
 
+/** Untouched scopes follow the current accounts. Explicit choices can include an empty selection. */
+export const forecastScopeAccounts = (accounts: Account[], ids?: readonly string[]): Account[] =>
+  ids === undefined ? defaultForecastAccounts(accounts) : accounts.filter(account => account.status !== 'closed' && ids.includes(account.id));
+
 /** First visible cash movement for the selected goal in this projection. */
 export const nextGoalEvent = (events: ForecastEvent[], goalId: string): ForecastEvent | undefined => {
   let first: ForecastEvent | undefined;

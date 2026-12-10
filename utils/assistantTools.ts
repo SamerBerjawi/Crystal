@@ -6,9 +6,8 @@ import {
   calculateAccountTotals, convertCurrency, convertToMain, formatCurrency, generateSyntheticCreditCardPayments, generateSyntheticLoanPayments, generateSyntheticPropertyTransactions,
   getMainCurrency, parseLocalDate, resolveAccountBalance, round2, safeAdd, toLocalISOString,
 } from '../utils';
-import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import { netWorthHistory } from './challengesModel';
-import { biggestAhead, forecastFromData, mergeWarrantTaxBills } from './forecastModel';
+import { biggestAhead, defaultForecastAccounts, forecastFromData, mergeWarrantTaxBills } from './forecastModel';
 import { budgetAgainstActual, categoryMatches, expensesIn, groupedSpend, inScope, isCounted, type ReportFilters } from './reportsModel';
 import { computeSafeToSpend } from './safeToSpend';
 import { isDigitalOrService, serviceStatus, serviceTotals, services } from './subscriptionsModel';
@@ -154,11 +153,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
     ...generateSyntheticPropertyTransactions(accounts, today),
   ];
 
-  /** The accounts the Forecast page starts with: the primary account, or every liquid one. */
-  const forecastAccounts = () => {
-    const primary = accounts.find(account => account.isPrimary);
-    return primary ? [primary] : accounts.filter(account => account.status !== 'closed' && LIQUID_ACCOUNT_TYPES.includes(account.type));
-  };
+  const forecastAccounts = () => defaultForecastAccounts(accounts);
 
   const project = (end: Date) => {
     const selected = forecastAccounts();
@@ -418,7 +413,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
     },
     {
       name: 'forecast',
-      description: `The projected balance of the main accounts from scheduled income, bills and recurring payments (not goals): where it ends, its lowest point and the biggest items ahead. In ${currency}.`,
+      description: `The projected balance of the default Forecast accounts from scheduled income, bills, recurring payments and active goals: where it ends, its lowest point and the biggest items ahead. In ${currency}.`,
       parameters: { type: 'object', properties: { until: { type: 'string', description: 'End date YYYY-MM-DD, at most two years ahead.' }, days: { type: 'integer', description: 'Days ahead if no end date. Defaults to 60, at most 730.' } } },
       run: args => {
         let end: Date;

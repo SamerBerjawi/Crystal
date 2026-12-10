@@ -3,7 +3,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { BillPayment, RecurringTransaction, Transaction } from '../types';
-import { convertToMain, parseLocalDate, getMainCurrency, round2, safeAdd } from '../utils';
+import { parseLocalDate, getMainCurrency, round2, safeAdd } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
 import { CalendarMonth, CalendarWeek, FlowTotal, weekOf } from '../components/CalendarMonth';
 import DayBars from '../components/DayBars';
@@ -29,13 +29,13 @@ import { MerchantLogo } from '../components/EntityIcon';
 import { AccountLogo } from '../components/AccountCard';
 import { cn } from '../lib/utils';
 import { useInsightsView } from '../contexts/InsightsViewContext';
-import { useInvoicesContext, useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useInvoicesContext, useAccountsContext, usePreferencesSelector, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, defaultForecastAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
+import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, forecastScopeAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
 import {
   addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
-  postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, visibleCommitmentRows, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
+  makeConverter, postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, visibleCommitmentRows, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
 import { MultiSelect, Select } from '../components/ui/Pickers';
@@ -73,7 +73,6 @@ const STATUS_LAYERS: { id: StatusLayer; label: string }[] = [
   { id: 'skipped', label: 'Skipped or left out' },
 ];
 
-const convert = (amount: number, currency: Parameters<typeof convertToMain>[1]) => convertToMain(amount, currency);
 const longDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 const shortDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -134,6 +133,9 @@ const SchedulePage: React.FC = () => {
   }, [month, today]);
 
   const { invoices, saveInvoice } = useInvoicesContext();
+  const reportingCurrency = usePreferencesSelector(p => p.currency);
+  const conversionRates = usePreferencesSelector(p => p.conversionRates);
+  const convert = useMemo(() => makeConverter(getMainCurrency(), conversionRates), [reportingCurrency, conversionRates]);
   const latestInvoices = useRef(invoices);
   latestInvoices.current = invoices;
   const allBills = useMemo<BillPayment[]>(
@@ -166,14 +168,14 @@ const SchedulePage: React.FC = () => {
     transactions, recurringTransactions, todayStr, invoices,
   ) : [], [tab, transactions, recurringTransactions, todayStr, invoices]);
 
-  const summary = useMemo(() => summarize(occurrences, today, convert, 30, OVERDUE_DAYS), [occurrences, today]);
+  const summary = useMemo(() => summarize(occurrences, today, convert, 30, OVERDUE_DAYS), [occurrences, today, convert]);
   // The status layer only changes what the calendar shows; matching and balances use every occurrence.
   const shownOccurrences = useMemo(
     () => occurrences.filter(o => inStatusLayer(o, statusLayer) && (sourceFilter === 'all' || o.source === sourceFilter)),
     [occurrences, statusLayer, sourceFilter],
   );
-  const grid = useMemo(() => monthGrid(month.year, month.month, shownOccurrences, convert), [month, shownOccurrences]);
-  const series = useMemo(() => seriesGroups(recurringTransactions, syntheticSeries(accounts, transactions, loanPaymentOverrides), accounts, today, convert), [recurringTransactions, accounts, transactions, loanPaymentOverrides, today]);
+  const grid = useMemo(() => monthGrid(month.year, month.month, shownOccurrences, convert), [month, shownOccurrences, convert]);
+  const series = useMemo(() => seriesGroups(recurringTransactions, syntheticSeries(accounts, transactions, loanPaymentOverrides), accounts, today, convert), [recurringTransactions, accounts, transactions, loanPaymentOverrides, today, convert]);
 
   // Every source an override can point at, for the archive's "Changed in the forecast" list.
   const sourceNames = useMemo(() => {
@@ -200,12 +202,13 @@ const SchedulePage: React.FC = () => {
   };
 
   // Forecast's own engine and default account scope, so Calendar's balances, goals and booked future rows match it (P2-01).
-  const [scopeIds, setScopeIds] = useState<string[]>(() => defaultForecastAccounts(accounts).map(account => account.id));
-  const forecastAccounts = useMemo(() => accounts.filter(account => scopeIds.includes(account.id)), [accounts, scopeIds]);
+  const [accountScope, setScopeIds] = useState<string[]>();
+  const forecastAccounts = useMemo(() => forecastScopeAccounts(accounts, accountScope), [accounts, accountScope]);
+  const scopeIds = useMemo(() => forecastAccounts.map(account => account.id), [forecastAccounts]);
   const projection = useMemo(() => forecastFromData(
     { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
     forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
-  ), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd]);
+  ), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert]);
   const yearDays = useMemo(() => forecastAccounts.length ? projectedCashDays(projection, HORIZON_DAYS) : [], [projection, forecastAccounts]);
   const goalDays = useMemo(() => goalEventDays(projection), [projection]);
   const selectedProjection = useMemo(() => projectedDay(projection, selected), [projection, selected]);
@@ -228,18 +231,18 @@ const SchedulePage: React.FC = () => {
       if (group.id !== 'overdue' || overdueFilter === 'all') return group;
       return { ...group, items: group.items.filter(item => (overdueFilter === 'recurring' ? item.source === 'recurring' : item.source === 'bill')) };
     });
-  }, [occurrences, flow, sourceFilter, showSkipped, search, overdueFilter, today]);
+  }, [occurrences, flow, sourceFilter, showSkipped, search, overdueFilter, today, convert]);
 
   const selectedDay = useMemo(() => {
     const inGrid = grid.find(day => day.date === selected);
     if (inGrid) return inGrid;
     return monthGrid(parseLocalDate(selected).getFullYear(), parseLocalDate(selected).getMonth(), shownOccurrences, convert).find(day => day.date === selected)!;
-  }, [grid, selected, shownOccurrences]);
+  }, [grid, selected, shownOccurrences, convert]);
   const week = useMemo(() => {
     const date = parseLocalDate(selected);
     const pool = monthGrid(date.getFullYear(), date.getMonth(), shownOccurrences, convert);
     return weekOf(selected, pool);
-  }, [selected, shownOccurrences]);
+  }, [selected, shownOccurrences, convert]);
   const [calendarView, setCalendarView] = useState<'month' | 'week'>('month');
   // Booked and pending counts on past days of the shown days (P2-01); future-dated rows are projection events.
   const countActuals = (days: { date: string }[]) => {
@@ -252,7 +255,7 @@ const SchedulePage: React.FC = () => {
   const gridActuals = useMemo(() => countActuals(grid), [showActuals, grid, todayStr, transactions, scopeIds]);
   const weekActuals = useMemo(() => countActuals(week), [showActuals, week, todayStr, transactions, scopeIds]);
   const overdue = useMemo(() => overdueInWindow(occurrences, today, OVERDUE_DAYS), [occurrences, today]);
-  const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + convert(item.amount, item.currency), 0), [overdue]);
+  const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + convert(item.amount, item.currency), 0), [overdue, convert]);
 
   const expiredBills = useMemo(() => {
     const savedArchived = allBills.filter(bill => isArchivedPaymentTermStatus(billStatusToPaymentTermStatus(bill.status)));

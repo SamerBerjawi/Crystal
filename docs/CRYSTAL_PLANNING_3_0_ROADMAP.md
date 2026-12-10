@@ -789,3 +789,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils.ts`, `App.tsx`, `pages/Forecasting.tsx`, `tests/unit/currencies.test.ts` and `tests/unit/planning3FxCoverage.test.ts`. No migration.
 - The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that an EUR fixture using XOF reporting listed the missing reporting rate and withheld positive buffer guidance.
 - Focused checks, lint, build and `npm test` passed. The test summary was 954 tests, 945 pass, 0 fail and 9 expected todos.
+
+### Phase 1 — P1-07 live forecast scope (2026-12-10)
+
+- **P1-07 IN PROGRESS.** Calendar and Forecast follow changing open accounts while their scope is still at its default. An explicit empty selection stays empty. Closed accounts leave either scope. Ask Crystal uses the same open-primary or open-liquid default. Calendar uses the saved conversion-rate inputs and recalculates when they change.
+- Changed files are `pages/Forecasting.tsx`, `pages/Schedule.tsx`, `utils/forecastModel.ts`, `utils/assistantTools.ts`, `tests/unit/planning3LiveScope.test.ts` and `tests/unit/assistantTools.test.ts`. No migration.
+- Both focused regressions failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that Calendar and Forecast selected the open default, excluded a closed primary, and preserved an explicit empty scope. Ask Crystal scope was checked by its deterministic tool test.
+- Lint, build and `npm test` passed. The test summary was 956 tests, 947 pass, 0 fail and 9 expected todos.

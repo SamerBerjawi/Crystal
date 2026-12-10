@@ -32,7 +32,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
 import {
-  defaultForecastAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
+  forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
 import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
@@ -67,7 +67,7 @@ const Forecasting: React.FC = () => {
   } = useScheduleContext();
   const isPhone = useIsMobile();
 
-  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>(() => defaultForecastAccounts(accounts).map(account => account.id));
+  const [accountScope, setSelectedAccountIds] = useState<string[]>();
   const [range, setRange] = useState<ForecastRange>(rangeFromDuration(preferences.defaultForecastPeriod));
   const [view, setView] = useState('chart');
   const [showGoals, setShowGoals] = useState(true);
@@ -95,7 +95,8 @@ const Forecasting: React.FC = () => {
   const cushion = preferences.safeToSpendCushion ?? 0;
   const setCushion = (amount: number) => setPreferences(prev => ({ ...prev, safeToSpendCushion: Math.max(0, round2(amount)) }));
 
-  const selectedAccounts = useMemo(() => accounts.filter(account => selectedAccountIds.includes(account.id)), [accounts, selectedAccountIds]);
+  const selectedAccounts = useMemo(() => forecastScopeAccounts(accounts, accountScope), [accounts, accountScope]);
+  const selectedAccountIds = useMemo(() => selectedAccounts.map(account => account.id), [selectedAccounts]);
   const end = useMemo(() => rangeEnd(range, today), [range, today]);
 
   const { invoices } = useInvoicesContext();
