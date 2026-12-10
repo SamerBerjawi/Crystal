@@ -52,3 +52,13 @@ test('A50 money not available today: an unmatured fixed term or a notice account
     notAvailableToday({ noticeDays: 30 }, '2026-12-10'),
   ], [false, true, false, true]);
 });
+
+test('A51 only a closed account at zero can be archived', async () => {
+  const { canArchive } = await import('../../utils/accountsModel');
+  assert.deepEqual([
+    canArchive(acc({ balance: 0 })),
+    canArchive(acc({ status: 'closed', balance: 0 })),
+    canArchive(acc({ status: 'closed', balance: 120 })),
+    canArchive(acc({ status: 'closed', balance: 0, archivedOn: '2026-12-01' })),
+  ], [false, true, false, false]);
+});

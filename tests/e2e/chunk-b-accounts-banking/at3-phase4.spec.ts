@@ -13,6 +13,7 @@ const ACCOUNTS = [
   { id: 'qa-old', name: 'QA Old Savings', type: 'Savings', balance: 250, currency: 'EUR' },
   { id: 'qa-card', name: 'QA Card', type: 'Credit Card', balance: 0, currency: 'EUR', settlementAccountId: 'qa-old', creditLimit: 1000 },
   { id: 'qa-closed', name: 'QA Closed Savings', type: 'Savings', balance: 120, currency: 'EUR', status: 'closed' },
+  { id: 'qa-gone', name: 'QA Gone Savings', type: 'Savings', balance: 0, currency: 'EUR', status: 'closed' },
   { id: 'qa-joint', name: 'QA Joint Savings', type: 'Savings', balance: 1000, currency: 'EUR' },
 ];
 const TRANSACTIONS = [
@@ -181,6 +182,35 @@ test('AT-406 closing asks for the day it took effect; reopening clears it', asyn
     const old = (await serverData(user)).accounts.find((a: { id: string }) => a.id === 'qa-old');
     return [old?.status, old?.closedOn];
   }).toEqual(['open', undefined]);
+});
+
+test('AT-406 a closed account at zero can be archived and back; one with money cannot', async ({ authedPage: page, user }) => {
+  await seed(user);
+  const archivedOn = async () => (await serverData(user)).accounts.find((a: { id: string }) => a.id === 'qa-gone')?.archivedOn;
+  await goTo(page, '/accounts/qa-gone');
+  const archived = waitForSave(page);
+  await accountAction(page, /^archive$/i);
+  expect((await archived).status()).toBe(200);
+  await expect.poll(archivedOn).toBeTruthy();
+
+  await goTo(page, '/accounts');
+  await expect(page.getByRole('button', { name: /^Archived\b/ })).toBeVisible();
+
+  // Money left: it still counts, so there is nothing to archive.
+  await goTo(page, '/accounts/qa-closed');
+  await page.getByRole('button', { name: /more actions/i }).or(page.getByRole('button', { name: /^edit$/i })).first().waitFor();
+  await expect(page.getByRole('button', { name: /^archive$/i })).toHaveCount(0);
+  if (await page.getByRole('button', { name: /more actions/i }).first().isVisible()) {
+    await page.getByRole('button', { name: /more actions/i }).first().click();
+    await expect(page.getByRole('menuitem', { name: /^archive$/i })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  }
+
+  await goTo(page, '/accounts/qa-gone');
+  const back = waitForSave(page);
+  await accountAction(page, /^unarchive$/i);
+  expect((await back).status()).toBe(200);
+  await expect.poll(archivedOn).toBeUndefined();
 });
 
 test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {

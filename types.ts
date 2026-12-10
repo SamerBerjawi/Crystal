@@ -225,6 +225,8 @@ export interface Account {
   closureDetails?: AssetClosureDetails;
   /** AT-406: the day the account was closed (status 'closed'); cleared on reopen. */
   closedOn?: string;
+  /** AT-406: a closed account at zero tucked away in Archived; its history stays. Cleared on reopen. */
+  archivedOn?: string;
 }
 
 export type RecurrenceFrequency = 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';

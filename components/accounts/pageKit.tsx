@@ -1,3 +1,5 @@
+import { canArchive } from '../../utils/accountsModel';
+import { toLocalISOString } from '../../utils';
 import React from 'react';
 import type { Account, Category, DisplayTransaction, LoanPaymentOverrides, MileageLog, ScheduledPayment, Transaction } from '../../types';
 import { parseLocalDate } from '../../utils';
@@ -50,12 +52,19 @@ export const money = (value: number, account: Pick<Account, 'currency'>, tone?: 
 export const pct = (value: number, digits = 0) => `${Number.isFinite(value) ? value.toFixed(digits) : '0'}%`;
 export const daysUntil = (date: Date, today = new Date()) => Math.round((new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86_400_000);
 
+/** AT-406: Archive a closed account at zero, or bring an archived one back. */
+const archiveActions = ({ account, onSaveAccount }: AccountPanelProps): ShellAction[] => !onSaveAccount ? [] : [
+  ...(canArchive(account) ? [{ id: 'archive', label: 'Archive', icon: 'archive-02', onPress: () => onSaveAccount({ ...account, archivedOn: toLocalISOString(new Date()) }) }] : []),
+  ...(account.archivedOn ? [{ id: 'unarchive', label: 'Unarchive', icon: 'archive-02', onPress: () => onSaveAccount({ ...account, archivedOn: undefined }) }] : []),
+];
+
 export const commonActions = (props: AccountPanelProps, withAdjust = true): ShellAction[] => [
   ...(props.reviewCount && props.onOpenReview ? [{ id: 'review', label: `Review ${props.reviewCount}`, icon: 'tick-02', onPress: props.onOpenReview }] : []),
   ...(props.onAddTransfer ? [{ id: 'transfer', label: 'Transfer', icon: 'arrow-data-transfer-horizontal', onPress: props.onAddTransfer }] : []),
   ...(props.onSync ? [{ id: 'sync', label: 'Sync', icon: 'refresh', onPress: props.onSync }] : []),
   ...(props.onEditAccount ? [{ id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onPress: props.onEditAccount }] : []),
   ...(withAdjust ? [{ id: 'adjust', label: 'Adjust balance', icon: 'sliders-horizontal', onPress: props.onAdjustBalance }] : []),
+  ...archiveActions(props),
 ];
 
 export const valuationActions = (props: AccountPanelProps, closeLabel: string): ShellAction[] => {
@@ -65,6 +74,7 @@ export const valuationActions = (props: AccountPanelProps, closeLabel: string): 
     ...(props.onEditAccount ? [{ id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onPress: props.onEditAccount }] : []),
     ...(!isClosed ? [{ id: 'close', label: closeLabel, icon: 'tag-01', onPress: props.onCloseAsset }] : []),
     ...(isClosed && props.onRevertClosure ? [{ id: 'reopen', label: 'Reopen', icon: 'clock-01', onPress: props.onRevertClosure }] : []),
+    ...archiveActions(props),
   ];
 };
 

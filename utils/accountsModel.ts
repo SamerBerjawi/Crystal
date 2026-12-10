@@ -1218,6 +1218,10 @@ export const accountsToCSV = (
 
 
 /** D-AT-08: a closed account that still holds money (or still owes it) counts in net worth until it reaches zero. */
+/** AT-406: only a closed account with nothing left in it can be archived. */
+export const canArchive = (account: Pick<Account, 'status' | 'balance' | 'archivedOn'>) =>
+  account.status === 'closed' && !account.archivedOn && !isClosedWithBalance(account);
+
 export const isClosedWithBalance = (account: Pick<Account, 'status' | 'balance'>) =>
   account.status === 'closed' && Math.abs(account.balance ?? 0) >= 0.005;
 

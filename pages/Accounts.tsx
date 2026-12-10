@@ -11,7 +11,7 @@ import {
   computeAccountsHeroModel,
   computeCashSegmentNetFlow,
   getVisibleAccountsForAccountsPage,
-  isClosedWithBalance, goalReservedCash,
+  isClosedWithBalance, canArchive, goalReservedCash,
   type AccountsTab,
 } from '../utils/accountsModel';
 import AccountsListSection from '../components/AccountsListSection';
@@ -92,7 +92,8 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
     () => (activeTab === 'all' ? accounts.filter(acc => acc.status !== 'closed') : accountsInTab(openAccounts, activeTab)),
     [accounts, openAccounts, activeTab]
   );
-  const closedAccounts = useMemo(() => visibleAccounts.filter(acc => acc.status === 'closed' && !isClosedWithBalance(acc)), [visibleAccounts]);
+  const closedAccounts = useMemo(() => visibleAccounts.filter(acc => acc.status === 'closed' && !isClosedWithBalance(acc) && !acc.archivedOn), [visibleAccounts]);
+  const archivedAccounts = useMemo(() => visibleAccounts.filter(acc => acc.status === 'closed' && !isClosedWithBalance(acc) && !!acc.archivedOn), [visibleAccounts]);
   // D-AT-08: closed with money still in it (or still owed) counts in the totals and gets its own open group.
   const closedWithBalance = useMemo(() => visibleAccounts.filter(isClosedWithBalance), [visibleAccounts]);
 
@@ -190,6 +191,8 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
       { id: 'transactions', label: 'See transactions', icon: 'arrow-data-transfer-horizontal', onAction: () => onNavigateToTransactions({ accountId: account.id }) },
       { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', startsGroup: true, onAction: () => openEditModal(account) },
       { id: 'adjust', label: 'Adjust balance', icon: 'sliders-horizontal', isDisabled: isComputed, onAction: () => openAdjustModal(account) },
+      ...(canArchive(account) ? [{ id: 'archive', label: 'Archive', icon: 'archive-02', onAction: () => saveAccount({ ...account, archivedOn: toLocalISOString(new Date()) }) }] : []),
+      ...(account.archivedOn ? [{ id: 'unarchive', label: 'Unarchive', icon: 'archive-02', onAction: () => saveAccount({ ...account, archivedOn: undefined }) }] : []),
       { id: 'delete', label: 'Delete', icon: 'delete-02', isDestructive: true, startsGroup: true, onAction: () => setDeletingAccount(account) },
     ];
   };
@@ -409,6 +412,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
 
       {accountsInTab(closedWithBalance, activeTab).length > 0 && section('Closed with a balance', accountsInTab(closedWithBalance, activeTab))}
       {accountsInTab(closedAccounts, activeTab).length > 0 && section('Closed', accountsInTab(closedAccounts, activeTab), { isCollapsible: true, defaultExpanded: false })}
+      {accountsInTab(archivedAccounts, activeTab).length > 0 && section('Archived', accountsInTab(archivedAccounts, activeTab), { isCollapsible: true, defaultExpanded: false })}
     </div>
   );
 };
