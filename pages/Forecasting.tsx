@@ -8,6 +8,7 @@ import { sortAccountsByType } from '../utils/accountsModel';
 import { buildDailyBalanceDeltas } from '../utils/balanceEngine';
 import EditRecurrenceModal from '../components/EditRecurrenceModal';
 import ForecastDayPanel from '../components/ForecastDayPanel';
+import TransactionDetailModal from '../components/TransactionDetailModal';
 import ForecastHorizonChart, { type ChartLine } from '../components/ForecastHorizonChart';
 import ForecastList from '../components/ForecastList';
 import GoalScenarioModal from '../components/GoalScenarioModal';
@@ -27,7 +28,7 @@ import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useInvoicesContext, useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
-import { useCategoryContext, useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
@@ -54,6 +55,7 @@ type Pending = { event: ForecastEvent; toDate: string };
 const Forecasting: React.FC = () => {
   const { accounts } = useAccountsContext();
   const { transactions } = useTransactionsContext();
+  const { tags } = useTagsContext();
   const { warrants } = useWarrantsContext();
   const { financialGoals, saveFinancialGoal } = useGoalsContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
@@ -80,6 +82,8 @@ const Forecasting: React.FC = () => {
   const [editChoice, setEditChoice] = useState<ForecastEvent | null>(null);
   const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
   const [detailEvent, setDetailEvent] = useState<ForecastEvent | null>(null);
+  const ledgerIds = detailEvent?.ledgerTransactionIds;
+  const ledgerDetails = ledgerIds ? transactions.filter(tx => ledgerIds.includes(tx.id)) : [];
   const transactionDates = useMemo(() => new Map(transactions.map(tx => [tx.id, tx.date])), [transactions]);
   const [editingRecurring, setEditingRecurring] = useState<RecurringTransaction | null>(null);
   const [pendingEndedRecurring, setPendingEndedRecurring] = useState<RecurringTransaction | null>(null);
@@ -864,6 +868,17 @@ const Forecasting: React.FC = () => {
           />
         );
       })()}
+
+      {ledgerDetails.length > 0 && (
+        <TransactionDetailModal
+          isOpen
+          title="Booked transactions"
+          transactions={ledgerDetails}
+          accounts={accounts}
+          tags={tags}
+          onClose={() => setDetailEvent(null)}
+        />
+      )}
 
       {detailEvent?.kind === 'goal' && (
         <GoalEventDetailSheet

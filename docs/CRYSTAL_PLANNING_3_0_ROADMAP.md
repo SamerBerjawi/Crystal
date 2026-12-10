@@ -899,3 +899,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `server/src/alertRules.ts` and `tests/unit/planning3AlertOverrides.test.ts`. The focused regression reproduced a low-balance warning for a suppressed payment and then verified agreement with Forecast.
 - Playwright on port 5185 verified the corresponding Calendar register at 1440, 768 and 390 px in light and dark. The active control was present and both overridden payments were absent. This browser check did not run server notification delivery.
 - Lint, frontend build, backend build and `npm test` passed. The test summary was 969 tests, 961 pass, 0 fail and 8 expected todos. The focused case and backend compile also passed after limiting recurrence scans to the affected accounts.
+
+### Phase 2 — P2-02 future booked Ledger evidence (2026-12-10)
+
+- **P2-02 IN PROGRESS.** A future booked Forecast movement records its exact Ledger row IDs. The Forecast day panel can open the existing Ledger detail in read-only mode. Grouped transfers retain both source row IDs. Ledger data is preserved.
+- Changed files are `utils/forecastModel.ts`, `pages/Forecasting.tsx`, `components/ForecastDayPanel.tsx`, `components/ForecastList.tsx`, `components/ui/Overlays.tsx` and `tests/unit/planning3LedgerEvidence.test.ts`. Hidden-header dialogs receive the passed accessible title. No migration.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright opened the €40 future receipt and verified the detail exposed neither edit nor delete actions. The final lint, build and `npm test` passed. The test summary was 970 tests, 962 pass, 0 fail and 8 expected todos.
+- Separate disposable PostgreSQL browser verification of `chunk-d-planning/planning3.spec.ts` passed all four mortgage adjustment, restore, reset and forecast-panel cases on desktop and phone. Two opt-in screenshot cases were skipped in that run.

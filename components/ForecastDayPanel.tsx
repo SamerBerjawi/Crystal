@@ -5,11 +5,10 @@ import type { ForecastEvent } from '../utils/forecastModel';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { DateInput } from './ui/Fields';
-import Icon from './ui/Icon';
 import { Amount } from './ui/Money';
 import { SidePanel } from './ui/Overlays';
 
-const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal', ledger: 'Scheduled' };
+const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal', ledger: 'Booked' };
 
 interface ForecastDayPanelProps {
   date: string;
@@ -116,7 +115,11 @@ const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balan
                   <Button variant="secondary" onPress={() => onEdit(event)}>Edit goal</Button>
                 </div>
               ) : event.kind === 'ledger' ? (
-                <p className="type-caption mt-2 flex items-center gap-1.5 text-muted"><Icon name="info" size={16} /> A booked transaction dated ahead. Change it in Transactions.</p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {onDetails && !!event.ledgerTransactionIds?.length &&
+                    <Button variant="secondary" onPress={() => onDetails(event)}>Ledger details</Button>}
+                  <span className="type-caption text-muted">Booked for a future date</span>
+                </div>
               ) : (
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <Button variant="secondary" onPress={() => onEdit(event)}>Adjust in forecast</Button>

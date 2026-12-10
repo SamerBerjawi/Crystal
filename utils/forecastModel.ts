@@ -79,6 +79,7 @@ export interface ForecastEvent {
   balanceAfter: number;
   occurrence?: Occurrence;
   goalId?: string;
+  ledgerTransactionIds?: string[];
   /** Normalized dimensions (P1-01, ADR-001 §1). Independent: an estimate can be overdue, a contract partially paid. */
   certainty?: EventCertainty;
   lifecycle?: EventLifecycle;
@@ -309,6 +310,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
         const toLeg = group.find(item => item.type === 'income');
         push({
           key: `ledger|${tx.transferId}`,
+          ledgerTransactionIds: group.map(leg => leg.id),
           date,
           dueDate: date,
           kind: 'ledger',
@@ -329,6 +331,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
         const value = round2(convert(nativeEff, acc.currency));
         push({
           key: `ledger|${tx.id}`,
+          ledgerTransactionIds: [tx.id],
           date,
           dueDate: date,
           kind: 'ledger',
