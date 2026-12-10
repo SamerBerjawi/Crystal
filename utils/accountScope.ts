@@ -35,3 +35,14 @@ export const holdsMoney = (account: Pick<Account, 'status' | 'balance'>) =>
  */
 export const notAvailableToday = (account: Pick<Account, 'maturityDate' | 'noticeDays'>, today: string) =>
   (!!account.maturityDate && account.maturityDate > today) || (account.noticeDays ?? 0) > 0;
+
+/**
+ * AT-406: an open account that has transactions but none in the last year: the last day it moved, else null.
+ * Display only; a dormant account keeps counting and nothing changes on it.
+ */
+export const dormantSince = (account: Pick<Account, 'status'>, transactionDates: string[], today: string): string | null => {
+  if (account.status === 'closed' || transactionDates.length === 0) return null;
+  const last = transactionDates.reduce((max, date) => (date > max ? date : max)).slice(0, 10);
+  const yearAgo = `${Number(today.slice(0, 4)) - 1}${today.slice(4, 10)}`;
+  return last < yearAgo ? last : null;
+};

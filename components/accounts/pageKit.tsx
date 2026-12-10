@@ -19,7 +19,7 @@ export interface AccountPanelProps {
   onTransactionClick: (tx: DisplayTransaction) => void;
   onAddTransaction: () => void;
   /** AT-404: record a transfer out of this account. */
-  onAddTransfer?: () => void;
+  onAddTransfer?: (prefill?: { from: string; to: string; amount: number; date: string }) => void;
   /** AT-404: this account's rows waiting in the Queue, and the way there. */
   reviewCount?: number;
   onOpenReview?: () => void;
@@ -60,7 +60,7 @@ const archiveActions = ({ account, onSaveAccount }: AccountPanelProps): ShellAct
 
 export const commonActions = (props: AccountPanelProps, withAdjust = true): ShellAction[] => [
   ...(props.reviewCount && props.onOpenReview ? [{ id: 'review', label: `Review ${props.reviewCount}`, icon: 'tick-02', onPress: props.onOpenReview }] : []),
-  ...(props.onAddTransfer ? [{ id: 'transfer', label: 'Transfer', icon: 'arrow-data-transfer-horizontal', onPress: props.onAddTransfer }] : []),
+  ...(props.onAddTransfer ? [{ id: 'transfer', label: 'Transfer', icon: 'arrow-data-transfer-horizontal', onPress: () => props.onAddTransfer!() }] : []),
   ...(props.onSync ? [{ id: 'sync', label: 'Sync', icon: 'refresh', onPress: props.onSync }] : []),
   ...(props.onEditAccount ? [{ id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onPress: props.onEditAccount }] : []),
   ...(withAdjust ? [{ id: 'adjust', label: 'Adjust balance', icon: 'sliders-horizontal', onPress: props.onAdjustBalance }] : []),

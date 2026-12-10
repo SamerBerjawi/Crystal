@@ -62,3 +62,33 @@ test('A51 only a closed account at zero can be archived', async () => {
     canArchive(acc({ status: 'closed', balance: 0, archivedOn: '2026-12-01' })),
   ], [false, true, false, false]);
 });
+
+test('A52 free to use: balance less goal money, skipping locked accounts, never below zero per account', async () => {
+  const { freeToUseCash } = await import('../../utils/accountsModel');
+  const goal = (over: Record<string, unknown>) => ({ id: 'g', name: 'G', type: 'one-time', transactionType: 'expense', amount: 1000, currentAmount: 300, currency: 'EUR', ...over }) as never;
+  const accounts = [acc({ id: 'c', type: 'Checking', balance: 1000 }), acc({ id: 's', balance: 200 }), acc({ id: 't', balance: 5000, maturityDate: '2027-06-01' }), acc({ id: 'o', balance: -50 })];
+  const goals = [goal({ destinationAccountId: 'c' }), goal({ destinationAccountId: 's', currentAmount: 900 })];
+  // c: 1000-300 = 700; s: 200-200 (capped) = 0; t locked; o: overdrawn counts 0
+  assert.equal(freeToUseCash(accounts, goals, '2026-12-10'), 700);
+});
+
+test('A53 dormant: an open account with transactions but none in a year; closed or empty ones are not', async () => {
+  const { dormantSince } = await import('../../utils/accountScope');
+  assert.deepEqual([
+    dormantSince({}, ['2025-03-02', '2025-11-30T10:00:00'], '2026-12-10'),
+    dormantSince({}, ['2025-12-11'], '2026-12-10'),
+    dormantSince({}, [], '2026-12-10'),
+    dormantSince({ status: 'closed' }, ['2024-01-01'], '2026-12-10'),
+  ], ['2025-11-30', null, null, null]);
+});
+
+test('A54 transfer suggestion: only below zero, from the open same-currency cash account with the most free money, a few days early', async () => {
+  const { transferSuggestion } = await import('../../utils/accountsModel');
+  const target = acc({ id: 'c', type: 'Checking', balance: 100 });
+  const accounts = [target, acc({ id: 's1', balance: 300 }), acc({ id: 's2', balance: 2000 }), acc({ id: 'usd', balance: 9000, currency: 'USD' }), acc({ id: 'x', balance: 9000, status: 'closed' }), acc({ id: 't', balance: 9000, noticeDays: 30 })];
+  assert.equal(transferSuggestion(target, { value: 50, date: '2026-12-20' }, accounts, [], '2026-12-10'), null);
+  const s = transferSuggestion(target, { value: -250.4, date: '2026-12-20' }, accounts, [], '2026-12-10');
+  assert.deepEqual([s?.donor.id, s?.amount, s?.by], ['s2', 251, '2026-12-17']);
+  assert.equal(transferSuggestion(target, { value: -250, date: '2026-12-11' }, accounts, [], '2026-12-10')?.by, '2026-12-10', 'never in the past');
+  assert.equal(transferSuggestion(target, { value: -5000, date: '2026-12-20' }, accounts, [], '2026-12-10'), null, 'nobody can cover it');
+});

@@ -2306,3 +2306,19 @@ export const valueAfterValuationChange = (
   if (was?.date === now?.date && was?.price === now?.price) return current;
   return now ? now.price : fallback;
 };
+
+/**
+ * AT-405: a monthly interest income for the forecast, to confirm in the usual form, or null when there is no rate or
+ * one is already planned for this account (a recurring income that reads as interest), so interest is never counted twice.
+ */
+export function plannedInterestDraft(account: Account, monthlyInterest: number, recurring: readonly RecurringTransaction[], today: Date) {
+  if (!(account.apy && account.apy > 0) || monthlyInterest <= 0) return null;
+  const planned = recurring.some(rt => rt.type === 'income' && rt.accountId === account.id && /interest|yield|zinsen|intérêts|rente/i.test(`${rt.description} ${rt.category ?? ''}`));
+  if (planned) return null;
+  const first = new Date(today.getFullYear(), today.getMonth() + 1, 1);
+  const start = toLocalISOString(first);
+  return {
+    accountId: account.id, description: 'Interest', category: 'Interest', type: 'income' as const, amount: Math.round(monthlyInterest * 100) / 100,
+    currency: account.currency, frequency: 'monthly' as const, startDate: start, nextDueDate: start, weekendAdjustment: 'on' as const,
+  };
+}

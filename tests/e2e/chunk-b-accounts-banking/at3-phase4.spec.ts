@@ -14,7 +14,7 @@ const ACCOUNTS = [
   { id: 'qa-card', name: 'QA Card', type: 'Credit Card', balance: 0, currency: 'EUR', settlementAccountId: 'qa-old', creditLimit: 1000 },
   { id: 'qa-closed', name: 'QA Closed Savings', type: 'Savings', balance: 120, currency: 'EUR', status: 'closed' },
   { id: 'qa-gone', name: 'QA Gone Savings', type: 'Savings', balance: 0, currency: 'EUR', status: 'closed' },
-  { id: 'qa-joint', name: 'QA Joint Savings', type: 'Savings', balance: 1000, currency: 'EUR' },
+  { id: 'qa-joint', name: 'QA Joint Savings', type: 'Savings', balance: 1000, currency: 'EUR', apy: 2 },
 ];
 const TRANSACTIONS = [
   { id: 'qa-out', accountId: 'qa-old', date: '2026-11-02', description: 'QA move', amount: -50, currency: 'EUR', type: 'expense', category: 'Transfer', transferId: 'qa-t' },
@@ -68,6 +68,20 @@ test('AT-406 delete preview lists what goes and stays; the other side of a trans
       data.accounts.find((a: { id: string }) => a.id === 'qa-card')?.settlementAccountId ?? null,
     ];
   }).toEqual([false, false, 50, null, null]);
+
+  // Recovery: Undo in the message puts the account, its rows and every link back.
+  const restored = waitForSave(page);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  expect((await restored).status()).toBe(200);
+  await expect.poll(async () => {
+    const data = await serverData(user);
+    return [
+      data.accounts.some((a: { id: string }) => a.id === 'qa-old'),
+      data.transactions.filter((t: { accountId: string }) => t.accountId === 'qa-old').length,
+      data.transactions.find((t: { id: string }) => t.id === 'qa-in')?.transferId ?? null,
+      data.accounts.find((a: { id: string }) => a.id === 'qa-card')?.settlementAccountId ?? null,
+    ];
+  }).toEqual([true, 2, 'qa-t', 'qa-old']);
 });
 
 test('AT-401 a closed account with money left has its own group, apart from closed ones at zero', async ({ authedPage: page, user }) => {
@@ -213,11 +227,58 @@ test('AT-406 a closed account at zero can be archived and back; one with money c
   await expect.poll(archivedOn).toBeUndefined();
 });
 
+test('AT-405 plan interest adds a monthly interest income only when you save it, and only once', async ({ authedPage: page, user }) => {
+  await seed(user);
+  const planned = async () => (await serverData(user)).recurringTransactions.filter((r: { accountId: string; type: string }) => r.accountId === 'qa-joint' && r.type === 'income').length;
+  expect(await planned()).toBe(0);
+  await goTo(page, '/accounts/qa-joint');
+  await accountAction(page, /^plan interest$/i);
+  const form = page.getByRole('dialog').last();
+  await expect(form.getByRole('textbox', { name: 'Description' })).toHaveValue('Interest');
+  const saved = waitForSave(page);
+  await form.getByRole('button', { name: /^save|^add/i }).last().click();
+  expect((await saved).status()).toBe(200);
+  await expect.poll(planned).toBe(1);
+  await goTo(page, '/accounts/qa-joint');
+  await page.getByRole('button', { name: /more actions/i }).or(page.getByRole('button', { name: /^edit$/i })).first().waitFor();
+  await expect(page.getByRole('button', { name: /^plan interest$/i })).toHaveCount(0);
+});
+
+const LOW_POINT = { id: 'qa-big-bill', accountId: 'acc-checking', dueDate: '', description: 'QA big bill', amount: -14000, currency: 'EUR', type: 'payment', status: 'unpaid', category: 'Rent' };
+const inDays = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+/** A large bill in 10 days, so Checking's forecast low goes below zero. Retries if the app saved in between. */
+async function seedLowPoint(user: User) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const data = await serverData(user);
+    const res = await user.api.post('/api/data', { data: { partial: true, data: { billsAndPayments: [...(data.billsAndPayments ?? []), { ...LOW_POINT, dueDate: inDays(10) }] }, previousUpdatedAt: data.lastUpdatedAt } });
+    if (res.status() === 200) return;
+    expect(res.status(), await res.text()).toBe(409);
+  }
+  throw new Error('could not seed the low point');
+}
+
+test('AT-403 a coming low below zero suggests a transfer; nothing moves until you save it', async ({ authedPage: page, user }) => {
+  await seed(user);
+  await seedLowPoint(user);
+  const before = (await serverData(user)).transactions.length;
+  await page.reload();
+  await goTo(page, '/accounts/acc-checking');
+  const tip = page.getByText(/keeps this account above zero/);
+  await expect(tip).toBeVisible();
+  await page.getByRole('button', { name: 'Set up transfer' }).click();
+  const dialog = page.getByRole('dialog').last();
+  await expect(dialog.getByLabel(/amount/i).first()).toHaveValue(/[1-9]/);
+  await page.keyboard.press('Escape');
+  expect((await serverData(user)).transactions.length).toBe(before);
+});
+
 test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
   const dir = process.env.AT3_SHOTS;
   test.skip(!dir || (page.viewportSize()?.width ?? 0) < 1024, 'set AT3_SHOTS to a folder to capture screenshots');
   test.setTimeout(Number(process.env.AT3_SHOTS_TIMEOUT ?? 600_000));
   await seed(user);
+  await seedLowPoint(user);
   const settle = () => page.waitForTimeout(700);
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -239,6 +300,8 @@ test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
       await goTo(page, '/accounts/qa-joint'); await page.getByRole('tab', { name: 'Activity' }).click(); await page.getByText('QA unsorted').first().waitFor(); await page.getByRole('button', { name: 'Open in Ledger' }).evaluate(el => el.scrollIntoView({ block: 'center' })); await settle(); await shot('account-activity-ledger-link');
       await goTo(page, '/accounts/qa-old'); await accountAction(page, /^edit$/i); await page.getByRole('button', { name: 'Close account' }).first().click(); await page.getByLabel('Closed on', { exact: true }).last().waitFor(); await settle(); await shot('account-close-date');
       await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await settle();
+      await goTo(page, '/accounts?tab=accounts'); await page.getByText('Free to use').first().waitFor(); await settle(); await shot('accounts-cash-free');
+      await goTo(page, '/accounts/acc-checking'); await page.getByText(/keeps this account above zero/).evaluate(el => el.scrollIntoView({ block: 'center' })); await settle(); await shot('account-transfer-suggestion');
       await goTo(page, '/accounts/qa-joint'); await accountAction(page, /^review 1$/i); await page.getByLabel('Search the queue').waitFor(); await settle(); await shot('queue-from-account');
     }
   }

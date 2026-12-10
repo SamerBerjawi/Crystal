@@ -38,7 +38,7 @@ import { upsertEntity, removeEntityById } from '../utils/collection';
 import { withEditLocks } from '../utils/lockedFields';
 import { importUndo, markImportEdit } from '../utils/importReview';
 import { withRevision } from '../utils/transactionHistory';
-import { transactionsAfterAccountDelete, unlinkFromAccounts, unlinkFromBanks, unlinkFromGoals } from '../utils/accountDeletion';
+import { transactionsAfterAccountDelete, unlinkFromAccounts, unlinkFromBanks, snapshotForDelete, restoreDeletedAccount, goalLinksTo, bankLinksTo, unlinkFromGoals } from '../utils/accountDeletion';
 import { forgetDeleted, rememberDeleted } from '../utils/deletedSync';
 import { linkIssuesIntroduced } from '../utils/transactionLinks';
 import { applyBalanceChanges, applyTransactionChanges, expandDeletion, planTransactionChanges } from '../utils/transactionChanges';
@@ -314,23 +314,49 @@ export function useDomainCrudHandlers({
     const accountToDelete = accountsRef.current.find(acc => acc.id === accountId);
     if (!accountToDelete) return;
     const impactedRecurringIds = new Set(recurringTransactionsRef.current.filter(rt => rt.accountId === accountId || rt.toAccountId === accountId).map(rt => rt.id));
+    // AT-406 recovery: what this removes, for Undo. Goals and bank links are read inside their updaters (only setters reach here).
+    const snapshot = snapshotForDelete(accountId, { accounts: accountsRef.current, transactions: transactionsRef.current, recurringTransactions: recurringTransactionsRef.current, billsAndPayments: billsAndPaymentsRef.current, financialGoals: [], connections: [] })!;
     // AT-406: every link is handled on purpose (utils/accountDeletion.ts); the dialog listed them before you confirmed.
     setAccounts(prev => unlinkFromAccounts(prev.filter(acc => acc.id !== accountId), accountId));
     setTransactions(prev => transactionsAfterAccountDelete(accountId, prev));
-    setFinancialGoals(prev => unlinkFromGoals(prev, accountId));
-    setEnableBankingConnections(prev => unlinkFromBanks(prev, accountId));
+    setFinancialGoals(prev => { snapshot.goalLinks = goalLinksTo(prev, accountId); return unlinkFromGoals(prev, accountId); });
+    setEnableBankingConnections(prev => { snapshot.bankLinks = bankLinksTo(prev, accountId); return unlinkFromBanks(prev, accountId); });
     // Only an account with a symbol owns investment rows and warrants (an empty symbol used to match unrelated rows).
     const symbol = accountToDelete.symbol;
     if (symbol) {
+      snapshot.investmentTransactions = investmentTransactionsRef.current.filter(tx => tx.symbol === symbol);
+      snapshot.warrants = warrantsRef.current.filter(w => w.isin === symbol);
       setInvestmentTransactions(prev => prev.filter(tx => tx.symbol !== symbol));
       setWarrants(prev => prev.filter(w => w.isin !== symbol));
-      setManualWarrantPrices(prev => { const { [symbol]: _, ...rest } = prev; return rest; });
+      setManualWarrantPrices(prev => { snapshot.manualPrice = prev[symbol]; const { [symbol]: _, ...rest } = prev; return rest; });
     }
     setRecurringTransactions(prev => prev.filter(rt => rt.accountId !== accountId && rt.toAccountId !== accountId));
-    if (impactedRecurringIds.size > 0) { setRecurringTransactionOverrides(prev => prev.filter(override => !impactedRecurringIds.has(override.recurringTransactionId))); }
+    if (impactedRecurringIds.size > 0) { setRecurringTransactionOverrides(prev => { snapshot.overrides = prev.filter(override => impactedRecurringIds.has(override.recurringTransactionId)); return prev.filter(override => !impactedRecurringIds.has(override.recurringTransactionId)); }); }
     setBillsAndPayments(prev => prev.filter(bill => bill.accountId !== accountId));
     if (viewingAccountIdRef.current === accountId) { setViewingAccountId(null); setCurrentPage('Accounts'); }
     if (viewingHoldingSymbolRef.current === accountToDelete.symbol) { setViewingHoldingSymbol(null); setCurrentPage('Investments'); }
+    toast.success(`Deleted ${accountToDelete.name}`, {
+      duration: 15000,
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          const restore = restoreDeletedAccount(snapshot);
+          setAccounts(restore.accounts);
+          setTransactions(restore.transactions);
+          setRecurringTransactions(restore.recurringTransactions);
+          setRecurringTransactionOverrides(restore.overrides);
+          setBillsAndPayments(restore.billsAndPayments);
+          setFinancialGoals(restore.financialGoals);
+          setEnableBankingConnections(restore.connections);
+          if (symbol) {
+            setInvestmentTransactions(restore.investmentTransactions);
+            setWarrants(restore.warrants);
+            if (snapshot.manualPrice !== undefined) setManualWarrantPrices(prev => (symbol in prev ? prev : { ...prev, [symbol]: snapshot.manualPrice! }));
+          }
+          toast.success(`${accountToDelete.name} is back`);
+        },
+      },
+    });
   }, [setCurrentPage, setAccounts, setBillsAndPayments, setInvestmentTransactions, setManualWarrantPrices, setRecurringTransactionOverrides, setRecurringTransactions, setTransactions, setViewingAccountId, setViewingHoldingSymbol, setWarrants, setFinancialGoals, setEnableBankingConnections]);
 
   const handleSaveTransaction = useCallback((

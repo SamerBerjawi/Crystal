@@ -492,7 +492,7 @@ const AccountDetail: React.FC<{
                     showBalanceAdjustments={showBalanceAdjustments}
                     onTransactionClick={handleTransactionClick}
                     onAddTransaction={() => handleOpenTransactionModal()}
-                    onAddTransfer={account.status !== 'closed' ? () => { setEditingTransaction(null); setInitialModalState({ type: 'transfer', from: account.id }); setTransactionModalOpen(true); } : undefined}
+                    onAddTransfer={account.status !== 'closed' ? prefill => { setEditingTransaction(null); setInitialModalState(prefill ? { type: 'transfer', from: prefill.from, to: prefill.to, details: { amount: String(prefill.amount), date: prefill.date } } : { type: 'transfer', from: account.id }); setTransactionModalOpen(true); } : undefined}
                     reviewCount={reviewCount}
                     onOpenLedger={onNavigateToTransactions ? () => { setViewingAccountId(null); onNavigateToTransactions({ accountId: account.id }); } : undefined}
                     onOpenReview={() => { sessionStorage.setItem(REVIEW_SEARCH_KEY, `${Date.now()}|${account.name}`); setViewingAccountId(null); setCurrentPage('Transactions', 'review'); }}

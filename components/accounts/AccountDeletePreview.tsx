@@ -34,7 +34,7 @@ const AccountDeletePreview: React.FC<{ account: Account; bankLinked?: boolean }>
 
   return (
     <div className="space-y-3 type-body text-muted">
-      <p>This permanently removes the account. You can't undo it.</p>
+      <p>This removes the account. For a few seconds afterwards you can undo it from the message that appears.</p>
       <div className="rounded-[var(--radius-lg)] bg-inset p-3 space-y-2">
         <p className="flex items-center justify-between gap-3 text-ink">
           <span>Balance leaving your totals</span>

@@ -20,7 +20,7 @@ import {
 } from '../utils';
 import { computeVehicleAccountMetrics } from './accountDetailModel';
 import { formatShortDate } from './dateFormat';
-import { countsIn } from './accountScope';
+import { countsIn, notAvailableToday } from './accountScope';
 
 export interface AccountsModelOptions {
   conversionRates?: Partial<Record<Currency, number>>;
@@ -1231,6 +1231,23 @@ export const isClosedWithBalance = (account: Pick<Account, 'status' | 'balance'>
  * Groups (buckets) are counted through their own goals; switched-off goals reserve nothing. Read-only: nothing moves.
  */
 export function goalReservedCash(accounts: Account[], goals: FinancialGoal[], rates?: Record<string, number>): number {
+  const byAccount = goalReservedByAccount(accounts, goals, rates);
+  return accounts.reduce((sum, account) => safeAdd(sum, byAccount.get(account.id) ?? 0), 0);
+}
+
+/**
+ * AT-401/403: cash you can move today: each account's balance less what goals hold in it, skipping accounts whose money
+ * isn't available today (unmatured fixed term, notice). Never below zero per account. Main currency, display only.
+ */
+export function freeToUseCash(accounts: Account[], goals: FinancialGoal[], today: string, rates?: Record<string, number>): number {
+  const reserved = goalReservedByAccount(accounts, goals, rates);
+  return accounts
+    .filter(account => !notAvailableToday(account, today))
+    .reduce((sum, account) => safeAdd(sum, Math.max(0, convertToMain(account.balance, account.currency, rates) - (reserved.get(account.id) ?? 0))), 0);
+}
+
+/** What goals hold in each account, main currency, capped at what the account holds (see goalReservedCash). */
+export function goalReservedByAccount(accounts: Account[], goals: FinancialGoal[], rates?: Record<string, number>): Map<string, number> {
   const byAccount = new Map<string, number>();
   for (const goal of goals) {
     const accountId = goal.destinationAccountId || goal.paymentAccountId;
@@ -1238,9 +1255,29 @@ export function goalReservedCash(accounts: Account[], goals: FinancialGoal[], ra
     const saved = Math.max(0, Math.min(goal.currentAmount ?? 0, goal.amount));
     byAccount.set(accountId, safeAdd(byAccount.get(accountId) ?? 0, convertToMain(saved, goal.currency, rates)));
   }
-  return accounts.reduce((sum, account) => {
-    const reserved = byAccount.get(account.id) ?? 0;
-    const holds = Math.max(0, convertToMain(account.balance, account.currency, rates));
-    return safeAdd(sum, Math.min(reserved, holds));
-  }, 0);
+  return new Map(accounts.map(account => [account.id, Math.min(byAccount.get(account.id) ?? 0, Math.max(0, convertToMain(account.balance, account.currency, rates)))]));
+}
+
+export interface TransferSuggestion { donor: Account; amount: number; by: string }
+
+/**
+ * AT-403: when an account's forecast low goes below zero, the open cash account that can cover it from free money
+ * (after goals, not locked), largest free first, moving the lowest shortfall rounded up, 3 days before `lowest.date`
+ * (the caller passes the first day below zero) for transfer time.
+ * A suggestion only: nothing is created until you confirm the transfer.
+ * shortcut: same-currency donors only, add FX donors when the transfer editor prefills converted amounts.
+ */
+export function transferSuggestion(target: Account, lowest: { value: number; date: string } | null, accounts: Account[], goals: FinancialGoal[], today: string, rates?: Record<string, number>): TransferSuggestion | null {
+  if (!lowest || lowest.value >= 0) return null;
+  const amount = Math.ceil(-lowest.value);
+  const donors = accounts
+    .filter(account => account.id !== target.id && account.status !== 'closed' && account.currency === target.currency && (account.type === 'Checking' || account.type === 'Savings'))
+    .map(account => ({ account, free: freeToUseCash([account], goals, today, rates) }))
+    .filter(item => item.free >= convertToMain(amount, target.currency, rates))
+    .sort((a, b) => b.free - a.free);
+  if (!donors.length) return null;
+  const early = new Date(`${lowest.date.slice(0, 10)}T00:00:00`);
+  early.setDate(early.getDate() - 3);
+  const by = toLocalISOString(early) > today ? toLocalISOString(early) : today;
+  return { donor: donors[0].account, amount, by };
 }

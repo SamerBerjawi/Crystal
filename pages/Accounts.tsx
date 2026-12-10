@@ -11,7 +11,7 @@ import {
   computeAccountsHeroModel,
   computeCashSegmentNetFlow,
   getVisibleAccountsForAccountsPage,
-  isClosedWithBalance, canArchive, goalReservedCash,
+  isClosedWithBalance, canArchive, goalReservedCash, freeToUseCash,
   type AccountsTab,
 } from '../utils/accountsModel';
 import AccountsListSection from '../components/AccountsListSection';
@@ -122,6 +122,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
           ...(pending !== 0 ? [money('Pending, not booked', 'clock', pending, 'neutral')] : []),
           ...(reserved > 0 ? [money('Set aside for goals', 'target-01', reserved, 'teal')] : []),
           ...(locked > 0 ? [money('Not available today', 'square-lock-02', locked, 'neutral')] : []),
+          ...(reserved > 0 || locked > 0 ? [money('Free to use', 'wallet', freeToUseCash(countable, financialGoals, todayIso, conversionRates), 'positive')] : []),
           money('30-day net flow', 'chart-line-data-01', computeCashSegmentNetFlow(countable, transactions, 30, { conversionRates })),
           count('Accounts', 'bank', tabAccounts.length),
         ];
