@@ -171,9 +171,9 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       if (!needsForecast) {
         return { forecastChartData: [], lowestBalanceForecasts: [], next30Raw: { days: [], expectedIn: 0, goingOut: 0, lowest: null } };
       }
-      return computeDashboardForecast({ accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, invoices, warrants, recurringTransactionOverrides, forecastDuration });
+      return computeDashboardForecast({ accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, invoices, warrants, recurringTransactionOverrides, forecastDuration, conversionRates });
     },
-    [needsForecast, accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, invoices, warrants, recurringTransactionOverrides, forecastDuration]
+    [needsForecast, accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, invoices, warrants, recurringTransactionOverrides, forecastDuration, conversionRates]
   );
 
   const handleOpenTransactionModal = useCallback((tx?: Transaction) => {

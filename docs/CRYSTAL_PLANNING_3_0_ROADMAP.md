@@ -817,3 +817,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `utils/forecastModel.ts`, `utils/assistantTools.ts`, `pages/Forecasting.tsx` and `tests/unit/planning3MissingAccountCoverage.test.ts`. No migration.
 - The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright showed the unavailable-account warning and verified that positive buffer guidance was withheld.
 - Lint, build and `npm test` passed. The test summary was 959 tests, 950 pass, 0 fail and 9 expected todos.
+
+### Phase 1 — P1-07 Home forecast rate updates (2026-12-10)
+
+- **P1-07 IN PROGRESS.** Home's shared forecast uses the supplied exchange-rate snapshot. The widget recomputes when those preferences change. Its account selection and financial records are preserved. Cross-device refresh evidence remains open.
+- Changed files are `utils/dashboardModel.ts`, `pages/Dashboard.tsx` and `tests/unit/planning3HomeRates.test.ts`. No migration.
+- The focused regression reproduced use of the fallback rate. Playwright on port 5185 verified the Home widget showed €25 and €75 after loading the two synthetic rate snapshots at 1440, 768 and 390 px in light and dark.
+- Lint, build and `npm test` passed. The test summary was 960 tests, 951 pass, 0 fail and 9 expected todos.

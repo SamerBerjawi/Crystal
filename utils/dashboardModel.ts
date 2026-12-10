@@ -212,6 +212,7 @@ export const computeDashboardForecast = (params: {
   recurringTransactionOverrides: RecurringTransactionOverride[];
   forecastDuration: ForecastDuration;
   invoices?: Invoice[];
+  conversionRates?: Record<string, number>;
 }) => {
   const {
     accounts,
@@ -226,6 +227,7 @@ export const computeDashboardForecast = (params: {
     recurringTransactionOverrides,
     forecastDuration,
     invoices,
+    conversionRates,
   } = params;
 
   const projectionEndDate = new Date();
@@ -262,7 +264,7 @@ export const computeDashboardForecast = (params: {
     activeGoalIds,
     today,
     projectionEndDate > aYearOut ? projectionEndDate : aYearOut,
-    convertToMain
+    (amount, currency) => convertToMain(amount, currency, conversionRates),
   );
 
   const chartEnd = toLocalISOString(projectionEndDate);
