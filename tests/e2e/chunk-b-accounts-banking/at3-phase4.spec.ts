@@ -23,9 +23,11 @@ const TRANSACTIONS = [
   { id: 'qa-own', accountId: 'qa-old', date: '2026-11-03', description: 'QA interest', amount: 1.5, currency: 'EUR', type: 'income', category: 'Interest' },
 ];
 
+const GOALS = [{ id: 'qa-goal', name: 'QA Holiday', type: 'one-time', transactionType: 'expense', amount: 2000, currentAmount: 200, currency: 'EUR', date: '2027-06-01', destinationAccountId: 'qa-joint' }];
+
 async function seed(user: User) {
   const data = await serverData(user);
-  const res = await user.api.post('/api/data', { data: { partial: true, data: { accounts: [...data.accounts, ...ACCOUNTS], transactions: [...data.transactions, ...TRANSACTIONS] }, previousUpdatedAt: data.lastUpdatedAt } });
+  const res = await user.api.post('/api/data', { data: { partial: true, data: { accounts: [...data.accounts, ...ACCOUNTS], transactions: [...data.transactions, ...TRANSACTIONS], financialGoals: [...(data.financialGoals ?? []), ...GOALS] }, previousUpdatedAt: data.lastUpdatedAt } });
   expect(res.status(), await res.text()).toBe(200);
 }
 
@@ -77,7 +79,8 @@ test('AT-401 a closed account with money left has its own group, apart from clos
   // Phones list the groups instead of the split bar.
   if (await page.getByText('Where your money sits', { exact: true }).isVisible({ timeout: 3000 }).catch(() => false)) {
     const text = (await page.locator('main').innerText()).replace(/\s+/g, '');
-    const total = text.match(/Totalbalance(€[\d,]+\.\d{2})/)?.[1];
+    // The stat shows a counting-up figure, then the final one for screen readers; take the final one.
+    const total = text.match(/Totalbalance€[\d,]+\.\d{2}(€[\d,]+\.\d{2})/)?.[1];
     expect(total, 'Cash total').toBeTruthy();
     expect(text.includes(`Whereyourmoneysits${total}`), 'split total equals the Cash total').toBe(true);
   }
@@ -103,6 +106,7 @@ test('AT-402/403 separate inclusion switches and a share change only net worth; 
   }).toEqual([true, true, false, 50, 1000]);
   await goTo(page, '/accounts?tab=accounts');
   await expect(page.getByText('Pending, not booked')).toBeVisible();
+  await expect(page.getByText('Set aside for goals')).toBeVisible();
 });
 
 // Opt-in visual evidence: AT3_SHOTS=<folder>

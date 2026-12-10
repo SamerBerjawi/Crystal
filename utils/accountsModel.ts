@@ -1,7 +1,7 @@
 import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, isCorrection } from './balanceEngine';
 import { getMainCurrency } from '../utils';
 import { ASSET_TYPES, DEBT_TYPES, LIQUID_ACCOUNT_TYPES } from '../constants';
-import { Account, AccountType, Currency, LoanPaymentOverrides, Transaction } from '../types';
+import { Account, AccountType, Currency, FinancialGoal, LoanPaymentOverrides, Transaction } from '../types';
 import {
   arrayToCSV,
   calculateAccountTotals,
@@ -1220,3 +1220,23 @@ export const accountsToCSV = (
 /** D-AT-08: a closed account that still holds money (or still owes it) counts in net worth until it reaches zero. */
 export const isClosedWithBalance = (account: Pick<Account, 'status' | 'balance'>) =>
   account.status === 'closed' && Math.abs(account.balance ?? 0) >= 0.005;
+
+/**
+ * AT-403: money in these accounts already saved toward goals, in the main currency. A goal's saved amount sits in
+ * its destination account (else the one it pays from), up to the target; an account never reserves more than it holds.
+ * Groups (buckets) are counted through their own goals; switched-off goals reserve nothing. Read-only: nothing moves.
+ */
+export function goalReservedCash(accounts: Account[], goals: FinancialGoal[], rates?: Record<string, number>): number {
+  const byAccount = new Map<string, number>();
+  for (const goal of goals) {
+    const accountId = goal.destinationAccountId || goal.paymentAccountId;
+    if (goal.isBucket || goal.disabled || !accountId) continue;
+    const saved = Math.max(0, Math.min(goal.currentAmount ?? 0, goal.amount));
+    byAccount.set(accountId, safeAdd(byAccount.get(accountId) ?? 0, convertToMain(saved, goal.currency, rates)));
+  }
+  return accounts.reduce((sum, account) => {
+    const reserved = byAccount.get(account.id) ?? 0;
+    const holds = Math.max(0, convertToMain(account.balance, account.currency, rates));
+    return safeAdd(sum, Math.min(reserved, holds));
+  }, 0);
+}

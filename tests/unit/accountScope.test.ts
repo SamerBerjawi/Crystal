@@ -28,3 +28,17 @@ test('A48 a closed account with money left still counts in dashboard totals; one
   const groups = computeGlobalAssetAndLiabilityGroups([acc({ id: 'o', balance: 1000 }), acc({ id: 'c', status: 'closed', balance: 120 }), acc({ id: 'z', status: 'closed', balance: 0 })], [], {});
   assert.equal(groups.globalTotalAssets, 1120);
 });
+
+test('A49 money set aside for goals sits in its account, up to the target and never more than the account holds', async () => {
+  const { goalReservedCash } = await import('../../utils/accountsModel');
+  const goal = (over: Record<string, unknown>) => ({ id: 'g', name: 'G', type: 'one-time', transactionType: 'expense', amount: 1000, currentAmount: 300, currency: 'EUR', ...over }) as never;
+  const accounts = [acc({ id: 's', balance: 500 }), acc({ id: 'c', balance: 50 })];
+  assert.equal(goalReservedCash(accounts, [
+    goal({ destinationAccountId: 's' }),                       // 300
+    goal({ paymentAccountId: 's', currentAmount: 2000, amount: 150 }), // capped at target 150
+    goal({ destinationAccountId: 's', disabled: true }),        // off
+    goal({ destinationAccountId: 's', isBucket: true }),        // group, counted through its goals
+    goal({ destinationAccountId: 'c', currentAmount: 80 }),     // account holds only 50
+    goal({ destinationAccountId: 'elsewhere' }),                // not one of these accounts
+  ]), 500);
+});

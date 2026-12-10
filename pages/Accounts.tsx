@@ -11,7 +11,7 @@ import {
   computeAccountsHeroModel,
   computeCashSegmentNetFlow,
   getVisibleAccountsForAccountsPage,
-  isClosedWithBalance,
+  isClosedWithBalance, goalReservedCash,
   type AccountsTab,
 } from '../utils/accountsModel';
 import AccountsListSection from '../components/AccountsListSection';
@@ -22,7 +22,7 @@ import AllAccountsView from '../components/accounts/AllAccountsView';
 import { AssetsSummary, CardsSummary, LoansSummary } from '../components/accounts/HubSummaries';
 import BalanceAdjustmentModal from '../components/BalanceAdjustmentModal';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import { useScheduleContext } from '../contexts/FinancialDataContext';
+import { useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { usePreferencesSelector } from '../contexts/DomainProviders';
 import PageHeader, { type PageStat, type StatTone } from '../components/PageHeader';
 import { Button, IconButton } from '../components/ui/Actions';
@@ -65,6 +65,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
   const [viewStyle, setViewStyle] = useLocalStorage<'detailed' | 'minimal'>('crystal_accounts_view_style', 'detailed');
   const [sortBy, setSortBy] = useState<'name' | 'balance' | 'manual'>(initialSortBy);
   const { loanPaymentOverrides } = useScheduleContext();
+  const { financialGoals } = useGoalsContext();
   const preferredCurrency = usePreferencesSelector(p => (p.currency || 'EUR') as any);
   const conversionRates = usePreferencesSelector(p => p.conversionRates);
   
@@ -110,10 +111,12 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
       {
         // AT-403: card payments the bank hasn't booked yet. Not in the balance above; shown so you know they're coming.
         const cashIds = new Set(countable.map(acc => acc.id));
+        const reserved = goalReservedCash(countable, financialGoals, conversionRates);
         const pending = transactions.filter(tx => tx.isPending && cashIds.has(tx.accountId)).reduce((sum, tx) => sum + convertToMain(tx.amount, tx.currency, conversionRates), 0);
         return [
           money('Total balance', 'wallet-02', totals.netWorth),
           ...(pending !== 0 ? [money('Pending, not booked', 'clock', pending, 'neutral')] : []),
+          ...(reserved > 0 ? [money('Set aside for goals', 'target-01', reserved, 'teal')] : []),
           money('30-day net flow', 'chart-line-data-01', computeCashSegmentNetFlow(countable, transactions, 30, { conversionRates })),
           count('Accounts', 'bank', tabAccounts.length),
         ];
@@ -128,7 +131,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
         return [count('Cards', 'credit-card', tabAccounts.length, 'teal'), money('Owed on credit', 'coins-01', Math.abs(owed), 'rose')];
       }
     }
-  }, [tabAccounts, closedWithBalance, activeTab, analyticsTransactions, loanPaymentOverrides, transactions, conversionRates, preferredCurrency]);
+  }, [tabAccounts, closedWithBalance, activeTab, analyticsTransactions, loanPaymentOverrides, transactions, conversionRates, preferredCurrency, financialGoals]);
 
   const transactionsByAccount = useMemo(() => transactions.reduce((acc, transaction) => {
     (acc[transaction.accountId] = acc[transaction.accountId] || []).push(transaction);
