@@ -124,6 +124,8 @@ export interface Projection {
   startByAccount: Record<string, number>;
   days: ForecastDay[];
   events: ForecastEvent[];
+  /** Account references missing from the source data for otherwise eligible commitments. */
+  missingCommitmentAccountIds?: string[];
   /** Open overdue obligations outside the active overdue lookback window, preserved for explicit disclosure (AUD-004). */
   excludedOverdueOccurrences?: Occurrence[];
   /** Set when the requested end lies past MAX_HORIZON_DAYS; the walk stops there instead of silently (P1-06). */
@@ -215,6 +217,7 @@ export const goalMovements = (g: FinancialGoal, today: Date, end: Date): GoalMov
 
 export interface ProjectInput {
   accounts: Account[];
+  knownAccountIds?: ReadonlySet<string>;
   /** Today's balance of each selected account, display currency. */
   startBalances: Record<string, number>;
   occurrences: Occurrence[];
@@ -241,6 +244,8 @@ export const projectBalances = (input: ProjectInput): Projection => {
   const selected = new Set(accounts.map(a => a.id));
   const todayStr = iso(today);
   const endStr = iso(end);
+  const capStr = iso(addDays(today, MAX_HORIZON_DAYS));
+  const walkEnd = endStr > capStr ? capStr : endStr;
   const byDate = new Map<string, Omit<ForecastEvent, 'balanceAfter'>[]>();
   const push = (e: Omit<ForecastEvent, 'balanceAfter'>) => {
     if (e.legs.length === 0) return;
@@ -328,6 +333,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
   // Occurrences from the Schedule engine, honoring explicit overdue policy and domain-aware loan/lending legs (FIX-006).
   const overdueLookback = iso(addDays(today, -overdueLookbackDays));
   const excludedOverdueOccurrences: Occurrence[] = [];
+  const missingCommitmentAccounts = new Set<string>();
   for (const o of occurrences) {
     if (!isOpen(o)) continue;
     if (assumptions.excludeConditionalIncome && scheduledIncomeDetails(o)?.conditional) continue;
@@ -341,6 +347,11 @@ export const projectBalances = (input: ProjectInput): Projection => {
     }
     const effectiveOccAmount = o.amount;
     if (effectiveOccAmount <= 0.005) continue;
+    if (input.knownAccountIds && o.date <= walkEnd) {
+      for (const id of [o.accountId, o.toAccountId]) {
+        if (id && id !== 'external' && !input.knownAccountIds.has(id)) missingCommitmentAccounts.add(id);
+      }
+    }
     const date = isOverdue ? todayStr : o.date;
     const base = convert(effectiveOccAmount, o.currency);
     const legs: { accountId: string | null; amount: number }[] = [];
@@ -420,8 +431,6 @@ export const projectBalances = (input: ProjectInput): Projection => {
   const marketDaily = assumptions.marketReturn ? Math.pow(1 + assumptions.marketReturn / 100, 1 / 365) - 1 : 0;
   const days: ForecastDay[] = [];
   const events: ForecastEvent[] = [];
-  const capStr = iso(addDays(today, MAX_HORIZON_DAYS));
-  const walkEnd = endStr > capStr ? capStr : endStr;
   for (let d = new Date(today); iso(d) <= walkEnd; d = addDays(d, 1)) {
     const date = iso(d);
     // Growth after today: market return on investments, APY on savings and pensions (classic behaviour).
@@ -455,7 +464,8 @@ export const projectBalances = (input: ProjectInput): Projection => {
     }
     days.push({ date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents, unassigned, valuation, cash: round2(total - valuation) });
   }
-  return { start, startByAccount, days, events, excludedOverdueOccurrences, unassigned, valuation, ...(endStr > capStr ? { truncatedAt: capStr } : {}) };
+  return { start, startByAccount, days, events, excludedOverdueOccurrences, unassigned, valuation,
+    ...(missingCommitmentAccounts.size ? { missingCommitmentAccountIds: [...missingCommitmentAccounts].sort() } : {}), ...(endStr > capStr ? { truncatedAt: capStr } : {}) };
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1087,6 +1097,7 @@ export const forecastFromData = (
   const overdueDays = options?.overduePolicy === 'all' ? 3650 : (options?.overdueLookbackDays ?? OVERDUE_DAYS);
   return projectBalances({
     accounts: selected,
+    knownAccountIds: new Set(data.accounts.map(account => account.id)),
     startBalances,
     occurrences: buildOccurrences({ ...data, from: today, to: parseLocalDate(matchEnd), today, overdueDays, settlementThrough }),
     futureTransactions,

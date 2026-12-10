@@ -810,3 +810,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `components/EventDetailSheet.tsx`, `pages/Trips.tsx`, `utils/eventDetail.ts` and `tests/unit/planning3TripSource.test.ts`. No migration.
 - The focused test failed before implementation. Playwright on port 5185 opened the linked older Lille trip, with a newer Paris trip also present, at 1440, 768 and 390 px in light and dark.
 - Lint, build and `npm test` passed. The test summary was 958 tests, 949 pass, 0 fail and 9 expected todos.
+
+### Phase 1 — P1-02 unavailable funding accounts (2026-12-10)
+
+- **P1-02 IN PROGRESS.** The shared projection reports unavailable account references among eligible scheduled commitments. A known account outside the selected scope remains a valid reference. Forecast and Ask Crystal withhold recommendations when commitments have unavailable accounts. Projected arithmetic and financial records are preserved. This check covers scheduled occurrences.
+- Changed files are `utils/forecastModel.ts`, `utils/assistantTools.ts`, `pages/Forecasting.tsx` and `tests/unit/planning3MissingAccountCoverage.test.ts`. No migration.
+- The focused regression failed before implementation. At 1440, 768 and 390 px in light and dark, Playwright showed the unavailable-account warning and verified that positive buffer guidance was withheld.
+- Lint, build and `npm test` passed. The test summary was 959 tests, 950 pass, 0 fail and 9 expected todos.

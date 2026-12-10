@@ -158,6 +158,9 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
   const forecastCoverageError = (projection: Projection): string | undefined => {
     const selected = forecastAccounts();
     if (!selected.length) return 'There is nothing to forecast: no open cash account was found.';
+    if (projection.missingCommitmentAccountIds?.length) {
+      return 'Forecast coverage is incomplete. Some planned movements reference unavailable accounts. Review their funding accounts in Commitments.';
+    }
     const missing = forecastRateGaps(projection, selected, data.preferences.conversionRates, currency);
     return missing.length ? `Forecast coverage is incomplete. Add exchange rates for ${missing.join(', ')}.` : undefined;
   };

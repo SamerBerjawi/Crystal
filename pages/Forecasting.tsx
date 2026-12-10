@@ -120,9 +120,11 @@ const Forecasting: React.FC = () => {
   const lows = useMemo(() => lowestPoints(projection.days, today), [projection.days, today]);
   const missingForecastRates = forecastRateGaps(projection, selectedAccounts, preferences.conversionRates);
   const hasMissingRates = missingForecastRates.length > 0;
-  const allSuggestions = useMemo(() => hasMissingRates ? [] : bufferSuggestions(projection, cushion, 12), [projection, cushion, hasMissingRates]);
+  const hasMissingAccounts = !!projection.missingCommitmentAccountIds?.length;
+  const hasIncompleteCoverage = hasMissingRates || hasMissingAccounts;
+  const allSuggestions = useMemo(() => hasIncompleteCoverage ? [] : bufferSuggestions(projection, cushion, 12), [projection, cushion, hasIncompleteCoverage]);
   const suggestions = useMemo(() => allSuggestions.filter(item => !dismissed.includes(item.id)).slice(0, 4), [allSuggestions, dismissed]);
-  const allTransferFixes = useMemo(() => hasMissingRates ? [] : transferSuggestions(projection, selectedAccounts, 3), [projection, selectedAccounts, hasMissingRates]);
+  const allTransferFixes = useMemo(() => hasIncompleteCoverage ? [] : transferSuggestions(projection, selectedAccounts, 3), [projection, selectedAccounts, hasIncompleteCoverage]);
   const transferFixes = useMemo(() => allTransferFixes.filter(item => !dismissed.includes(item.id)), [allTransferFixes, dismissed]);
   const dismissedCount = (allSuggestions.length - allSuggestions.filter(item => !dismissed.includes(item.id)).length)
     + (allTransferFixes.length - transferFixes.length);
@@ -381,7 +383,7 @@ const Forecasting: React.FC = () => {
   const dipsBelow = summary.below.count > 0;
   const intradayRisk = summary.possibleIntradayLow;
   const hasIntradayRisk = intradayRisk !== null && intradayRisk.value < cushion;
-  const hasBufferRisk = hasMissingRates || dipsBelow || transferFixes.length > 0 || hasIntradayRisk;
+  const hasBufferRisk = hasIncompleteCoverage || dipsBelow || transferFixes.length > 0 || hasIntradayRisk;
 
   const biggestCard = biggest.length > 0 && (
   <section aria-label="Biggest ahead" className="surface-card rounded-[var(--radius-xl)] p-5">
@@ -697,10 +699,11 @@ const Forecasting: React.FC = () => {
                   <Icon name={hasBufferRisk ? 'alert-02' : 'checkmark-circle-02'} size={20} />
                 </span>
                 <div className="min-w-0 flex-1">
-                  {hasMissingRates ? (
+                  {hasIncompleteCoverage ? (
                     <>
                       <h2 className="type-body-strong text-ink">Forecast coverage is incomplete</h2>
-                      <p className="type-caption mt-0.5 text-muted">Add exchange rates for {missingForecastRates.join(', ')} to assess your cash buffer.</p>
+                      {hasMissingRates && <p className="type-caption mt-0.5 text-muted">Add exchange rates for {missingForecastRates.join(', ')} to assess your cash buffer.</p>}
+                      {hasMissingAccounts && <p className="type-caption mt-0.5 text-muted">Some planned movements reference unavailable accounts. Review their funding accounts in Commitments.</p>}
                     </>
                   ) : dipsBelow ? (
                     <>
@@ -721,7 +724,7 @@ const Forecasting: React.FC = () => {
                 </div>
               </div>
 
-              {!hasMissingRates && hasIntradayRisk && (
+              {!hasIncompleteCoverage && hasIntradayRisk && (
                 <p className="type-caption mt-3 text-attention-text">
                   If payments go out before income arrives on {shortDay(intradayRisk.date)}, combined cash could reach <Amount value={intradayRisk.value} currency={getMainCurrency()} />.
                 </p>
