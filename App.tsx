@@ -435,6 +435,7 @@ const App: React.FC = () => {
     savePartialDataWithRetry,
   } = useFinancialPersistence({
     isAuthenticated,
+    isLocked,
     isDemoMode,
     isDataLoaded,
     isDevEnvironment,
