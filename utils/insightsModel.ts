@@ -3,6 +3,7 @@ import { round2, safeAdd } from '../utils';
 import { averageMonthlySpend, budgetAccountIds, monthBounds, monthOf, shiftMonth, spendByCategory, type Month } from './budgetModel';
 import { monthlyEquivalent } from './scheduleModel';
 import { serviceStatus, services } from './subscriptionsModel';
+import { isCorrection } from './balanceEngine';
 
 /*
  * Insight cards. Plain observations about your money, each one with a reason to look: a dip below zero ahead, cash
@@ -111,7 +112,7 @@ const monthFlow = (input: InsightInput, m: Month) => {
   for (const t of input.transactions) {
     const day = t.date.slice(0, 10);
     if (day < from || day > to) continue;
-    if (t.transferId || t.isBalanceAdjustment || t.isSplitParent || t.isCombinedParent) continue;
+    if (t.transferId || isCorrection(t) || t.isSplitParent || t.isCombinedParent) continue;
     const amount = Math.abs(input.convert(t.amount, t.currency));
     if (t.type === 'income') income = safeAdd(income, amount);
     else if (t.type === 'expense') spend = safeAdd(spend, amount);

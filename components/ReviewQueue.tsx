@@ -1,16 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { filingFor, setFiling } from '../utils/rules';
 import type { Suggestion } from '../hooks/useTransactionMatcher';
+import type { ReversalSuggestion } from '../utils/balanceEngine';
 import type { SyncedBillMatchSuggestion } from '../hooks/useSyncedBillMatcher';
 import type { Account, Category, Transaction } from '../types';
 import { useAccountsContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useTagsContext } from '../contexts/FinancialDataContext';
-import { useReview } from '../contexts/ReviewContext';
+import { useReview, type PendingTwin, type StructuralItem } from '../contexts/ReviewContext';
+import type { ManualDuplicate } from '../utils/syncMatcher';
+import type { LinkIssueKind } from '../utils/transactionLinks';
 import { normalizeMerchantKey } from '../utils/brandfetch';
 import { parseLocalDate } from '../utils';
 import { suggestCategories } from '../utils/overviewSummary';
 import { setUrlTab } from '../hooks/useUrlTab';
+import { REVIEW_SEARCH_KEY } from '../utils/syncedReviewModel';
 import BulkCategorizeModal from './BulkCategorizeModal';
 import AddTransactionModal from './AddTransactionModal';
 import CategoryPicker from './CategoryPicker';
@@ -37,7 +41,24 @@ type QueueItem =
   | { kind: 'categorise'; id: string; tx: Transaction }
   | { kind: 'synced'; id: string; tx: Transaction }
   | { kind: 'transfer'; id: string; match: Suggestion }
-  | { kind: 'bill'; id: string; match: SyncedBillMatchSuggestion };
+  | { kind: 'bill'; id: string; match: SyncedBillMatchSuggestion }
+  | { kind: 'reversal'; id: string; match: ReversalSuggestion }
+  | { kind: 'pending'; id: string; match: PendingTwin }
+  | { kind: 'duplicate'; id: string; match: ManualDuplicate }
+  | { kind: 'structural'; id: string; match: StructuralItem };
+
+/** Plain words for a broken link. Nothing is repaired for you: open the transaction to fix it. */
+const LINK_ISSUE_TEXT: Record<LinkIssueKind, string> = {
+  'unknown-account': 'Its account no longer exists.',
+  'transfer-leg-count': 'This transfer doesn\'t have exactly two sides.',
+  'transfer-same-account': 'Both sides of this transfer are on the same account.',
+  'transfer-same-direction': 'Both sides of this transfer move money the same way.',
+  'orphan-child': 'It\'s part of a split whose main transaction is gone.',
+  'child-account-mismatch': 'A part of this split is on a different account.',
+  'split-sum': 'The parts of this split don\'t add up to the total.',
+  'combined-empty': 'This combined transaction has nothing in it.',
+  'loan-components': 'Principal and interest add up to more than the payment.',
+};
 
 type SortOption = 'date-desc' | 'date-asc' | 'amount-desc' | 'amount-asc' | 'merchant-asc';
 
@@ -61,6 +82,10 @@ export const confidence = (score: number) => (
 
 const itemTitle = (item: QueueItem) => {
   if (item.kind === 'categorise' || item.kind === 'synced') return item.tx.merchant || item.tx.description || 'Transaction';
+  if (item.kind === 'duplicate') return item.match.bank.merchant || item.match.bank.description || 'Bank payment';
+  if (item.kind === 'pending') return item.match.booked.merchant || item.match.booked.description || 'Bank payment';
+  if (item.kind === 'structural') return item.match.tx.merchant || item.match.tx.description || 'Transaction';
+  if (item.kind === 'reversal') return item.match.reversal.merchant || item.match.reversal.description || 'Money back';
   if (item.kind === 'transfer') return `${item.match.expenseTx.description || item.match.expenseTx.merchant || 'Transfer out'} → ${item.match.incomeTx.description || item.match.incomeTx.merchant || 'Transfer in'}`;
   return item.match.matchedName || item.match.transaction.merchant || item.match.transaction.description;
 };
@@ -68,6 +93,10 @@ const itemTitle = (item: QueueItem) => {
 const itemTx = (item: QueueItem): Transaction => (
   item.kind === 'categorise' || item.kind === 'synced' ? item.tx :
   item.kind === 'transfer' ? item.match.expenseTx :
+  item.kind === 'reversal' ? item.match.reversal :
+  item.kind === 'pending' ? item.match.booked :
+  item.kind === 'duplicate' ? item.match.bank :
+  item.kind === 'structural' ? item.match.tx :
   item.match.transaction
 );
 
@@ -99,6 +128,8 @@ const QueueRowItem = React.memo<{
         isSelected={isSelected}
         onChange={isOn => onToggle(item.id, isOn)}
         aria-label={`Select ${itemTitle(item)}`}
+        // The kit's checkbox row is full width on phones, which left the row's content 0px wide.
+        className="shrink-0 max-md:w-auto"
       >
         {null}
       </Checkbox>
@@ -117,6 +148,18 @@ const QueueRowItem = React.memo<{
             size={36}
             className="shrink-0"
           />
+        ) : item.kind === 'duplicate' ? (
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-amber-soft text-amber">
+            <Icon name="copy" size={18} />
+          </span>
+        ) : item.kind === 'pending' || item.kind === 'structural' ? (
+          <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-md)]', item.kind === 'pending' ? 'bg-blue-soft text-blue' : 'bg-inset text-muted')}>
+            <Icon name={item.kind === 'pending' ? 'clock' : 'link'} size={18} />
+          </span>
+        ) : item.kind === 'reversal' ? (
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-amber-soft text-amber">
+            <Icon name="undo" size={18} />
+          </span>
         ) : item.kind === 'transfer' ? (
           <span className="flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-teal-soft text-teal">
             <Icon name="arrow-data-transfer-horizontal" size={18} />
@@ -182,7 +225,12 @@ const ReviewQueue: React.FC = () => {
   const { preferences, setPreferences } = usePreferencesContext();
 
   const [filter, setFilter] = useState<string>('all');
-  const [search, setSearch] = useState('');
+  // AT-404: an account page's Review button opens the queue searched to that account; clear the search to see all.
+  // The queue can mount twice while the page loads, so the handoff is read, not consumed, and lapses after a few seconds.
+  const [search, setSearch] = useState(() => {
+    const [at, ...name] = (sessionStorage.getItem(REVIEW_SEARCH_KEY) ?? '').split('|');
+    return Date.now() - Number(at) < 5000 ? name.join('|') : '';
+  });
   const [sortBy, setSortBy] = useState<SortOption>('date-desc');
   const [skipped, setSkipped] = useState<string[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -209,7 +257,11 @@ const ReviewQueue: React.FC = () => {
     ...extraSynced.map(tx => ({ kind: 'synced' as const, id: tx.id, tx })),
     ...review.transfers.map(match => ({ kind: 'transfer' as const, id: match.id, match })),
     ...review.billMatches.map(match => ({ kind: 'bill' as const, id: match.id, match })),
-  ], [review.toCategorise, extraSynced, review.transfers, review.billMatches]);
+    ...review.reversals.map(match => ({ kind: 'reversal' as const, id: match.id, match })),
+    ...review.pendingTwins.map(match => ({ kind: 'pending' as const, id: match.id, match })),
+    ...review.duplicates.map(match => ({ kind: 'duplicate' as const, id: match.id, match })),
+    ...review.structural.map(match => ({ kind: 'structural' as const, id: match.id, match })),
+  ], [review.toCategorise, extraSynced, review.transfers, review.billMatches, review.reversals, review.pendingTwins, review.duplicates, review.structural]);
 
   const counts = {
     total: allItems.length,
@@ -217,6 +269,10 @@ const ReviewQueue: React.FC = () => {
     synced: review.newlySynced.length,
     transfer: review.transfers.length,
     bill: review.billMatches.length,
+    reversal: review.reversals.length,
+    pending: review.pendingTwins.length,
+    duplicate: review.duplicates.length,
+    structural: review.structural.length,
     skipped: skipped.filter(id => allItems.some(i => i.id === id)).length,
   };
 
@@ -412,6 +468,57 @@ const ReviewQueue: React.FC = () => {
     review.dismissBill(match);
     toast.info('Bill match dismissed');
   };
+
+  const linkReversal = (item: Extract<QueueItem, { kind: 'reversal' }>) => {
+    const match = item.match;
+    selectNextAfterRemoval(item.id);
+    review.confirmReversal(match);
+    toast.success('Linked as money back', { action: { label: 'Undo', onClick: () => saveTransaction([{ ...match.reversal, reversesTransactionId: undefined }], [], { skipRules: true }) } });
+  };
+  const resolvePending = (item: Extract<QueueItem, { kind: 'pending' }>, replace: boolean) => {
+    selectNextAfterRemoval(item.id);
+    review.resolvePendingTwin(item.match, replace);
+    if (replace) toast.success('Pending payment replaced'); else toast.info('Kept both');
+  };
+
+  const resolveDuplicate = (item: Extract<QueueItem, { kind: 'duplicate' }>, keepBank: boolean) => {
+    selectNextAfterRemoval(item.id);
+    review.resolveDuplicate(item.match, keepBank);
+    if (keepBank) toast.success('Kept the bank\'s copy'); else toast.info('Kept both');
+  };
+
+  /** Enter does what the card's main button does (AT-306). */
+  const primaryAction = () => {
+    if (!active) return;
+    if (active.kind === 'categorise') return fileCategory(picked || activeSuggestions[0]);
+    if (active.kind === 'synced') return active.tx.needsReview ? (selectNextAfterRemoval(active.id), review.markReviewed([active.tx.id])) : undefined;
+    if (active.kind === 'transfer') return handleConfirmTransfer(active.match);
+    if (active.kind === 'bill') return handleConfirmBill(active.match);
+    if (active.kind === 'reversal') return linkReversal(active);
+    if (active.kind === 'pending') return resolvePending(active, true);
+    if (active.kind === 'duplicate') return resolveDuplicate(active, true);
+    return setDetailModalTx(active.match.tx);
+  };
+  const keys = useRef({ primaryAction, goNext, goPrevious, skipCurrent });
+  keys.current = { primaryAction, goNext, goPrevious, skipCurrent };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"]')) return;
+      const action = { ArrowDown: 'next', j: 'next', ArrowUp: 'prev', k: 'prev', Enter: 'confirm', s: 'skip' }[event.key];
+      if (!action) return;
+      // Enter on a focused button keeps doing what that button does.
+      if (action === 'confirm' && target?.closest('button, a')) return;
+      event.preventDefault();
+      if (action === 'next') keys.current.goNext();
+      else if (action === 'prev') keys.current.goPrevious();
+      else if (action === 'skip') keys.current.skipCurrent();
+      else keys.current.primaryAction();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Multi-select management
   const selectedItems = allItems.filter(item => selected.has(item.id));
@@ -672,6 +779,116 @@ const ReviewQueue: React.FC = () => {
         </div>
       )}
 
+      {/* Possible refund (AT-305): linked only when you say so */}
+      {active.kind === 'reversal' && (
+        <div className="space-y-4">
+          <div className="rounded-[var(--radius-lg)] bg-inset p-4">
+            <p className="type-body-strong text-ink">Is this money back for an earlier payment?</p>
+            <p className="type-caption mt-1.5 text-muted">
+              Same amount, {day(active.match.original.date)} and {day(active.match.reversal.date)}, but a different name, so Crystal hasn't linked them.
+              Linking takes both out of your spending and income. Your balances don't change.
+            </p>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {[{ label: 'Payment', tx: active.match.original }, { label: 'Money back', tx: active.match.reversal }].map(({ label, tx }) => (
+              <div key={tx.id} className="space-y-2 rounded-[var(--radius-lg)] bg-inset p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="type-caption font-semibold text-ink">{label}</span>
+                  <span className="type-caption truncate text-muted">{accountOf(tx)?.name ?? 'Account'}</span>
+                </div>
+                <p className="type-body-strong truncate text-ink">{tx.merchant || tx.description}</p>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="type-caption text-muted">{day(tx.date)}</span>
+                  <Amount value={tx.amount} currency={tx.currency} tone="flow" className="type-figure-row" />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-col-reverse gap-2 pt-2 md:flex-row md:justify-end">
+            <Button variant="ghost" onPress={() => { selectNextAfterRemoval(active.id); review.dismissReversal(active.match); toast.info('Kept apart. Crystal won\'t suggest this pair again.'); }}>
+              They're not related
+            </Button>
+            <Button icon="tick-02" onPress={() => linkReversal(active)}>
+              Link as money back
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Pending and booked twins (AT-203/306) */}
+      {active.kind === 'pending' && (
+        <div className="space-y-4">
+          <div className="rounded-[var(--radius-lg)] bg-inset p-4">
+            <p className="type-body-strong text-ink">Is this the booked version of a pending payment?</p>
+            <p className="type-caption mt-1.5 text-muted">
+              Pending payments don't count toward the balance, so nothing is counted twice while you decide.
+            </p>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {[{ label: 'Pending', tx: active.match.pending }, { label: 'Booked', tx: active.match.booked }].map(({ label, tx }) => (
+              <div key={tx.id} className="space-y-2 rounded-[var(--radius-lg)] bg-inset p-4">
+                <span className="type-caption font-semibold text-ink">{label}</span>
+                <p className="type-body-strong truncate text-ink">{tx.merchant || tx.description}</p>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="type-caption text-muted">{day(tx.date)}</span>
+                  <Amount value={tx.amount} currency={tx.currency} tone="flow" className="type-figure-row" />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-col-reverse gap-2 pt-2 md:flex-row md:justify-end">
+            <Button variant="ghost" onPress={() => resolvePending(active, false)}>
+              They're different
+            </Button>
+            <Button icon="tick-02" onPress={() => resolvePending(active, true)}>
+              Replace the pending one
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Manual entry the bank also sent (AT-306) */}
+      {active.kind === 'duplicate' && (
+        <div className="space-y-4">
+          <div className="rounded-[var(--radius-lg)] bg-inset p-4">
+            <p className="type-body-strong text-ink">Did you already enter this payment by hand?</p>
+            <p className="type-caption mt-1.5 text-muted">
+              Both count toward the balance until you decide. Keeping the bank's copy removes yours and keeps your category, notes and tags.
+            </p>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {[{ label: 'You entered', tx: active.match.manual }, { label: 'From the bank', tx: active.match.bank }].map(({ label, tx }) => (
+              <div key={tx.id} className="space-y-2 rounded-[var(--radius-lg)] bg-inset p-4">
+                <span className="type-caption font-semibold text-ink">{label}</span>
+                <p className="type-body-strong truncate text-ink">{tx.merchant || tx.description}</p>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="type-caption text-muted">{day(tx.date)}</span>
+                  <Amount value={tx.amount} currency={tx.currency} tone="flow" className="type-figure-row" />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-col-reverse gap-2 pt-2 md:flex-row md:justify-end">
+            <Button variant="ghost" onPress={() => resolveDuplicate(active, false)}>They're different</Button>
+            <Button icon="tick-02" onPress={() => resolveDuplicate(active, true)}>Keep the bank's copy</Button>
+          </div>
+        </div>
+      )}
+
+      {/* Broken links (AT-102/306): reported, never repaired for you */}
+      {active.kind === 'structural' && (
+        <div className="space-y-4">
+          <div className="rounded-[var(--radius-lg)] bg-inset p-4">
+            <p className="type-body-strong text-ink">Something about this transaction doesn't fit together</p>
+            <p className="type-caption mt-1.5 text-muted">{LINK_ISSUE_TEXT[active.match.issue.kind]} Crystal won't change it for you.</p>
+          </div>
+          <div className="flex flex-col-reverse gap-2 pt-2 md:flex-row md:justify-end">
+            <Button variant="ghost" onPress={skipCurrent}>Skip for now</Button>
+            <Button icon="view" onPress={() => setDetailModalTx(active.match.tx)}>Open transaction</Button>
+          </div>
+        </div>
+      )}
+
       {/* Bill Match View */}
       {active.kind === 'bill' && (
         <div className="space-y-4">
@@ -762,6 +979,7 @@ const ReviewQueue: React.FC = () => {
             </button>
           )}
           <span className="type-caption text-muted">{items.length} waiting</span>
+          {!isPhone && <span className="type-caption text-muted" aria-hidden="true">· ↑ ↓ move, Enter confirms, S skips</span>}
         </div>
       </div>
 
@@ -858,6 +1076,10 @@ const ReviewQueue: React.FC = () => {
                 { id: 'categorise', label: 'To categorise', badge: counts.categorise },
                 { id: 'transfer', label: 'Transfers', badge: counts.transfer },
                 { id: 'bill', label: 'Bills', badge: counts.bill },
+                ...(counts.reversal ? [{ id: 'reversal', label: 'Money back', badge: counts.reversal }] : []),
+                ...(counts.pending ? [{ id: 'pending', label: 'Pending', badge: counts.pending }] : []),
+                ...(counts.duplicate ? [{ id: 'duplicate', label: 'Duplicates', badge: counts.duplicate }] : []),
+                ...(counts.structural ? [{ id: 'structural', label: 'Broken links', badge: counts.structural }] : []),
               ]}
               activeId={filter}
               onChange={setFilter}

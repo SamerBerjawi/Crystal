@@ -6,7 +6,7 @@ import {
   getMerchantLogoUrl,
 } from '../utils/brandfetch';
 import { getCategoryDetails } from '../utils/categories';
-import { resolveTransferInfo } from '../utils/transferDetails';
+import { resolveTransferInfo, transferExchange } from '../utils/transferDetails';
 import {
   buildGroupedCategoriesForDetail,
   computeCategoryBudgetInsight,
@@ -20,20 +20,28 @@ import {
 import {
   CategoryBudgetMicroGauge,
   CategoryQuickPickerPill,
+  FactSection,
   TransactionFactSections,
 } from './transactions/TransactionDetailParts';
+import { resetToSource, type LockableField } from '../utils/lockedFields';
 import { useBudgetsContext, useCategoryContext } from '../contexts/FinancialDataContext';
-import { usePreferencesSelector, useTransactionSelector } from '../contexts/DomainProviders';
+import { usePreferencesSelector, useTransactionSelector, useTransactionsContext } from '../contexts/DomainProviders';
 import { accountIcon } from './AccountCard';
 import PlaceMap from './PlaceMap';
-import { HoldButton } from './ui/Actions';
+import { Button, HoldButton } from './ui/Actions';
 import { Badge, Row, ShowMore } from './ui/Display';
 import Icon from './ui/Icon';
 import { Amount, FormattedAmount, splitAmount } from './ui/Money';
 import { SidePanel } from './ui/Overlays';
 import { cn } from '../lib/utils';
+import { replacePendingWith } from '../utils/syncMatcher';
+import TransactionDocuments from './transactions/TransactionDocuments';
+import type { TrackedField } from '../utils/transactionHistory';
+
+const HISTORY_LABELS: Record<TrackedField, string> = { date: 'Date', amount: 'Amount', currency: 'Currency', accountId: 'Account', merchant: 'Merchant', description: 'Description', category: 'Category', type: 'Type', notes: 'Note' };
 
 const LIST_STEP = 50;
+const LOCK_LABELS: Record<LockableField, string> = { merchant: 'Merchant', description: 'Description', category: 'Category', amount: 'Amount', date: 'Date' };
 
 interface TransactionDetailModalProps {
   isOpen: boolean;
@@ -84,6 +92,8 @@ const TransactionDetail: React.FC<{
     [incomeCategories, expenseCategories]
   );
   const allTransactions = useTransactionSelector(all => all);
+  const { saveTransaction } = useTransactionsContext();
+  const pendingTwin = tx.settlesPendingId ? allTransactions.find(other => other.id === tx.settlesPendingId && other.isPending) : undefined;
   const brandfetchClientId = usePreferencesSelector(p => (p.brandfetchClientId || '').trim());
   const merchantLogoOverrides = usePreferencesSelector(p => p.merchantLogoOverrides || {});
   const merchantRules = usePreferencesSelector(p => p.merchantRules || {}) as Record<
@@ -191,6 +201,7 @@ const TransactionDetail: React.FC<{
           <span className="absolute left-4 top-4 z-10 inline-flex h-8 max-w-[65%] items-center gap-1.5 rounded-full bg-black/60 px-3 text-xs font-semibold text-white shadow-sm backdrop-blur-md">
             <Icon name="location-01" size={16} className="shrink-0 text-primary" />
             <span className="truncate">{place}</span>
+            {tx.locationSource === 'inferred' && <span className="shrink-0 font-normal text-white/70" title="Filled in from the merchant's branch, not recorded when you paid">· inferred</span>}
           </span>
         )}
 
@@ -395,6 +406,99 @@ const TransactionDetail: React.FC<{
         parts={parts}
         onEdit={onEdit}
       />
+
+      {/* 4a. A booked row that may settle a pending one (AT-203): you decide */}
+      {pendingTwin && (
+        <div className="px-6 pb-6">
+          <FactSection label="Pending payment" icon="clock">
+            <p className="type-body text-ink">
+              This may be the booked version of the pending <Amount value={pendingTwin.amount} currency={pendingTwin.currency} /> on {fullDate(pendingTwin.date)}.
+              Pending payments don't count toward the balance, so nothing is counted twice meanwhile.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button variant="secondary" size="sm" onPress={() => saveTransaction([replacePendingWith(tx, pendingTwin)], [pendingTwin.id])}>Replace the pending one</Button>
+              <Button variant="ghost" size="sm" onPress={() => saveTransaction([{ ...tx, settlesPendingId: undefined }])}>They're different</Button>
+            </div>
+          </FactSection>
+        </div>
+      )}
+
+      {/* 4c. Your edits (AT-302), newest first. */}
+      {(tx.revisions?.length ?? 0) > 0 && (
+        <div className="px-6 pb-6">
+          <FactSection label="History" icon="clock">
+            <ol className="space-y-3">
+              {[...tx.revisions!].reverse().map(revision => (
+                <li key={revision.at}>
+                  <p className="type-caption text-muted">{new Date(revision.at).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>
+                  <ul className="type-body text-ink">
+                    {revision.changes.map(change => {
+                      const show = (v: string | number | null) => v === null ? 'empty'
+                        : change.field === 'amount' ? <Amount value={Number(v)} currency={tx.currency} />
+                        : change.field === 'accountId' ? (accountOf(String(v))?.name ?? 'a removed account')
+                        : change.field === 'date' ? fullDate(String(v))
+                        : String(v);
+                      return <li key={change.field}>{HISTORY_LABELS[change.field]}: {show(change.from)} → {show(change.to)}</li>;
+                    })}
+                  </ul>
+                </li>
+              ))}
+            </ol>
+          </FactSection>
+        </div>
+      )}
+
+      {/* 4b. A transfer between currencies: what left, what arrived and the rate you got (AT-304). */}
+      {isTransfer && (() => {
+        const exchange = transferExchange(from, to);
+        if (!exchange) return null;
+        return (
+          <div className="px-6 pb-6">
+            <FactSection label="Exchange" icon="arrow-data-transfer-horizontal">
+              <dl className="space-y-1.5 type-body">
+                <div className="flex justify-between gap-3"><dt className="text-muted">Sent</dt><dd><Amount value={exchange.sent} currency={exchange.sentCurrency} /></dd></div>
+                <div className="flex justify-between gap-3"><dt className="text-muted">Arrived</dt><dd><Amount value={exchange.received} currency={exchange.receivedCurrency} /></dd></div>
+                <div className="flex justify-between gap-3"><dt className="text-muted">Rate you got</dt><dd className="tabular-nums text-ink">1 {exchange.sentCurrency} = {exchange.rate.toFixed(4)} {exchange.receivedCurrency}</dd></div>
+              </dl>
+              <p className="type-caption mt-2 text-muted">Any fee is already in this rate.</p>
+            </FactSection>
+          </div>
+        );
+      })()}
+
+      {/* 4a. Receipts and documents (AT-308). Only stored rows: a merged transfer row's id is display-only. */}
+      {allTransactions.some(other => other.id === tx.id) && (
+        <div className="px-6 pb-6">
+          <TransactionDocuments tx={tx} />
+        </div>
+      )}
+
+      {/* 4b. Your changes to a synced row, with the bank's own value (AT-105, A29) */}
+      {(tx.lockedFields?.length ?? 0) > 0 && (
+        <div className="px-6 pb-6">
+          <FactSection label="Your changes" icon="lock">
+            <p className="type-caption mb-1 text-muted">Bank sync and rules leave these alone.</p>
+            <div className="divide-y divide-line">
+              {tx.lockedFields!.map(field => {
+                const bank = field === 'category' ? undefined : tx.bankSource?.[field];
+                const canReset = field === 'category' || bank !== undefined;
+                return (
+                  <Row
+                    key={field}
+                    title={LOCK_LABELS[field]}
+                    context={field === 'category' ? 'Rules can set it again once you let them' : bank === undefined ? 'No bank value kept for this row' : <>Bank: {field === 'amount' ? <Amount value={Number(bank)} currency={tx.currency} /> : field === 'date' ? fullDate(String(bank)) : String(bank) || 'empty'}</>}
+                    trailing={canReset ? (
+                      <Button variant="secondary" size="sm" onPress={() => { const next = resetToSource(tx, field); if (next) saveTransaction([next]); }}>
+                        {field === 'category' ? 'Let rules set it' : 'Use bank value'}
+                      </Button>
+                    ) : undefined}
+                  />
+                );
+              })}
+            </div>
+          </FactSection>
+        </div>
+      )}
 
       {/* 5. Sticky Bottom Action Bar */}
       <div className="sticky bottom-0 z-20 shrink-0 border-t border-line bg-solid/95 px-6 py-4 backdrop-blur-md">

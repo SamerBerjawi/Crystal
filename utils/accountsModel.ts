@@ -1,7 +1,7 @@
-import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, isCorrection } from './balanceEngine';
 import { getMainCurrency } from '../utils';
 import { ASSET_TYPES, DEBT_TYPES, LIQUID_ACCOUNT_TYPES } from '../constants';
-import { Account, AccountType, Currency, LoanPaymentOverrides, Transaction } from '../types';
+import { Account, AccountType, Currency, FinancialGoal, LoanPaymentOverrides, Transaction } from '../types';
 import {
   arrayToCSV,
   calculateAccountTotals,
@@ -20,6 +20,7 @@ import {
 } from '../utils';
 import { computeVehicleAccountMetrics } from './accountDetailModel';
 import { formatShortDate } from './dateFormat';
+import { countsIn, notAvailableToday } from './accountScope';
 
 export interface AccountsModelOptions {
   conversionRates?: Partial<Record<Currency, number>>;
@@ -254,7 +255,7 @@ export const computePortfolio90dTrends = (
   const endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const rates = options.conversionRates as Record<string, number> | undefined;
 
-  const includedAccounts = openAccounts.filter((acc) => acc.includeInAnalytics ?? true);
+  const includedAccounts = openAccounts.filter((acc) => countsIn(acc, 'netWorth'));
   const txsByAccount: Record<string, Transaction[]> = {};
   analyticsTransactions.forEach((tx) => {
     (txsByAccount[tx.accountId] = txsByAccount[tx.accountId] || []).push(tx);
@@ -390,7 +391,7 @@ export const topMerchantsThisMonth = (transactions: Transaction[], count = 3, to
   const month = toLocalISOString(today).slice(0, 7);
   const totals = new Map<string, number>();
   transactions
-    .filter(tx => tx.type === 'expense' && !tx.transferId && !tx.isBalanceAdjustment && !tx.isSplitParent && !tx.isCombinedParent && tx.date.startsWith(month))
+    .filter(tx => tx.type === 'expense' && !tx.transferId && !isCorrection(tx) && !tx.isSplitParent && !tx.isCombinedParent && tx.date.startsWith(month))
     .forEach(tx => {
       const name = tx.merchant || tx.description;
       const raw = Math.abs(tx.amount);
@@ -524,7 +525,7 @@ export const computeAccountsHeroModel = (
 ): AccountsHeroModel => {
   const visible = getVisibleAccountsForAccountsPage(accounts);
   const open = visible.filter((a) => a.status !== 'closed');
-  const analyticsOpen = open.filter((a) => a.includeInAnalytics ?? true);
+  const analyticsOpen = open.filter((a) => countsIn(a, 'netWorth'));
   const analyticsIds = new Set(analyticsOpen.map((a) => a.id));
   const analyticsTxs = transactions.filter((t) => analyticsIds.has(t.accountId));
 
@@ -579,7 +580,7 @@ export const computeAccountsHeroModel = (
   const liquidIds = new Set(liquidAccounts.map((a) => a.id));
   const monthlyExpenseBurnEur = analyticsTxs
     .filter((t) => {
-      if (!liquidIds.has(t.accountId) || t.transferId || t.isBalanceAdjustment) return false;
+      if (!liquidIds.has(t.accountId) || t.transferId || isCorrection(t)) return false;
       const d = parseLocalDate(t.date);
       return t.amount < 0 && d >= cutoff30d && d <= todayEnd;
     })
@@ -1109,7 +1110,7 @@ export const filterAndSortAccounts = (
     if (options.linkedOnly && options.linkedAccountIds && !options.linkedAccountIds.has(acc.id)) {
       return false;
     }
-    if (options.analyticsOnly && !(acc.includeInAnalytics ?? true)) {
+    if (options.analyticsOnly && !countsIn(acc, 'netWorth')) {
       return false;
     }
     if (q) {
@@ -1215,3 +1216,68 @@ export const accountsToCSV = (
   return arrayToCSV(rows);
 };
 
+
+/** D-AT-08: a closed account that still holds money (or still owes it) counts in net worth until it reaches zero. */
+/** AT-406: only a closed account with nothing left in it can be archived. */
+export const canArchive = (account: Pick<Account, 'status' | 'balance' | 'archivedOn'>) =>
+  account.status === 'closed' && !account.archivedOn && !isClosedWithBalance(account);
+
+export const isClosedWithBalance = (account: Pick<Account, 'status' | 'balance'>) =>
+  account.status === 'closed' && Math.abs(account.balance ?? 0) >= 0.005;
+
+/**
+ * AT-403: money in these accounts already saved toward goals, in the main currency. A goal's saved amount sits in
+ * its destination account (else the one it pays from), up to the target; an account never reserves more than it holds.
+ * Groups (buckets) are counted through their own goals; switched-off goals reserve nothing. Read-only: nothing moves.
+ */
+export function goalReservedCash(accounts: Account[], goals: FinancialGoal[], rates?: Record<string, number>): number {
+  const byAccount = goalReservedByAccount(accounts, goals, rates);
+  return accounts.reduce((sum, account) => safeAdd(sum, byAccount.get(account.id) ?? 0), 0);
+}
+
+/**
+ * AT-401/403: cash you can move today: each account's balance less what goals hold in it, skipping accounts whose money
+ * isn't available today (unmatured fixed term, notice). Never below zero per account. Main currency, display only.
+ */
+export function freeToUseCash(accounts: Account[], goals: FinancialGoal[], today: string, rates?: Record<string, number>): number {
+  const reserved = goalReservedByAccount(accounts, goals, rates);
+  return accounts
+    .filter(account => !notAvailableToday(account, today))
+    .reduce((sum, account) => safeAdd(sum, Math.max(0, convertToMain(account.balance, account.currency, rates) - (reserved.get(account.id) ?? 0))), 0);
+}
+
+/** What goals hold in each account, main currency, capped at what the account holds (see goalReservedCash). */
+export function goalReservedByAccount(accounts: Account[], goals: FinancialGoal[], rates?: Record<string, number>): Map<string, number> {
+  const byAccount = new Map<string, number>();
+  for (const goal of goals) {
+    const accountId = goal.destinationAccountId || goal.paymentAccountId;
+    if (goal.isBucket || goal.disabled || !accountId) continue;
+    const saved = Math.max(0, Math.min(goal.currentAmount ?? 0, goal.amount));
+    byAccount.set(accountId, safeAdd(byAccount.get(accountId) ?? 0, convertToMain(saved, goal.currency, rates)));
+  }
+  return new Map(accounts.map(account => [account.id, Math.min(byAccount.get(account.id) ?? 0, Math.max(0, convertToMain(account.balance, account.currency, rates)))]));
+}
+
+export interface TransferSuggestion { donor: Account; amount: number; by: string }
+
+/**
+ * AT-403: when an account's forecast low goes below zero, the open cash account that can cover it from free money
+ * (after goals, not locked), largest free first, moving the lowest shortfall rounded up, 3 days before `lowest.date`
+ * (the caller passes the first day below zero) for transfer time.
+ * A suggestion only: nothing is created until you confirm the transfer.
+ * shortcut: same-currency donors only, add FX donors when the transfer editor prefills converted amounts.
+ */
+export function transferSuggestion(target: Account, lowest: { value: number; date: string } | null, accounts: Account[], goals: FinancialGoal[], today: string, rates?: Record<string, number>): TransferSuggestion | null {
+  if (!lowest || lowest.value >= 0) return null;
+  const amount = Math.ceil(-lowest.value);
+  const donors = accounts
+    .filter(account => account.id !== target.id && account.status !== 'closed' && account.currency === target.currency && (account.type === 'Checking' || account.type === 'Savings'))
+    .map(account => ({ account, free: freeToUseCash([account], goals, today, rates) }))
+    .filter(item => item.free >= convertToMain(amount, target.currency, rates))
+    .sort((a, b) => b.free - a.free);
+  if (!donors.length) return null;
+  const early = new Date(`${lowest.date.slice(0, 10)}T00:00:00`);
+  early.setDate(early.getDate() - 3);
+  const by = toLocalISOString(early) > today ? toLocalISOString(early) : today;
+  return { donor: donors[0].account, amount, by };
+}

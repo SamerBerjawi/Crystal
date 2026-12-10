@@ -13,7 +13,7 @@ import IconPicker from './IconPicker';
 import Icon from './ui/Icon';
 import { Button, IconButton } from './ui/Actions';
 import { AmountInput, DateInput, Switch, Textarea, TextInput } from './ui/Fields';
-import { FullPanel } from './ui/Overlays';
+import { ConfirmDialog, FullPanel } from './ui/Overlays';
 import { Select, type PickerOption } from './ui/Pickers';
 
 const NONE = 'none';
@@ -49,7 +49,7 @@ interface AccountFormProps {
   onClose: () => void;
   onSave: (account: Omit<Account, 'id'> & { id?: string }) => void;
   onDelete?: (accountId: string) => void;
-  onToggleStatus?: (accountId: string) => void;
+  onToggleStatus?: (accountId: string, closedOn?: string) => void;
 }
 
 /** One form for adding and editing (D-023): pick the type, then short sections for that type. */
@@ -59,6 +59,7 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
   const initial = useRef(account
     ? { ...draftFromAccount(account), ...(account.type === 'Property' ? { linkedLoanId: loansForAsset(account, accounts)[0]?.id ?? '' } : {}) }
     : emptyDraft());
+  const [closingOn, setClosingOn] = useState<string | null>(null);
   const [draft, setDraft] = useState<AccountDraft>(initial.current);
   const [isChoosingType, setChoosingType] = useState(!isEditing);
   const [isIconPickerOpen, setIconPickerOpen] = useState(false);
@@ -116,13 +117,20 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
     reader.readAsDataURL(file);
   };
 
+  const [confirmBankBalance, setConfirmBankBalance] = useState(false);
+  const isBankLinked = !!(account?.bankObservation || account?.balanceSource === 'enable_banking');
+  const submit = () => {
+    onSave(buildAccount(draft, { base: account, isComputed }));
+    onClose();
+  };
   const handleSubmit = () => {
     if (!draft.name.trim()) {
       toast.error('Enter a name for this account');
       return;
     }
-    onSave(buildAccount(draft, { base: account, isComputed }));
-    onClose();
+    // Handing the balance back to the bank replaces a value you chose to keep, so it asks first (D-AT-10).
+    if (account?.balancePolicy === 'manual' && !draft.keepMyBalance) return setConfirmBankBalance(true);
+    submit();
   };
 
   const isLoan = type === 'Loan' || type === 'Lending';
@@ -174,6 +182,7 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
           {['Checking', 'Savings', 'Investment'].includes(type) && numberField('apy', 'Interest rate (APY %)', { inputMode: 'decimal' })}
           {date('openingDate', 'Opening date')}
           {['Savings', 'Investment'].includes(type) && date('maturityDate', 'Matures on (fixed term)')}
+          {type === 'Savings' && numberField('noticeDays', 'Notice to withdraw (days)', { inputMode: 'numeric' })}
           {['Savings', 'Investment'].includes(type) && draft.maturityDate && <div className="md:col-span-2">{toggle('rollsOver', 'Rolls into a new term when it matures')}</div>}
         </Section>
       )}
@@ -209,6 +218,10 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
             <Section title="Purchase">
               {money('purchasePrice', 'Purchase price')}
               {date('purchaseDate', 'Purchase date')}
+            </Section>
+          ) : vehicleOwnership === 'Company' ? (
+            <Section title="Company car">
+              <p className="type-caption text-muted md:col-span-2">Provided by your employer, so it isn't counted as yours. Add only the costs you pay yourself as transactions.</p>
             </Section>
           ) : (
             <Section title="Lease">
@@ -366,7 +379,29 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
       <Section title="Options">
         <div className="flex flex-col gap-2 md:col-span-2">
           {toggle('isPrimary', 'Primary account of this type')}
-          {toggle('includeInAnalytics', 'Include in net worth and reports')}
+          <p className="type-label text-ink">Counts in</p>
+          {toggle('inNetWorth', 'Net worth')}
+          {toggle('inReports', 'Reports and spending')}
+          {toggle('inForecast', 'Safe to spend and forecasts')}
+          <TextInput
+            label="Your share (%)"
+            help="For an account you share. Only this part counts in net worth; leave empty if it's all yours."
+            inputMode="decimal"
+            placeholder="100"
+            value={draft.ownershipShare}
+            onChange={ownershipShare => set({ ownershipShare })}
+            className="max-w-48"
+          />
+          {isBankLinked && (
+            <>
+              {toggle('keepMyBalance', 'Keep my balance when the bank syncs')}
+              <p className="type-caption text-muted">
+                {draft.keepMyBalance
+                  ? 'Syncs still bring in transactions. The bank\'s balance is only shown in Details.'
+                  : 'A balance sync sets this account to the balance the bank reports.'}
+              </p>
+            </>
+          )}
         </div>
         <Textarea className="md:col-span-2" label="Notes" value={draft.notes} onChange={value => set({ notes: value })} />
       </Section>
@@ -384,7 +419,7 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-2">
               {isEditing && onDelete && <Button variant="ghost" className="text-money-out" onPress={() => { onClose(); onDelete(account.id); }}>Delete</Button>}
-              {isEditing && onToggleStatus && <Button variant="ghost" onPress={() => { onToggleStatus(account.id); onClose(); }}>{account.status === 'closed' ? 'Reopen account' : 'Close account'}</Button>}
+              {isEditing && onToggleStatus && <Button variant="ghost" onPress={() => { if (account.status === 'closed') { onToggleStatus(account.id); onClose(); } else setClosingOn(toLocalISOString(new Date())); }}>{account.status === 'closed' ? 'Reopen account' : 'Close account'}</Button>}
               {!isEditing && <Button variant="ghost" onPress={() => setChoosingType(true)}>Change type</Button>}
             </div>
             <div className="flex gap-2 max-md:w-full">
@@ -396,6 +431,29 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
       >
         {isChoosingType ? typeTiles : sections}
       </FullPanel>
+      <ConfirmDialog
+        isOpen={confirmBankBalance}
+        onClose={() => setConfirmBankBalance(false)}
+        onConfirm={() => { setConfirmBankBalance(false); submit(); }}
+        title="Let the bank set this balance?"
+        message={account?.bankObservation
+          ? `The next balance sync replaces your balance with the bank's (last reported ${account.bankObservation.amount.toLocaleString(undefined, { style: 'currency', currency: account.bankObservation.currency })}). No transaction is created.`
+          : "The next balance sync replaces your balance with the bank's. No transaction is created."}
+        confirmLabel="Let the bank set it"
+      />
+      <ConfirmDialog
+        isOpen={closingOn !== null}
+        onClose={() => setClosingOn(null)}
+        onConfirm={() => { if (account && onToggleStatus) onToggleStatus(account.id, closingOn || undefined); setClosingOn(null); onClose(); }}
+        title={`Close ${account?.name ?? 'this account'}?`}
+        message={
+          <div className="space-y-3">
+            <p className="type-body">It keeps its history. If money is still in it, it keeps counting in your totals until it's at zero.</p>
+            <DateInput label="Closed on" value={closingOn ?? ''} onChange={value => setClosingOn(value)} />
+          </div>
+        }
+        confirmLabel="Close account"
+      />
       {isIconPickerOpen && <IconPicker onClose={() => setIconPickerOpen(false)} onSelect={icon => { setDraft(prev => ({ ...prev, icon })); setIconPickerOpen(false); }} selectedIcon={draft.icon} />}
     </>
   );

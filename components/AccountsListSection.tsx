@@ -14,6 +14,7 @@ import type { MenuAction } from './ui/Menu';
 import { Amount } from './ui/Money';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { cn } from '../lib/utils';
+import { countsIn } from '../utils/accountScope';
 
 interface AccountsListSectionProps {
   title: string;
@@ -137,7 +138,7 @@ const AccountsListSection: React.FC<AccountsListSectionProps> = ({
         const group = groupedAccounts[groupName as AccountType];
         const isDebt = DEBT_TYPES.includes(groupName as AccountType);
         const total = group
-          .filter(account => account.includeInAnalytics ?? true)
+          .filter(account => countsIn(account, 'netWorth'))
           .reduce((sum, account) => {
             const bal = displayBalanceOf(account);
             return sum + convertToMain(bal, account.currency) * (isDebt ? -Math.sign(bal || 1) : 1);

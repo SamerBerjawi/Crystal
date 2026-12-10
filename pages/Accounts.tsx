@@ -1,8 +1,9 @@
 
 import React, { useState, useMemo } from 'react';
-import { Account, Page, AccountType, Transaction, Warrant } from '../types';
+import AccountDeletePreview from '../components/accounts/AccountDeletePreview';
+import { Account, Page, AccountType, EnableBankingConnection, Transaction, Warrant } from '../types';
 import AccountForm from '../components/AccountForm';
-import { calculateAccountTotals, convertCurrency, convertToMain, getMainCurrency } from '../utils';
+import { calculateAccountTotals, convertCurrency, convertToMain, getMainCurrency, toLocalISOString } from '../utils';
 import {
   accountHasCard,
   accountsInTab,
@@ -10,6 +11,7 @@ import {
   computeAccountsHeroModel,
   computeCashSegmentNetFlow,
   getVisibleAccountsForAccountsPage,
+  isClosedWithBalance, canArchive, goalReservedCash, freeToUseCash,
   type AccountsTab,
 } from '../utils/accountsModel';
 import AccountsListSection from '../components/AccountsListSection';
@@ -20,7 +22,7 @@ import AllAccountsView from '../components/accounts/AllAccountsView';
 import { AssetsSummary, CardsSummary, LoansSummary } from '../components/accounts/HubSummaries';
 import BalanceAdjustmentModal from '../components/BalanceAdjustmentModal';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import { useScheduleContext } from '../contexts/FinancialDataContext';
+import { useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { usePreferencesSelector } from '../contexts/DomainProviders';
 import PageHeader, { type PageStat, type StatTone } from '../components/PageHeader';
 import { Button, IconButton } from '../components/ui/Actions';
@@ -30,6 +32,7 @@ import { Select } from '../components/ui/Pickers';
 import { EmptyState } from '../components/ui/States';
 import { useUrlTab } from '../hooks/useUrlTab';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { countsIn, notAvailableToday } from '../utils/accountScope';
 
 interface AccountsProps {
     accounts: Account[];
@@ -44,14 +47,15 @@ interface AccountsProps {
     setAccountOrder?: React.Dispatch<React.SetStateAction<string[]>>;
     initialSortBy: 'name' | 'balance' | 'manual';
     warrants: Warrant[];
-    onToggleAccountStatus: (accountId: string) => void;
-    onNavigateToTransactions: (filters?: { accountName?: string | null }) => void;
+    onToggleAccountStatus: (accountId: string, closedOn?: string) => void;
+    onNavigateToTransactions: (filters?: { accountId?: string | null; accountName?: string | null }) => void;
     linkedEnableBankingAccountIds: Set<string>;
     onSyncBanks?: () => void;
     isSyncingBanks?: boolean;
+    enableBankingConnections?: EnableBankingConnection[];
 }
 
-const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount, deleteAccount, setCurrentPage, setViewingAccountId, onViewAccount, saveTransaction, accountOrder, setAccountOrder, initialSortBy, warrants, onToggleAccountStatus, onNavigateToTransactions, linkedEnableBankingAccountIds, onSyncBanks, isSyncingBanks }) => {
+const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount, deleteAccount, setCurrentPage, setViewingAccountId, onViewAccount, saveTransaction, accountOrder, setAccountOrder, initialSortBy, warrants, onToggleAccountStatus, onNavigateToTransactions, linkedEnableBankingAccountIds, onSyncBanks, isSyncingBanks, enableBankingConnections }) => {
   const isMobile = useIsMobile();
   const [isAddModalOpen, setAddModalOpen] = useState(false);
   const [isEditModalOpen, setEditModalOpen] = useState(false);
@@ -62,6 +66,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
   const [viewStyle, setViewStyle] = useLocalStorage<'detailed' | 'minimal'>('crystal_accounts_view_style', 'detailed');
   const [sortBy, setSortBy] = useState<'name' | 'balance' | 'manual'>(initialSortBy);
   const { loanPaymentOverrides } = useScheduleContext();
+  const { financialGoals } = useGoalsContext();
   const preferredCurrency = usePreferencesSelector(p => (p.currency || 'EUR') as any);
   const conversionRates = usePreferencesSelector(p => p.conversionRates);
   
@@ -75,7 +80,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
   );
 
   // --- Metrics Calculation ---
-  const analyticsAccounts = useMemo(() => accounts.filter(acc => acc.includeInAnalytics ?? true), [accounts]);
+  const analyticsAccounts = useMemo(() => accounts.filter(acc => countsIn(acc, 'netWorth')), [accounts]);
   const analyticsAccountIds = useMemo(() => new Set(analyticsAccounts.map(acc => acc.id)), [analyticsAccounts]);
   const analyticsTransactions = useMemo(
     () => transactions.filter(tx => analyticsAccountIds.has(tx.accountId)),
@@ -88,12 +93,15 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
     () => (activeTab === 'all' ? accounts.filter(acc => acc.status !== 'closed') : accountsInTab(openAccounts, activeTab)),
     [accounts, openAccounts, activeTab]
   );
-  const closedAccounts = useMemo(() => visibleAccounts.filter(acc => acc.status === 'closed'), [visibleAccounts]);
+  const closedAccounts = useMemo(() => visibleAccounts.filter(acc => acc.status === 'closed' && !isClosedWithBalance(acc) && !acc.archivedOn), [visibleAccounts]);
+  const archivedAccounts = useMemo(() => visibleAccounts.filter(acc => acc.status === 'closed' && !isClosedWithBalance(acc) && !!acc.archivedOn), [visibleAccounts]);
+  // D-AT-08: closed with money still in it (or still owed) counts in the totals and gets its own open group.
+  const closedWithBalance = useMemo(() => visibleAccounts.filter(isClosedWithBalance), [visibleAccounts]);
 
   const toDisplay = (eur: number) => convertCurrency(eur, getMainCurrency(), preferredCurrency, conversionRates);
 
   const stats = useMemo<PageStat[]>(() => {
-    const countable = tabAccounts.filter(acc => acc.includeInAnalytics ?? true);
+    const countable = [...tabAccounts, ...accountsInTab(closedWithBalance, activeTab)].filter(acc => countsIn(acc, 'netWorth'));
     const totals = calculateAccountTotals(countable, analyticsTransactions, loanPaymentOverrides);
     const money = (label: string, icon: string, eur: number, iconTone?: StatTone): PageStat => ({ label, icon, value: toDisplay(eur), format: 'money', currency: preferredCurrency, iconTone });
     const count = (label: string, icon: string, value: number, iconTone?: StatTone): PageStat => ({ label, icon, value, iconTone });
@@ -102,7 +110,24 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
       case 'all':
         return [money('Net worth', 'chart-line-data-01', totals.netWorth), money('Assets', 'home-01', totals.totalAssets, 'teal'), money('Debts', 'coins-01', Math.abs(totals.totalDebt), 'rose'), count('Accounts', 'layers-01', tabAccounts.length)];
       case 'accounts':
-        return [money('Total balance', 'wallet-02', totals.netWorth), money('30-day net flow', 'chart-line-data-01', computeCashSegmentNetFlow(countable, transactions, 30, { conversionRates })), count('Accounts', 'bank', tabAccounts.length)];
+      {
+        // AT-403: card payments the bank hasn't booked yet. Not in the balance above; shown so you know they're coming.
+        const cashIds = new Set(countable.map(acc => acc.id));
+        const reserved = goalReservedCash(countable, financialGoals, conversionRates);
+        // Fixed terms not yet matured and accounts that need notice: in the balance, but not money you can move today.
+        const todayIso = toLocalISOString(new Date());
+        const locked = countable.filter(acc => notAvailableToday(acc, todayIso)).reduce((sum, acc) => sum + Math.max(0, convertToMain(acc.balance, acc.currency, conversionRates)), 0);
+        const pending = transactions.filter(tx => tx.isPending && cashIds.has(tx.accountId)).reduce((sum, tx) => sum + convertToMain(tx.amount, tx.currency, conversionRates), 0);
+        return [
+          money('Total balance', 'wallet-02', totals.netWorth),
+          ...(pending !== 0 ? [money('Pending, not booked', 'clock', pending, 'neutral')] : []),
+          ...(reserved > 0 ? [money('Set aside for goals', 'target-01', reserved, 'teal')] : []),
+          ...(locked > 0 ? [money('Not available today', 'square-lock-02', locked, 'neutral')] : []),
+          ...(reserved > 0 || locked > 0 ? [money('Free to use', 'wallet', freeToUseCash(countable, financialGoals, todayIso, conversionRates), 'positive')] : []),
+          money('30-day net flow', 'chart-line-data-01', computeCashSegmentNetFlow(countable, transactions, 30, { conversionRates })),
+          count('Accounts', 'bank', tabAccounts.length),
+        ];
+      }
       case 'loans':
         return [money('Still to pay', 'coins-01', Math.abs(totals.totalDebt)), count('Loans', 'bank', tabAccounts.length)];
       case 'assets':
@@ -113,7 +138,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
         return [count('Cards', 'credit-card', tabAccounts.length, 'teal'), money('Owed on credit', 'coins-01', Math.abs(owed), 'rose')];
       }
     }
-  }, [tabAccounts, activeTab, analyticsTransactions, loanPaymentOverrides, transactions, conversionRates, preferredCurrency]);
+  }, [tabAccounts, closedWithBalance, activeTab, analyticsTransactions, loanPaymentOverrides, transactions, conversionRates, preferredCurrency, financialGoals]);
 
   const transactionsByAccount = useMemo(() => transactions.reduce((acc, transaction) => {
     (acc[transaction.accountId] = acc[transaction.accountId] || []).push(transaction);
@@ -165,9 +190,11 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
     const isComputed = account.type === 'Investment' && !!account.symbol && warrants.some(w => w.isin === account.symbol);
     return [
       { id: 'open', label: 'Open account', icon: 'link-square-02', onAction: () => handleAccountClick(account.id) },
-      { id: 'transactions', label: 'See transactions', icon: 'arrow-data-transfer-horizontal', onAction: () => onNavigateToTransactions({ accountName: account.name }) },
+      { id: 'transactions', label: 'See transactions', icon: 'arrow-data-transfer-horizontal', onAction: () => onNavigateToTransactions({ accountId: account.id }) },
       { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', startsGroup: true, onAction: () => openEditModal(account) },
       { id: 'adjust', label: 'Adjust balance', icon: 'sliders-horizontal', isDisabled: isComputed, onAction: () => openAdjustModal(account) },
+      ...(canArchive(account) ? [{ id: 'archive', label: 'Archive', icon: 'archive-02', onAction: () => saveAccount({ ...account, archivedOn: toLocalISOString(new Date()) }) }] : []),
+      ...(account.archivedOn ? [{ id: 'unarchive', label: 'Unarchive', icon: 'archive-02', onAction: () => saveAccount({ ...account, archivedOn: undefined }) }] : []),
       { id: 'delete', label: 'Delete', icon: 'delete-02', isDestructive: true, startsGroup: true, onAction: () => setDeletingAccount(account) },
     ];
   };
@@ -268,7 +295,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
         onClose={() => setDeletingAccount(null)}
         onConfirm={handleConfirmDelete}
         title={`Delete ${deletingAccount?.name ?? 'account'}?`}
-        message="This permanently removes the account and all its transactions. You can't undo it."
+        message={deletingAccount ? <AccountDeletePreview account={deletingAccount} bankLinked={linkedEnableBankingAccountIds.has(deletingAccount.id)} /> : undefined}
         confirmLabel="Delete account"
         requireText={deletingAccount?.name ?? ''}
         isDestructive
@@ -317,7 +344,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
             onSelect={() => undefined}
             menuFor={menuFor}
             onOpen={handleAccountClick}
-            onSeeTransactions={account => onNavigateToTransactions({ accountName: account.name })}
+            onSeeTransactions={account => onNavigateToTransactions({ accountId: account.id })}
             onAddCard={() => setAddModalOpen(true)}
             onReorder={handleReorderCards}
           />
@@ -328,6 +355,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
             onOpen={handleAccountClick}
             onOpenTab={tab => (tab ? setCurrentPage('Accounts', tab) : setCurrentPage('Investments'))}
             menuFor={menuFor}
+            connections={enableBankingConnections}
           />
         </>
       ) : activeTab === 'cards' ? (
@@ -340,7 +368,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
           onSelect={setSelectedCardId}
           menuFor={menuFor}
           onOpen={handleAccountClick}
-          onSeeTransactions={account => onNavigateToTransactions({ accountName: account.name })}
+          onSeeTransactions={account => onNavigateToTransactions({ accountId: account.id })}
           onAddCard={() => setAddModalOpen(true)}
           onReorder={handleReorderCards}
         />
@@ -353,7 +381,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
         {(activeTab === 'accounts' || activeTab === 'loans') && (
           <AccountsSplitBar
             title={activeTab === 'accounts' ? 'Where your money sits' : 'Where your debt sits'}
-            accounts={tabAccounts}
+            accounts={[...tabAccounts, ...accountsInTab(closedWithBalance, activeTab)]}
             balanceOf={account => {
               const balance = toDisplay(convertToMain(computeAccountDisplayBalance(account, transactionsByAccount[account.id] || [], loanPaymentOverrides, { conversionRates }), account.currency));
               // Money you hold counts; an overdrawn account is not a share of it.
@@ -385,7 +413,9 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
         <Button variant="ghost" icon="chart-line-data-01" onPress={() => setCurrentPage('Investments')}>Investments are in their own hub</Button>
       )}
 
+      {accountsInTab(closedWithBalance, activeTab).length > 0 && section('Closed with a balance', accountsInTab(closedWithBalance, activeTab))}
       {accountsInTab(closedAccounts, activeTab).length > 0 && section('Closed', accountsInTab(closedAccounts, activeTab), { isCollapsible: true, defaultExpanded: false })}
+      {accountsInTab(archivedAccounts, activeTab).length > 0 && section('Archived', accountsInTab(archivedAccounts, activeTab), { isCollapsible: true, defaultExpanded: false })}
     </div>
   );
 };

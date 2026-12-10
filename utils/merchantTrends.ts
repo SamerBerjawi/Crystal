@@ -1,5 +1,6 @@
 import { Account, Transaction } from '../types';
-import { convertToMain } from '../utils';
+import { convertToMain, toLocalISOString } from '../utils';
+import { actualAnalyticsTransactions } from './balanceEngine';
 import { normalizeMerchantKey } from './brandfetch';
 
 export interface TrendEntity { id: string; type: string; logoKey: string }
@@ -14,6 +15,7 @@ export const computeSpendTrends = (
   accounts: Account[],
   months: string[],
   showBalanceAdjustments: boolean,
+  today: string = toLocalISOString(new Date()),
 ): Record<string, number[]> => {
   const width = months.length;
   const monthIndex = new Map(months.map((m, i) => [m, i] as const));
@@ -25,18 +27,21 @@ export const computeSpendTrends = (
     return sums;
   };
 
-  for (const tx of transactions) {
+  // A71: booked rows only (no pending, future or reversed); split parents are left out so each split is counted once.
+  for (const tx of actualAnalyticsTransactions(transactions, today)) {
     if (!showBalanceAdjustments && tx.isBalanceAdjustment) continue;
     if (tx.isSplitParent || tx.isCombinedParent || tx.transferId) continue;
     const idx = monthIndex.get(tx.date.slice(0, 7));
     if (idx === undefined) continue;
-    const amount = Math.abs(convertToMain(tx.amount, tx.currency));
+    const signed = convertToMain(tx.amount, tx.currency);
     if (tx.merchant) {
       const key = normalizeMerchantKey(tx.merchant);
-      if (key) bucket(byMerchant, key)[idx] += amount;
+      // Net per month: a refund takes away from what you spent there instead of adding to it.
+      if (key) bucket(byMerchant, key)[idx] += signed;
     }
-    bucket(byAccount, tx.accountId)[idx] += amount;
+    bucket(byAccount, tx.accountId)[idx] += Math.abs(signed);
   }
+  for (const sums of byMerchant.values()) sums.forEach((value, index) => { sums[index] = Math.abs(value); });
 
   const accountIdsByInstitution = new Map<string, string[]>();
   for (const acc of accounts) {

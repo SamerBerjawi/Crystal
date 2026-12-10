@@ -23,6 +23,8 @@ export interface OccurrenceActions {
   onExpire: (o: Occurrence) => void;
   onWithhold?: (o: Occurrence) => void;
   onDelete: (o: Occurrence) => void;
+  /** Forecast-only change of one occurrence (amount, date, account, leave out, resolve). Works for derived items too. */
+  onAdjust?: (o: Occurrence) => void;
 }
 
 interface OccurrenceRowProps extends OccurrenceActions {
@@ -34,7 +36,7 @@ interface OccurrenceRowProps extends OccurrenceActions {
 }
 
 /** One payment or deposit: Post it, or open the menu for the rest (SCH-05, SCH-10 to SCH-13). */
-const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, onPost, onEdit, onSkip, onEndSeries, onExpire, onWithhold, onDelete }) => {
+const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, onPost, onEdit, onSkip, onEndSeries, onExpire, onWithhold, onDelete, onAdjust }) => {
   const isSkipped = o.status === 'skipped';
   const isOverdue = o.status === 'overdue';
   const isWarrantTax = !!o.bill?.id?.startsWith('warrant-tax-');
@@ -42,8 +44,13 @@ const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountNam
   const account = o.flow === 'move' ? `${accountName(o.accountId) ?? 'External'} to ${accountName(o.toAccountId) ?? 'External'}` : accountName(o.accountId);
   const name = o.merchant || o.description;
 
-  const actions: MenuAction[] = o.isReadOnly ? [] : [
+  const adjust: MenuAction[] = onAdjust && o.source !== 'recurring'
+    ? [{ id: 'adjust', label: o.isReadOnly ? 'Adjust in forecast' : 'Adjust in forecast only', icon: 'chart-evaluation', onAction: () => onAdjust(o) }]
+    : [];
+  // Derived loan, card and property payments keep their source on the account; the forecast copy stays adjustable.
+  const actions: MenuAction[] = o.isReadOnly ? adjust : [
     { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => onEdit(o) },
+    ...adjust,
     ...(isWarrantTax && onWithhold ? [
       { id: 'withhold', label: 'Withheld from income', icon: 'checkmark-circle-02', onAction: () => onWithhold(o) },
     ] : []),
@@ -95,7 +102,9 @@ const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountNam
         <p className="flex flex-wrap items-center gap-2">
           <span className={cn('type-body-strong truncate text-ink', isSkipped && 'line-through')}>{name}</span>
           {isOverdue && <Badge tone="attention" icon="alert-02" className="bg-amber/25 text-attention-text border border-amber/40 font-bold">Overdue</Badge>}
-          {isSkipped && <Badge tone="neutral">Skipped</Badge>}
+          {isSkipped && <Badge tone="neutral">{o.suppressed ? 'Left out' : 'Skipped'}</Badge>}
+          {o.manualResolution && <Badge tone="neutral">Resolved, no transaction</Badge>}
+          {!!o.conflicts?.length && <Badge tone="attention">Source changed</Badge>}
           {o.isOverride && !isSkipped && <Badge tone="neutral">Changed</Badge>}
           {o.flow === 'in' && <Badge tone="positive">Income</Badge>}
         </p>

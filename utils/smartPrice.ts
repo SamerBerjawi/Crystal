@@ -142,16 +142,29 @@ export const extractPriceCandidates = (doc: Document): SmartPriceCandidate[] => 
 
   const scoreText = (text: string, el: Element) => {
     let score = 0;
-    const attrHints = `${el.getAttribute('id') || ''} ${el.getAttribute('class') || ''} ${el.getAttribute('aria-label') || ''}`;
-    const hasCurrency = /[€$£¥₹]|\b(eur|usd|gbp|chf|cad|aud|sek|nok|dkk|jpy)\b/i.test(text);
-    const hasPriceWord = /(last|aktuell|nav|kurs|quote|bid|ask|preis|price|close|spot|wert|value)/i.test(`${text} ${attrHints}`);
+    const hintsOf = (node: Element) =>
+      `${node.getAttribute('id') || ''} ${node.getAttribute('class') || ''} ${node.getAttribute('aria-label') || ''}`;
+    const parent = el.parentElement;
+    // The currency or label often sits in a sibling node: <span>40.59</span><span>EUR</span>, or a "Kurs Geld" table cell.
+    const parentText = (parent?.textContent || '').replace(/\s+/g, ' ').trim();
+    const nearby = parentText.length <= 60 ? parentText : text;
+    const attrHints = `${hintsOf(el)} ${parent ? hintsOf(parent) : ''}`;
+    // Pair names such as "EUR/USD" or "BTC/USD" label a ticker, they don't mark a price's currency.
+    const hasCurrency = /[€$£¥₹]|\b(eur|usd|gbp|chf|cad|aud|sek|nok|dkk|jpy)\b/i.test(nearby.replace(/\b\w+\/\w+\b/g, ' '));
+    const hasPriceWord = /(last|aktuell|nav|kurs|quote|bid|ask|preis|price|close|spot|wert|value)/i.test(`${nearby} ${attrHints}`);
+    // Numbers near these words are changes, ranges or terms, not the current price.
+    const isOtherFigure = /\b(diff|change|chg|ausgabe\w*|issue|strike|basis\w*|nominal|hoch|tief|high|low|52w?)\b/i.test(
+      `${nearby} ${attrHints}`,
+    );
 
     if (hasCurrency) score += 3;
     if (hasPriceWord) score += 2;
-    if (/[.,]\d{1,4}\b/.test(stripDatesAndTimes(text))) score += 2;
+    if (/[.,]\d{1,6}\b/.test(stripDatesAndTimes(text))) score += 2;
     if (text.length <= 24) score += 1;
     if (['strong', 'b', 'h1', 'h2', 'h3', 'h4'].includes(el.tagName.toLowerCase())) score += 1;
     if (/%/.test(text) && !hasCurrency && !hasPriceWord) score -= 2;
+    if (isOtherFigure) score -= 2;
+    if (text.split(' ').length > 6) score -= 3; // a sentence, not a quote
     return score;
   };
 

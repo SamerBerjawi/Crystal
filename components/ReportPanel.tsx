@@ -18,6 +18,7 @@ import { Badge, ShowMore } from './ui/Display';
 import Icon from './ui/Icon';
 import { Amount, PrivacyContext } from './ui/Money';
 import SegmentedControl from './ui/SegmentedControl';
+import { countsIn } from '../utils/accountScope';
 import { cn } from '../lib/utils';
 
 const GROUPS = [{ id: 'merchant', label: 'Merchants' }, { id: 'category', label: 'Categories' }];
@@ -1363,7 +1364,7 @@ const ReportPanel: React.FC<ReportPanelProps> = ({ id, report, cashflow, filters
   const accounts = useAccountSelector(acc => acc);
   const bridgeAccountIds = useMemo(() => {
     if (filters?.accountId && filters.accountId !== 'all') return [filters.accountId];
-    return accounts.filter(acc => acc.includeInAnalytics ?? true).map(acc => acc.id);
+    return accounts.filter(acc => countsIn(acc, 'reports')).map(acc => acc.id);
   }, [accounts, filters?.accountId]);
   const bridgeRange = useMemo(
     () => (filters ? { start: parseLocalDate(filters.startDate), end: parseLocalDate(filters.endDate) } : undefined),

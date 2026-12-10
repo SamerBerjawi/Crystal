@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -67,7 +68,7 @@ const Goals: React.FC = () => {
   const [accountFilter, setAccountFilter] = useState(ALL);
   const [isReordering, setReordering] = useState(false);
 
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const sensors = useSensors(useSensor(PointerSensor), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
 
   const visibleGoals = useMemo(

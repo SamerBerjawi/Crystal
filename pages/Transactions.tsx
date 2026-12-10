@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { Transaction, Account, DisplayTransaction, RecurringTransaction, MerchantRule, User } from '../types';
-import { parseLocalDate, getMainCurrency } from '../utils';
+import { parseLocalDate, getMainCurrency, missingRates } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
 import TransactionDetailModal from '../components/TransactionDetailModal';
 import BulkCategorizeModal from '../components/BulkCategorizeModal';
@@ -8,7 +8,7 @@ import BulkEditTransactionsModal from '../components/BulkEditTransactionsModal';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
 import SplitTransactionModal from '../components/SplitTransactionModal';
 import CombineTransactionsModal from '../components/CombineTransactionsModal';
-import { useAccountsContext, usePreferencesSelector, useTransactionsContext } from '../contexts/DomainProviders';
+import { useAccountsContext, usePreferencesContext, usePreferencesSelector, useTransactionsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useReview } from '../contexts/ReviewContext';
 import { useDebounce } from '../hooks/useDebounce';
@@ -18,7 +18,7 @@ import { Button as AriaButton } from 'react-aria-components';
 import Icon from '../components/ui/Icon';
 import { Button, HoldButton, IconButton, SelectionBar } from '../components/ui/Actions';
 import { Badge, CountPill, ShowMore } from '../components/ui/Display';
-import { controlStyles } from '../components/ui/Fields';
+import { Checkbox, controlStyles, TextInput } from '../components/ui/Fields';
 import { Menu, type MenuAction } from '../components/ui/Menu';
 import { Amount } from '../components/ui/Money';
 import { Dialog, Popover } from '../components/ui/Overlays';
@@ -45,7 +45,10 @@ import {
   sortLedgerTransactions,
 } from '../utils/transactionsLedgerModel';
 import { useTransactionLedgerActions } from '../hooks/useTransactionLedgerActions';
+import { deletionImpact } from '../utils/transactionChanges';
+import { asOfAccountBalance, collectSplitParentIds, hasLedgerBalance } from '../utils/balanceEngine';
 import { useTransactionFilterOptions } from '../hooks/useTransactionFilterOptions';
+import { OPTIONAL_LEDGER_COLUMNS, saveLedgerView, viewFiltersFor, type LedgerView, type LedgerViewFilters } from '../utils/ledgerViews';
 
 interface TransactionsProps {
   user?: User;
@@ -148,7 +151,8 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     const lastApplied = appliedInitialFiltersRef.current;
     if (!lastApplied || lastApplied.account !== nextAccount || lastApplied.tag !== nextTag) {
       if (nextAccount) {
-        const account = accounts.find(a => a.name === nextAccount);
+        // An id first (ACC-11, stable across renames); a name from an older link still works.
+        const account = accounts.find(a => a.id === nextAccount) ?? accounts.find(a => a.name === nextAccount);
         if (account) setSelectedAccountIds([account.id]);
       }
       if (nextTag) {
@@ -207,6 +211,24 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
       if ((event.metaKey || event.ctrlKey) && event.key === 'k') {
         event.preventDefault();
         searchInputRef.current?.focus();
+        return;
+      }
+      // AT-301: J and K move between rows, X selects the focused one; Enter opens it (it's a button).
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"]')) return;
+      const rows = [...document.querySelectorAll<HTMLElement>('[data-ledger-row]')];
+      if (rows.length === 0) return;
+      const at = rows.findIndex(row => row === document.activeElement);
+      if (event.key === 'j' || event.key === 'k') {
+        event.preventDefault();
+        const next = at < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, at + (event.key === 'j' ? 1 : -1)));
+        rows[next].focus();
+        rows[next].scrollIntoView({ block: 'nearest' });
+      } else if (event.key === 'x' && at >= 0) {
+        event.preventDefault();
+        const id = rows[at].dataset.ledgerRow!;
+        setSelectedIds(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -325,7 +347,8 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     });
   }, []);
 
-  const { totalIncome, totalExpense, netFlow, topCategories } = useMemo(
+  const unconvertedCurrencies = useMemo(() => missingRates(filteredTransactions.map(tx => tx.currency)), [filteredTransactions]);
+  const { totalIncome, totalExpense, netFlow, topCategories, pending: pendingTotal, future: futureTotal, corrections: correctionsTotal } = useMemo(
     () => computeLedgerSummaryTotals(filteredTransactions),
     [filteredTransactions],
   );
@@ -375,6 +398,7 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     handleSaveBulkEdits,
     handleOpenDeleteModal,
     handleConfirmBulkDelete,
+    selectionDeletionIds,
     handleOpenAddModal,
     handleCloseModal,
     handleDuplicate,
@@ -695,6 +719,52 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     </AriaButton>
   );
 
+  // AT-301: saved views (preferences, every device) and hidden columns (this device, like density).
+  const { setPreferences } = usePreferencesContext();
+  const ledgerViews = usePreferencesSelector(p => p.ledgerViews) ?? [];
+  const [isViewsOpen, setViewsOpen] = useState(false);
+  const [viewName, setViewName] = useState('');
+  const [hiddenColumnList, setHiddenColumnList] = useLocalStorage<string[]>('crystal_ledger_hidden_columns', []);
+  const hiddenColumns = useMemo(() => new Set(hiddenColumnList), [hiddenColumnList]);
+  const currentFilters: LedgerViewFilters = {
+    search: searchTerm, type: typeFilter, startDate, endDate, minAmount, maxAmount, merchant: merchantFilter,
+    accountIds: selectedAccountIds, categoryNames: selectedCategoryNames, tagIds: selectedTagIds, locations: selectedLocations,
+  };
+  const applyView = (view: LedgerView) => {
+    const f = viewFiltersFor(view, { accountIds: accounts.map(a => a.id), tagIds: tags.map(t => t.id) });
+    setSearchTerm(f.search); setTypeFilter(f.type); setStartDate(f.startDate); setEndDate(f.endDate);
+    setMinAmount(f.minAmount); setMaxAmount(f.maxAmount); setMerchantFilter(f.merchant);
+    setSelectedAccountIds(f.accountIds); setSelectedCategoryNames(f.categoryNames); setSelectedTagIds(f.tagIds); setSelectedLocations(f.locations);
+  };
+  const saveView = () => {
+    if (!viewName.trim()) return;
+    setPreferences(prev => ({ ...prev, ledgerViews: saveLedgerView(prev.ledgerViews, viewName, currentFilters, `view-${Date.now().toString(36)}`) }));
+    setViewName('');
+  };
+  const removeView = (id: string) => setPreferences(prev => ({ ...prev, ledgerViews: (prev.ledgerViews ?? []).filter(view => view.id !== id) }));
+  const viewsMenu = (
+    <Menu
+      title="Views"
+      trigger={filterChip('Views', 0)}
+      items={[
+        ...ledgerViews.map(view => ({ id: view.id, label: view.name, icon: 'filter', onAction: () => applyView(view) })),
+        { id: 'manage', label: 'Save or remove views…', icon: 'add-01', startsGroup: ledgerViews.length > 0, onAction: () => setViewsOpen(true) },
+      ]}
+    />
+  );
+  const columnsPicker = (
+    <Popover title="Columns" trigger={filterChip('Columns', hiddenColumns.size)}>
+      <div className="space-y-2">
+        {OPTIONAL_LEDGER_COLUMNS.map(column => (
+          <Checkbox key={column.id} isSelected={!hiddenColumns.has(column.id)} onChange={on => setHiddenColumnList(on ? hiddenColumnList.filter(id => id !== column.id) : [...hiddenColumnList, column.id])}>
+            {column.label}
+          </Checkbox>
+        ))}
+      </div>
+    </Popover>
+  );
+
+
   const selectionMore: MenuAction[] = [
     { id: 'match-transfer', label: 'Match as transfer', icon: 'arrow-data-transfer-horizontal', isDisabled: !canMatchTransfer, onAction: handleMatchAsTransfer },
     { id: 'combine', label: 'Combine', icon: 'git-merge', isDisabled: !canCombine, onAction: handleOpenCombineModal },
@@ -704,6 +774,24 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     { id: 'recurring', label: 'Make recurring', icon: 'repeat-one-01', isDisabled: selectedIds.size !== 1, onAction: () => handleMakeRecurring() },
     ...(isMobile ? [{ id: 'delete', label: 'Delete', icon: 'delete-02', isDestructive: true, startsGroup: true, onAction: handleOpenDeleteModal }] : []),
   ];
+  // AT-307: with one cash, card or loan account shown, each day ends with that account's balance. It comes from every
+  // transaction on the account, so search and other filters never change it.
+  const singleAccount = selectedAccountIds.length === 1 ? accountMap[selectedAccountIds[0]] : undefined;
+  const splitParentIds = useMemo(() => collectSplitParentIds(transactions), [transactions]);
+  const closingBalanceOf = useMemo(() => {
+    if (!singleAccount || !hasLedgerBalance(singleAccount)) return undefined;
+    const cache = new Map<string, number>();
+    return (date: string) => {
+      if (!cache.has(date)) cache.set(date, asOfAccountBalance(singleAccount, transactions, date.slice(0, 10), undefined, splitParentIds));
+      return { amount: cache.get(date)!, currency: singleAccount.currency };
+    };
+  }, [singleAccount, transactions, splitParentIds]);
+
+  // AT-303: what the delete would do to each balance, from the same plan the save uses.
+  const deleteImpact = useMemo(
+    () => isDeleteConfirmOpen ? deletionImpact(transactions, selectionDeletionIds(), accounts) : undefined,
+    [isDeleteConfirmOpen, transactions, selectionDeletionIds, accounts],
+  );
   const deleteLabel = `Delete ${selectedIds.size} ${selectedIds.size === 1 ? 'transaction' : 'transactions'}`;
   const clearSelection = () => { setSelectedIds(new Set()); setSelecting(false); };
 
@@ -724,6 +812,10 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
           <div className="flex justify-between gap-3"><dt className="type-body text-muted">Income</dt><dd className="type-figure-row text-ink">{money(totalIncome, 'flow')}</dd></div>
           <div className="flex justify-between gap-3"><dt className="type-body text-muted">Spending</dt><dd className="type-figure-row text-ink">{money(-Math.abs(totalExpense))}</dd></div>
           <div className="flex justify-between gap-3 border-t border-line pt-2"><dt className="type-body-strong text-ink">Net</dt><dd className="type-figure-row text-ink">{money(netFlow, 'flow')}</dd></div>
+          {pendingTotal !== 0 && <div className="flex justify-between gap-3"><dt className="type-body text-muted">Pending, not booked yet</dt><dd className="type-figure-row text-muted">{money(pendingTotal, 'flow')}</dd></div>}
+          {futureTotal !== 0 && <div className="flex justify-between gap-3"><dt className="type-body text-muted">Dated ahead</dt><dd className="type-figure-row text-muted">{money(futureTotal, 'flow')}</dd></div>}
+          {unconvertedCurrencies.length > 0 && <p className="type-caption text-muted">Not in these totals: {unconvertedCurrencies.join(', ')} amounts, no exchange rate.</p>}
+          {correctionsTotal !== 0 && <div className="flex justify-between gap-3"><dt className="type-body text-muted">Balance corrections</dt><dd className="type-figure-row text-muted">{money(correctionsTotal, 'flow')}</dd></div>}
         </dl>
       </div>
       {topCategories.length > 0 && (
@@ -816,7 +908,43 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
       {isSplitModalOpen && transactionToSplit && <SplitTransactionModal onClose={() => { setIsSplitModalOpen(false); setTransactionToSplit(null); }} onSave={handleSaveSplits} transaction={transactionToSplit} incomeCategories={incomeCategories} expenseCategories={expenseCategories} />}
       {isCombineModalOpen && <CombineTransactionsModal onClose={() => { setIsCombineModalOpen(false); setTransactionsToCombine([]); }} onSave={handleSaveCombine} transactionsToCombine={transactionsToCombine} incomeCategories={incomeCategories} expenseCategories={expenseCategories} accounts={accounts} />}
       {isBulkEditModalOpen && <BulkEditTransactionsModal onClose={() => setBulkEditModalOpen(false)} onSave={handleSaveBulkEdits} transactionsToEdit={selectedTransactions} allTransactions={transactions} accounts={accounts} incomeCategories={incomeCategories} expenseCategories={expenseCategories} tags={tags} />}
+      <Dialog isOpen={isViewsOpen} onClose={() => setViewsOpen(false)} title="Views" description="A view keeps the Ledger's filters under a name, on all your devices.">
+        <form className="space-y-3" onSubmit={e => { e.preventDefault(); saveView(); }}>
+          <TextInput label="Save the current filters as" placeholder="For example: Groceries this year" value={viewName} onChange={setViewName} />
+          <Button type="submit" isDisabled={!viewName.trim()}>Save view</Button>
+        </form>
+        {ledgerViews.length > 0 && (
+          <ul className="mt-5 divide-y divide-line">
+            {ledgerViews.map(view => (
+              <li key={view.id} className="flex items-center justify-between gap-3 py-2">
+                <span className="type-body truncate text-ink">{view.name}</span>
+                <Button variant="ghost" size="sm" onPress={() => removeView(view.id)}>Remove</Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Dialog>
       <Dialog isOpen={isDeleteConfirmOpen} onClose={() => setIsDeleteConfirmOpen(false)} title={`${deleteLabel}?`} description="You can undo this right after.">
+        {deleteImpact && (
+          <div className="mb-4 space-y-2">
+            {deleteImpact.ids.length > selectedIds.size && (
+              <p className="type-caption text-muted">This removes {deleteImpact.ids.length} entries: the other side of each transfer and the parts of each split go too.</p>
+            )}
+            {Object.keys(deleteImpact.balanceChanges).length > 0 && (
+              <>
+                <p className="type-label text-ink">Balance change</p>
+                <ul className="divide-y divide-line">
+                  {Object.entries(deleteImpact.balanceChanges).map(([accountId, change]) => (
+                    <li key={accountId} className="flex items-center justify-between gap-3 py-1.5">
+                      <span className="type-body truncate text-ink">{accountMap[accountId]?.name ?? 'Account'}</span>
+                      <Amount value={change} currency={accountMap[accountId]?.currency ?? 'EUR'} tone="flow" className="type-figure-row" />
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
         <HoldButton block label={deleteLabel} onConfirm={handleConfirmBulkDelete} />
       </Dialog>
 
@@ -829,7 +957,15 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
         ]}
         actions={!isMobile ? (
           <>
-            <Button variant="secondary" icon="download-04" onPress={handleExport}>Export</Button>
+            <Menu
+              title="Export"
+              trigger={<Button variant="secondary" icon="download-04">Export</Button>}
+              items={[
+                { id: 'visible', label: `Rows shown (${filteredTransactions.length})`, icon: 'filter', onAction: () => handleExport(filteredTransactions, 'visible') },
+                ...(selectedIds.size > 0 ? [{ id: 'selected', label: `Selected rows (${selectedIds.size})`, icon: 'tick-02', onAction: () => handleExport(displayTransactions.filter(tx => selectedIds.has(tx.id)), 'selected') }] : []),
+                { id: 'all', label: `All transactions (${displayTransactions.length})`, icon: 'download-04', onAction: () => handleExport(displayTransactions, 'all') },
+              ]}
+            />
             <Button icon="add-01" onPress={handleOpenAddModal}>Add transaction</Button>
           </>
         ) : isSelecting
@@ -841,6 +977,7 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
         <>
           <div className="flex items-center gap-2">
             {search}
+            {viewsMenu}
             <Popover title="Filters" trigger={filterChip('Filter', activeFilterCount)}>
               <div className="space-y-5">
                 {filterSections.map(section => (
@@ -870,7 +1007,9 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
               </Popover>
             ))}
             {activeFilterCount > 0 && <Button variant="ghost" size="sm" onPress={clearFilters}>Clear</Button>}
-            <div className="ml-auto">
+            {viewsMenu}
+            <div className="ml-auto flex items-center gap-2">
+              {columnsPicker}
               <SegmentedControl items={[{ id: 'default', label: 'Comfortable' }, { id: 'high', label: 'Compact' }]} activeId={density} onChange={id => setDensity(id as typeof density)} />
             </div>
           </div>
@@ -921,6 +1060,8 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
             columnFilters={columnFilters}
             categories={allCategories}
             tags={tags}
+            closingBalanceOf={closingBalanceOf}
+            hiddenColumns={hiddenColumns}
           />
         ) : (
           <EmptyState
@@ -943,7 +1084,7 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
           <Button size="sm" variant="ghost" onPress={handleOpenCategorizeModal}>Categorise</Button>
           <Button size="sm" variant="ghost" onPress={() => setBulkEditModalOpen(true)}>Edit</Button>
           <Menu title="More actions" placement="top" trigger={<IconButton icon="more-horizontal" label="More actions" />} items={selectionMore} />
-          {!isMobile && <HoldButton label={deleteLabel} onConfirm={handleConfirmBulkDelete} />}
+          {!isMobile && <Button size="sm" variant="ghost" icon="delete" onPress={handleOpenDeleteModal}>Delete</Button>}
         </SelectionBar>
       )}
     </div>

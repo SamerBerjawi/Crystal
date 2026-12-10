@@ -15,7 +15,8 @@ import {
   type ActivityRange,
   type ActivityRow,
 } from '../../utils/activityModel';
-import { isoDay, parseDay } from '../../utils/accountPagesModel';
+import { historyCoverage, isoDay, parseDay } from '../../utils/accountPagesModel';
+import { asOfAccountBalance, collectSplitParentIds, hasLedgerBalance } from '../../utils/balanceEngine';
 import { EntityGlyph, MerchantLogo } from '../EntityIcon';
 import DayCalendar from './DayCalendar';
 import { Button } from '../ui/Actions';
@@ -27,7 +28,7 @@ import SegmentedControl from '../ui/SegmentedControl';
 import { EmptyState } from '../ui/States';
 import { Bars, Board, Donut, Figures, Section } from './charts';
 import type { ShellTab } from './AccountShell';
-import { shortDay, type AccountPanelProps } from './pageKit';
+import { day, shortDay, type AccountPanelProps } from './pageKit';
 
 interface ActivityViewProps {
   account: Account;
@@ -35,6 +36,8 @@ interface ActivityViewProps {
   categories: Category[];
   onOpen: (tx: DisplayTransaction) => void;
   onAdd: () => void;
+  /** AT-404: the full Ledger, filtered to this account. */
+  onOpenLedger?: () => void;
 }
 
 const RANGES = [{ id: '30d', label: '30 days' }, { id: '90d', label: '90 days' }, { id: '1y', label: 'Year' }, { id: 'all', label: 'All' }];
@@ -61,7 +64,7 @@ const Delta: React.FC<{ now: number; before?: number; goodWhen: 'up' | 'down' | 
   return <span className={cn(good === true && 'text-[var(--money-in)]', good === false && 'text-[var(--money-out)]')}>{up ? '▲' : '▼'} {Math.abs(change)}% vs the {RANGE_NAMES[range]} before</span>;
 };
 
-const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransactions, categories, onOpen, onAdd }) => {
+const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransactions, categories, onOpen, onAdd, onOpenLedger }) => {
   const [range, setRange] = useState<ActivityRange>('90d');
   const [kind, setKind] = useState<ActivityKind>('all');
   const [query, setQuery] = useState('');
@@ -70,6 +73,7 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
   const [shown, setShown] = useState(PAGE);
 
   const details = useMemo(() => categoryDetails(categories), [categories]);
+  const coverage = useMemo(() => historyCoverage(account, accountTransactions.map(({ tx }) => tx)), [account, accountTransactions]);
 
   const rows = useMemo<ActivityRow<Transaction>[]>(() => accountTransactions
     .filter(({ tx }) => !tx.isSplitParent && !tx.isCombinedParent)
@@ -98,6 +102,10 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
     return pickedDay ? filtered.filter(row => row.date === pickedDay) : filtered;
   }, [inPeriod, kind, query, category, pickedDay]);
   const groups = useMemo(() => groupByDay(visible, today), [visible, todayKey]);
+  // Each day's closing balance comes from every transaction on the account, so search and filters never change it.
+  const allTxs = useMemo(() => accountTransactions.map(({ tx }) => tx), [accountTransactions]);
+  const splitParents = useMemo(() => collectSplitParentIds(allTxs), [allTxs]);
+  const closingBalance = (date: string) => hasLedgerBalance(account) ? asOfAccountBalance(account, allTxs, date, undefined, splitParents) : undefined;
 
   const pageRows = groups.reduce<{ groups: typeof groups; used: number }>((acc, group) => {
     if (acc.used >= shown) return acc;
@@ -125,8 +133,18 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl items={RANGES} activeId={range} onChange={id => { setRange(id as ActivityRange); setPickedDay(undefined); resetPaging(); }} />
-        <Button variant="secondary" size="sm" icon="add-01" onPress={onAdd}>Add transaction</Button>
+        <div className="flex gap-2">
+          {onOpenLedger && <Button variant="ghost" size="sm" icon="arrow-right-01" onPress={onOpenLedger}>Open in Ledger</Button>}
+          <Button variant="secondary" size="sm" icon="add-01" onPress={onAdd}>Add transaction</Button>
+        </div>
       </div>
+      {coverage.from && (
+        <p className="type-caption text-muted">
+          Recorded from {day(coverage.from)}
+          {coverage.openedEarlier && coverage.opened ? `; the account opened ${day(coverage.opened)}, so earlier history isn't here` : ''}
+          {coverage.foreign.length > 0 ? `. ${coverage.foreign.join(', ')} amounts are shown at today's exchange rates` : ''}.
+        </p>
+      )}
 
       <Board>
         <Section span="side" title="At a glance" subtitle={range === 'all' ? 'Everything on this account' : `Last ${RANGE_NAMES[range]}`}>
@@ -187,7 +205,10 @@ const ActivityView: React.FC<ActivityViewProps> = ({ account, accountTransaction
                 <section key={group.date} aria-label={group.label}>
                   <header className="mb-1 flex items-baseline justify-between gap-3 px-1">
                     <h4 className="type-label text-muted">{group.label}</h4>
-                    <span className="type-caption text-muted">{group.net >= 0 ? '+' : ''}<Amount value={group.net} currency={account.currency} /></span>
+                    <span className="type-caption text-muted">
+                      {group.net >= 0 ? '+' : ''}<Amount value={group.net} currency={account.currency} />
+                      {closingBalance(group.date) !== undefined && <> · balance <Amount value={closingBalance(group.date)!} currency={account.currency} /></>}
+                    </span>
                   </header>
                   <ul className="divide-y divide-line overflow-hidden rounded-[var(--radius-lg)] border border-line">
                     {group.rows.map(row => {
@@ -269,7 +290,7 @@ const Chip: React.FC<{ label: string; onClear: () => void }> = ({ label, onClear
 export const activityTab = (props: AccountPanelProps, label = 'Activity'): ShellTab => ({
   id: 'activity',
   label,
-  content: <ActivityView account={props.account} accountTransactions={props.accountTransactions} categories={props.categories} onOpen={props.onTransactionClick} onAdd={props.onAddTransaction} />,
+  content: <ActivityView account={props.account} accountTransactions={props.accountTransactions} categories={props.categories} onOpen={props.onTransactionClick} onAdd={props.onAddTransaction} onOpenLedger={props.onOpenLedger} />,
 });
 
 export default ActivityView;

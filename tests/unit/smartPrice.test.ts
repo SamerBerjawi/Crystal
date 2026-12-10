@@ -149,3 +149,27 @@ test('extractPriceCandidates skips scripts/svgs/wrappers and finds prices beyond
   assert.ok(!results.some(c => c.value === 2.45), 'should skip pure percentage changes');
   assert.equal(results.filter(c => c.value === 148.92).length, 1, 'should deduplicate wrapper ancestors');
 });
+
+test('extractPriceCandidates ranks the headline price above tickers, prose and terms', () => {
+  // Twelve Data: 5-decimal price whose currency sits in a sibling span, beside a ticker bar of pairs.
+  const ticker = new FakeElement('li', { class: 'symbol' });
+  ticker.append(new FakeElement('span', { class: 'symbol-name' }, 'EUR/USD'));
+  ticker.append(new FakeElement('span', { class: 'symbol-price' }, '1.09'));
+  const head = new FakeElement('div', { class: 'stats-symbol-price' });
+  head.append(new FakeElement('span', {}, '40.59500'));
+  head.append(new FakeElement('span', { class: 'stats-symbol-price__currency' }, 'EUR'));
+  const diff = new FakeElement('div', { class: 'stats-symbol-price-diff' });
+  diff.append(new FakeElement('div', { class: 'stats-symbol-price-diff__text' }, '0.58'));
+  assert.equal(extractPriceCandidates(makeDoc([], [ticker, head, diff]))[0]?.value, 40.595);
+
+  // ariva: German "Kurs Geld" table row beats the issue price row and a prose paragraph.
+  const row = (label: string, value: string) => {
+    const tr = new FakeElement('tr');
+    tr.append(new FakeElement('td', {}, label));
+    tr.append(new FakeElement('td', { class: 'right' }, value));
+    return tr;
+  };
+  const prose = new FakeElement('p', {}, 'Andernfalls beträgt die Rückzahlung 6,31 * ( Kurs am Ende ) in €');
+  const doc = makeDoc([], [prose, row('Ausgabepreis', '10,00 €'), row('Kurs Geld', '12,11 €')]);
+  assert.equal(extractPriceCandidates(doc)[0]?.value, 12.11);
+});

@@ -260,7 +260,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ isOpen, onClose, o
         </div>
       }
     >
-      {message && <p className="type-body text-muted">{message}</p>}
+      {message && (typeof message === 'string' ? <p className="type-body text-muted">{message}</p> : message)}
       {requireText && (
         <TextInput
           id="confirm-input"

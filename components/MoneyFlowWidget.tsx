@@ -10,6 +10,7 @@ import { EntityGlyph } from './EntityIcon';
 import { EmptyState } from './ui/States';
 import { useWidgetBox } from './ui/WidgetGrid';
 import { cn } from '../lib/utils';
+import { isCorrection } from '../utils/balanceEngine';
 
 type Unit = 'weeks' | 'months' | 'quarters';
 
@@ -102,7 +103,7 @@ const MoneyFlowWidget: React.FC<MoneyFlowWidgetProps> = ({ accounts, transaction
       const eur = convertToMain(tx.amount, tx.currency);
       // Everything after a period ends is what the balance moved by since, so the balance at its end follows from today's.
       for (const row of rows) if (cashIds.has(tx.accountId) && day > row.end.getTime()) row.afterEur += eur;
-      if (tx.transferId || tx.isBalanceAdjustment || tx.isSplitParent || day < firstStart) continue;
+      if (tx.transferId || isCorrection(tx) || tx.isSplitParent || day < firstStart) continue;
       const row = rows.find(item => day >= item.start.getTime() && day <= item.end.getTime());
       if (!row) continue;
       if (tx.type === 'income') row.inEur += Math.abs(eur);
@@ -124,7 +125,7 @@ const MoneyFlowWidget: React.FC<MoneyFlowWidgetProps> = ({ accounts, transaction
     const categories = [...spent.entries()].filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([name, value]) => ({ name, value, share: total > 0 ? value / total : 0, color: topLevel.get(name)?.color || 'var(--muted)', icon: topLevel.get(name)?.icon }));
     const sources = new Map<string, number>();
     for (const tx of scoped) {
-      if (tx.type !== 'income' || tx.transferId || tx.isBalanceAdjustment || tx.isSplitParent || tx.date < from || tx.date > to) continue;
+      if (tx.type !== 'income' || tx.transferId || isCorrection(tx) || tx.isSplitParent || tx.date < from || tx.date > to) continue;
       const name = tx.merchant?.trim() || tx.description;
       sources.set(name, (sources.get(name) ?? 0) + toDisplay(Math.abs(convertToMain(tx.amount, tx.currency))));
     }

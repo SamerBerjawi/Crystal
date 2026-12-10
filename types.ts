@@ -45,7 +45,8 @@ export type OtherLiabilitySubType = 'Tax' | 'Private Debt' | 'Legal Settlement' 
 
 // Vehicle Specific Types
 export type FuelType = 'Gasoline' | 'Diesel' | 'Electric' | 'Hybrid' | 'LPG';
-export type VehicleOwnership = 'Owned' | 'Leased';
+/** Company: provided by an employer; not yours, so it counts as nothing (A90). */
+export type VehicleOwnership = 'Owned' | 'Leased' | 'Company';
 
 export interface AssetClosureDetails {
   closureType: 'Sold' | 'Returned' | 'Gifted' | 'Written Off' | 'Retired';
@@ -54,6 +55,10 @@ export interface AssetClosureDetails {
   incomeAccountId?: string; // Where the money goes if sold
   notes?: string;
   transactionId?: string; // Linked income transaction
+  /** AT-605: selling costs you entered, for the result only; never booked. */
+  fees?: number;
+  /** AT-605: the asset's value just before it was closed, restored by undo. */
+  valueBefore?: number;
 }
 
 export interface MileageLog {
@@ -83,12 +88,26 @@ export interface Account {
   accountNumber?: string; // IBAN or local account number
   routingNumber?: string; // BIC, SWIFT, Sort Code, or Routing Number
   apy?: number; // Annual Percentage Yield for savings
+  /** AT-405: the rate from each date on, oldest first; `apy` is the latest. Recorded when you change the rate. */
+  rateHistory?: { from: string; apy: number }[];
+  /** D-AT-09: the day this property's tax/insurance/HOA/rent stopped being generated from its details (converted to
+   * ordinary recurring items, or created after the change). Set: nothing is generated from its details. */
+  propertySeriesConvertedOn?: string;
   openingDate?: string; // Date account was opened
   /** A fixed term (a bill, bond or term deposit) ends on this date, and the money is paid out or rolled into a new term. */
   maturityDate?: string;
+  /** AT-405: days of notice the bank needs before you can take money out of this savings account. */
+  noticeDays?: number;
   rollsOver?: boolean;
   balanceLastSyncedAt?: string;
   balanceSource?: 'enable_banking' | 'manual';
+  /**
+   * Who sets the balance of a bank-linked account (D-AT-10). Unset or `bank`: a balance sync replaces it (the long-standing
+   * behaviour). `manual`: your balance is kept and the bank's figure is only recorded in `bankObservation`.
+   */
+  balancePolicy?: 'bank' | 'manual';
+  /** The last balance the bank reported. Neutral information: it is never compared with the effective balance or used to correct it. */
+  bankObservation?: { amount: number; currency: Currency; type?: string; observedAt: string };
 
   // Card specific
   expirationDate?: string; // MM/YY
@@ -203,9 +222,19 @@ export interface Account {
 
   isPrimary?: boolean;
   includeInAnalytics?: boolean;
+  /** AT-402: separate inclusion; each unset value falls back to includeInAnalytics (utils/accountScope.ts). */
+  inNetWorth?: boolean;
+  inReports?: boolean;
+  inForecast?: boolean;
+  /** Your part of the account, 1-100 percent; unset means all of it. Scales net worth only. */
+  ownershipShare?: number;
   sureId?: string;
   status?: 'open' | 'closed';
   closureDetails?: AssetClosureDetails;
+  /** AT-406: the day the account was closed (status 'closed'); cleared on reopen. */
+  closedOn?: string;
+  /** AT-406: a closed account at zero tucked away in Archived; its history stays. Cleared on reopen. */
+  archivedOn?: string;
 }
 
 export type RecurrenceFrequency = 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';
@@ -229,6 +258,8 @@ export interface EnableBankingAccount {
   lastSyncedAt?: string;
   /** The bank's ids of synced transactions you deleted; sync skips them (utils/deletedSync.ts). */
   deletedTransactionIds?: string[];
+  /** What the last sync of this account did (AT-201/204): counts, or why it failed. Failed data never advances lastSyncedAt. */
+  lastResult?: { at: string; added: number; updated: number; skippedDeleted: number; error?: string; balanceError?: string };
 }
 
 export interface EnableBankingConnection {
@@ -314,6 +345,23 @@ export interface RecurringTransactionOverride {
   amount?: number; // New amount if overridden (signed)
   description?: string; // New description if overridden
   isSkipped?: boolean;
+  /**
+   * Planning 3.0 occurrence override (ADR-001 §2). The key `recurringTransactionId|originalDate` also addresses
+   * derived loan/card/property installments and bills (incl. warrant tax). All fields are forecast-only: they never
+   * change a contract, a bill record or the Ledger.
+   */
+  /** Expected paying account for this occurrence only. */
+  accountId?: string;
+  /** Left out of the forecast and never regenerated as open (distinct from a user skip). */
+  suppressed?: boolean;
+  /** Marked resolved by hand, without a ledger transaction. No cash movement is created. */
+  manualResolution?: boolean;
+  reason?: string;
+  /** Increases on every write; a stale write or undo with an older revision is a conflict. */
+  revision?: number;
+  updatedAt?: string;
+  /** The source values when the override was first written, to show originals and detect source changes. */
+  source?: { amount: number; date: string; accountId?: string };
 }
 
 export type LoanPaymentOverrides = Record<string, Record<number, Partial<ScheduledPayment>>>;
@@ -370,10 +418,22 @@ export interface Transaction {
   isPending?: boolean;
   /** True when this transaction has been explicitly reversed/returned. */
   isReversed?: boolean;
+  /** You confirmed this row reverses (refunds) that transaction (AT-305). */
+  reversesTransactionId?: string;
+  /** Your edits, oldest first, at most 20 (utils/transactionHistory.ts, AT-302). */
+  revisions?: import('./utils/transactionHistory').TransactionRevision[];
   /** ISO timestamp when this transaction arrived from a bank sync. */
   syncedAt?: string;
   /** Fields you edited on a bank-synced transaction. Sync leaves them alone (utils/lockedFields.ts). */
-  lockedFields?: ('merchant' | 'description')[];
+  lockedFields?: ('merchant' | 'description' | 'category' | 'amount' | 'date')[];
+  /** A row from a file import that you changed afterwards; undoing the import keeps it (AT-207). */
+  editedAfterImport?: boolean;
+  /** Synced booked row that may be the settled version of this pending row (AT-203). A suggestion, never merged by itself. */
+  settlesPendingId?: string;
+  /** Synced rows: the bank's own values, kept as evidence apart from the values you edit (AT-105). */
+  bankSource?: { merchant: string; description: string; amount: number; date: string };
+  /** TXN-13 / A70: 'inferred' when the location was filled in from a merchant branch, not recorded at purchase. */
+  locationSource?: 'inferred';
 }
 
 export interface DisplayTransaction extends Transaction {
@@ -622,6 +682,8 @@ export interface TransactionRuleCondition {
   field: RuleFieldCondition;
   operator: RuleOperator;
   value: string;
+  /** TXN-05: amount conditions only. Set: matches only transactions in this currency. Unset (older rules): any currency. */
+  currency?: string;
 }
 
 export interface TransactionRuleAction {
@@ -666,6 +728,8 @@ export interface RuleRunBackup {
     originalDescription: string;
     /** Only on runs that could set a property or vehicle. Older runs never changed it. */
     originalAssetId?: string;
+    /** What the run set, per field (AT-107). Undo only reverts a field that still holds this value. Older runs lack it. */
+    applied?: Partial<Record<'category' | 'merchant' | 'description' | 'assetId', string>>;
   }[];
 }
 
@@ -740,6 +804,12 @@ export interface AppPreferences {
   ignoredSubscriptions?: string[];
   ignoredBillMatches?: string[];
   ignoredTransferMatches?: string[];
+  /** Reversal suggestions you said are unrelated: `${reversalId}:${originalId}`. */
+  ignoredReversalMatches?: string[];
+  /** Manual-vs-bank duplicates you said are different (AT-306). */
+  ignoredDuplicateMatches?: string[];
+  /** Saved Ledger filters (utils/ledgerViews.ts, AT-301). */
+  ledgerViews?: import('./utils/ledgerViews').LedgerView[];
   /** Financial independence plan (utils/fireCone.ts). Missing values use your own figures or the defaults. */
   fire?: import('./utils/fireCone').FireSettings;
   /** Trip mode (utils/trips.ts): the home country, if detecting it is wrong, and which map tiles to use. */
@@ -747,7 +817,13 @@ export interface AppPreferences {
   dismissedBillNotifications?: string[];
   /** Insight card ids you dismissed on the Overview (utils/insightsModel.ts). */
   dismissedInsights?: string[];
+  /** A66: rule suggestions you dismissed on Rules (suggestion ids are built from the evidence, so new evidence shows again). */
+  dismissedRuleSuggestions?: string[];
+  /** AT-802: Data checks you dismissed on All accounts (ids come from the evidence). */
+  dismissedDataIssues?: string[];
   matcherConfig?: import('./utils/matcherConfig').MatcherConfig;
+  /** Import column choices per file layout (utils/importReview.ts). */
+  importMappings?: Record<string, import('./utils/importReview').SavedImportMapping>;
   /** Goals counted in the forecast. Unset until the first time goals are known. */
   activeGoalIds?: string[];
   knownGoalIds?: string[];

@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { MerchantLocation, MerchantRule, Transaction, TransactionRule } from '../types';
 import { normalizeMerchantKey } from './brandfetch';
-import { ordinaryRules } from './rules';
+import { Filing, filingFor, isAlwaysFile, ordinaryRules, setFiling } from './rules';
 
 export const googleMapsUrl = (latitude: number, longitude: number) => `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`;
 
@@ -79,6 +79,8 @@ export const transactionsAtBranch = (transactions: Transaction[], logoKey: strin
     latitude: branch.latitude ?? tx.latitude,
     longitude: branch.longitude ?? tx.longitude,
     locationLabel: branch.label || branch.placeName || branch.city,
+    // TXN-13 / A70: the branch says where the merchant is, not where you paid.
+    locationSource: 'inferred' as const,
   }));
 
 /** Ordinary rules that set this merchant or look for its name. Its always file rule is shown as Category instead. */
@@ -110,3 +112,46 @@ export const newKeywordRule = (merchantName: string, keyword: string, category?:
     ...(description ? [{ field: 'description' as const, value: description }] : []),
   ],
 });
+
+const filled = (rule: MerchantRule) =>
+  Object.fromEntries(Object.entries(rule).filter(([, value]) => value !== undefined && value !== '' && value !== false)) as MerchantRule;
+
+/**
+ * Saves a merchant's details. Saving one under another merchant's name merges them (A67): the merchant you merge into keeps
+ * whatever this one leaves empty, branches are combined, its filing stays unless you set one, and keyword rules that set the
+ * old name set the new one, so merged transactions are not renamed back.
+ */
+export const saveMerchant = (
+  prefs: { merchantRules?: Record<string, MerchantRule>; transactionRules?: TransactionRule[] },
+  key: string,
+  name: string,
+  { category, defaultDescription, ...rule }: MerchantRule,
+  oldKey?: string,
+  oldName?: string,
+) => {
+  const merchantRules = { ...prefs.merchantRules };
+  let transactionRules = prefs.transactionRules ?? [];
+  const target = merchantRules[key] ?? {};
+  let filing: Filing = { category, description: defaultDescription };
+  if (!oldKey || oldKey === key) {
+    merchantRules[key] = { ...target, ...rule };
+  } else {
+    const kept = branchesOf(target);
+    const added = branchesOf(rule)
+      .filter(branch => !kept.some(other => other.id === branch.id || (!!branch.address && other.address === branch.address)))
+      .map(branch => ({ ...branch, isPrimary: kept.length === 0 && branch.isPrimary }));
+    merchantRules[key] = withBranches({ ...target, ...filled(rule) }, [...kept, ...added]);
+    const existing = filingFor(name, transactionRules);
+    const actionOf = (field: string) => existing?.actions.find(action => action.field === field)?.value;
+    filing = { category: category || actionOf('category'), description: defaultDescription || actionOf('description') };
+    delete merchantRules[oldKey];
+    transactionRules = transactionRules.filter(item => item.id !== `always-${oldKey}`);
+    const from = (oldName ?? '').trim().toLowerCase();
+    if (from) {
+      transactionRules = transactionRules.map(item => isAlwaysFile(item) || !item.actions.some(action => action.field === 'merchant' && action.value.trim().toLowerCase() === from)
+        ? item
+        : { ...item, actions: item.actions.map(action => (action.field === 'merchant' && action.value.trim().toLowerCase() === from ? { ...action, value: name } : action)) });
+    }
+  }
+  return { merchantRules, transactionRules: setFiling(transactionRules, key, name, filing) };
+};

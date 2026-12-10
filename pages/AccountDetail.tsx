@@ -1,5 +1,6 @@
 
 import React, { useMemo, useState, Suspense } from 'react';
+import AccountDeletePreview from '../components/accounts/AccountDeletePreview';
 import { Account, Transaction, DisplayTransaction, ScheduledPayment, MileageLog, EnableBankingConnection, EnableBankingAccount, EnableBankingSyncOptions, AssetClosureDetails } from '../types';
 import { convertCurrency, parseLocalDate, toLocalISOString } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
@@ -17,6 +18,9 @@ import EnableBankingSyncModal from '../components/EnableBankingSyncModal';
 import { toast } from 'sonner';
 import PageSkeleton from '../components/PageSkeleton';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { valueAfterValuationChange } from '../utils/accountDetailModel';
+import { isUnreviewedSync, REVIEW_SEARCH_KEY } from '../utils/syncedReviewModel';
+import { isUncategorised } from '../utils/overviewSummary';
 
 const AccountPanels = lazyWithRetry(() => import('../components/AccountPanels'));
 
@@ -26,13 +30,14 @@ const AccountDetail: React.FC<{
     setViewingAccountId: (id: string | null) => void;
     saveAccount: (account: Omit<Account, 'id'> & { id?: string }) => void;
     deleteAccount?: (id: string) => void;
-    onToggleStatus?: (id: string) => void;
+    onToggleStatus?: (id: string, closedOn?: string) => void;
     onOpenAccount?: (id: string, tab?: string) => void;
     enableBankingLink?: { connection: EnableBankingConnection; account: EnableBankingAccount };
     onTriggerEnableBankingSync?: (connectionId: string, connectionOverride?: EnableBankingConnection, options?: EnableBankingSyncOptions) => void | Promise<void>;
     onCloseAsset?: (accountId: string, details: AssetClosureDetails) => void;
     onRevertClosure?: (accountId: string) => void;
-}> = ({ account, setCurrentPage, setViewingAccountId, saveAccount, deleteAccount, onToggleStatus, onOpenAccount, enableBankingLink, onTriggerEnableBankingSync, onCloseAsset, onRevertClosure }) => {
+    onNavigateToTransactions?: (filters: { accountId: string }) => void;
+}> = ({ account, setCurrentPage, setViewingAccountId, saveAccount, deleteAccount, onToggleStatus, onOpenAccount, enableBankingLink, onTriggerEnableBankingSync, onCloseAsset, onRevertClosure, onNavigateToTransactions }) => {
     const { accounts } = useAccountsContext();
     const { transactions, saveTransaction, deleteTransactions } = useTransactionsContext();
     const { incomeCategories, expenseCategories } = useCategoryContext();
@@ -99,6 +104,9 @@ const AccountDetail: React.FC<{
         targetAccountIds?: string[];
     } | null>(null);
 
+    // AT-404: rows from this account waiting in the Queue (newly synced or without a category).
+    const reviewCount = useMemo(() => transactions.filter(tx => tx.accountId === account.id && (isUnreviewedSync(tx) || isUncategorised(tx))).length, [transactions, account.id]);
+
     const handleOpenTransactionModal = (tx?: Transaction) => {
         setEditingTransaction(tx || null);
         // Pre-configure transfer details if it's a loan with a linked account
@@ -149,7 +157,8 @@ const AccountDetail: React.FC<{
 
         saveAccount({
             ...account,
-            balance: newValue,
+            // ACC-03: a dated valuation only moves today's value when it is the latest one up to today.
+            balance: valueAfterValuationChange(account.priceHistory || [], updatedHistory, account.balance, toLocalISOString(new Date())),
             priceHistory: updatedHistory
         });
         setValuationModalOpen(false);
@@ -157,11 +166,9 @@ const AccountDetail: React.FC<{
 
     const handleDeleteValuation = (date: string) => {
         const updatedHistory = (account.priceHistory || []).filter(h => h.date !== date);
-        const lastEntry = updatedHistory.length > 0 ? [...updatedHistory].sort((a,b) => a.date.localeCompare(b.date))[updatedHistory.length - 1] : null;
-
         saveAccount({
             ...account,
-            balance: lastEntry ? lastEntry.price : (account.purchasePrice || account.balance),
+            balance: valueAfterValuationChange(account.priceHistory || [], updatedHistory, account.balance, toLocalISOString(new Date()), account.purchasePrice || account.balance),
             priceHistory: updatedHistory
         });
     };
@@ -410,7 +417,7 @@ const AccountDetail: React.FC<{
                     setCurrentPage('Accounts');
                 }}
                 title={`Delete ${account.name}?`}
-                message="This permanently removes the account and all its transactions. You can't undo it."
+                message={<AccountDeletePreview account={account} bankLinked={!!enableBankingLink} />}
                 confirmLabel="Delete account"
                 requireText={account.name}
                 isDestructive
@@ -485,6 +492,10 @@ const AccountDetail: React.FC<{
                     showBalanceAdjustments={showBalanceAdjustments}
                     onTransactionClick={handleTransactionClick}
                     onAddTransaction={() => handleOpenTransactionModal()}
+                    onAddTransfer={account.status !== 'closed' ? prefill => { setEditingTransaction(null); setInitialModalState(prefill ? { type: 'transfer', from: prefill.from, to: prefill.to, details: { amount: String(prefill.amount), date: prefill.date } } : { type: 'transfer', from: account.id }); setTransactionModalOpen(true); } : undefined}
+                    reviewCount={reviewCount}
+                    onOpenLedger={onNavigateToTransactions ? () => { setViewingAccountId(null); onNavigateToTransactions({ accountId: account.id }); } : undefined}
+                    onOpenReview={() => { sessionStorage.setItem(REVIEW_SEARCH_KEY, `${Date.now()}|${account.name}`); setViewingAccountId(null); setCurrentPage('Transactions', 'review'); }}
                     onAdjustBalance={handleOpenAdjustModal}
                     onBack={handleBack}
                     onOpenAccount={handleOpenLinkedAccount}
