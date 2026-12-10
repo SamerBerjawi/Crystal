@@ -223,6 +223,8 @@ export interface Account {
   sureId?: string;
   status?: 'open' | 'closed';
   closureDetails?: AssetClosureDetails;
+  /** AT-406: the day the account was closed (status 'closed'); cleared on reopen. */
+  closedOn?: string;
 }
 
 export type RecurrenceFrequency = 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';

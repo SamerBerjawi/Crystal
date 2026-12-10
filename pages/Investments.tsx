@@ -54,7 +54,7 @@ interface InvestmentsProps {
   manualPrices: Record<string, number | undefined>;
   onManualPriceChange: (isin: string, price: number | null | { date: string; price: number }[], date?: string) => void;
   prices: Record<string, number | null>;
-  onToggleAccountStatus: (accountId: string) => void;
+  onToggleAccountStatus: (accountId: string, closedOn?: string) => void;
   deleteAccount: (id: string) => void;
   transactions: Transaction[];
   onViewAccount?: (accountId: string) => void;

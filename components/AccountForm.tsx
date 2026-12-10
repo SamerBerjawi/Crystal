@@ -49,7 +49,7 @@ interface AccountFormProps {
   onClose: () => void;
   onSave: (account: Omit<Account, 'id'> & { id?: string }) => void;
   onDelete?: (accountId: string) => void;
-  onToggleStatus?: (accountId: string) => void;
+  onToggleStatus?: (accountId: string, closedOn?: string) => void;
 }
 
 /** One form for adding and editing (D-023): pick the type, then short sections for that type. */
@@ -59,6 +59,7 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
   const initial = useRef(account
     ? { ...draftFromAccount(account), ...(account.type === 'Property' ? { linkedLoanId: loansForAsset(account, accounts)[0]?.id ?? '' } : {}) }
     : emptyDraft());
+  const [closingOn, setClosingOn] = useState<string | null>(null);
   const [draft, setDraft] = useState<AccountDraft>(initial.current);
   const [isChoosingType, setChoosingType] = useState(!isEditing);
   const [isIconPickerOpen, setIconPickerOpen] = useState(false);
@@ -414,7 +415,7 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-2">
               {isEditing && onDelete && <Button variant="ghost" className="text-money-out" onPress={() => { onClose(); onDelete(account.id); }}>Delete</Button>}
-              {isEditing && onToggleStatus && <Button variant="ghost" onPress={() => { onToggleStatus(account.id); onClose(); }}>{account.status === 'closed' ? 'Reopen account' : 'Close account'}</Button>}
+              {isEditing && onToggleStatus && <Button variant="ghost" onPress={() => { if (account.status === 'closed') { onToggleStatus(account.id); onClose(); } else setClosingOn(toLocalISOString(new Date())); }}>{account.status === 'closed' ? 'Reopen account' : 'Close account'}</Button>}
               {!isEditing && <Button variant="ghost" onPress={() => setChoosingType(true)}>Change type</Button>}
             </div>
             <div className="flex gap-2 max-md:w-full">
@@ -435,6 +436,19 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
           ? `The next balance sync replaces your balance with the bank's (last reported ${account.bankObservation.amount.toLocaleString(undefined, { style: 'currency', currency: account.bankObservation.currency })}). No transaction is created.`
           : "The next balance sync replaces your balance with the bank's. No transaction is created."}
         confirmLabel="Let the bank set it"
+      />
+      <ConfirmDialog
+        isOpen={closingOn !== null}
+        onClose={() => setClosingOn(null)}
+        onConfirm={() => { if (account && onToggleStatus) onToggleStatus(account.id, closingOn || undefined); setClosingOn(null); onClose(); }}
+        title={`Close ${account?.name ?? 'this account'}?`}
+        message={
+          <div className="space-y-3">
+            <p className="type-body">It keeps its history. If money is still in it, it keeps counting in your totals until it's at zero.</p>
+            <DateInput label="Closed on" value={closingOn ?? ''} onChange={value => setClosingOn(value)} />
+          </div>
+        }
+        confirmLabel="Close account"
       />
       {isIconPickerOpen && <IconPicker onClose={() => setIconPickerOpen(false)} onSelect={icon => { setDraft(prev => ({ ...prev, icon })); setIconPickerOpen(false); }} selectedIcon={draft.icon} />}
     </>

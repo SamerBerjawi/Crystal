@@ -47,7 +47,7 @@ interface AccountsProps {
     setAccountOrder?: React.Dispatch<React.SetStateAction<string[]>>;
     initialSortBy: 'name' | 'balance' | 'manual';
     warrants: Warrant[];
-    onToggleAccountStatus: (accountId: string) => void;
+    onToggleAccountStatus: (accountId: string, closedOn?: string) => void;
     onNavigateToTransactions: (filters?: { accountId?: string | null; accountName?: string | null }) => void;
     linkedEnableBankingAccountIds: Set<string>;
     onSyncBanks?: () => void;

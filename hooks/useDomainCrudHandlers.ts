@@ -221,8 +221,11 @@ export function useDomainCrudHandlers({
     });
   }, [setAccounts]);
 
-  const handleToggleAccountStatus = useCallback((accountId: string) => {
-    setAccounts(prev => prev.map(acc => acc.id === accountId ? { ...acc, status: acc.status === 'closed' ? 'open' : 'closed', closureDetails: undefined } : acc));
+  // AT-406: closing records the day it took effect (today unless given); reopening clears it.
+  const handleToggleAccountStatus = useCallback((accountId: string, closedOn?: string) => {
+    setAccounts(prev => prev.map(acc => acc.id !== accountId ? acc : acc.status === 'closed'
+      ? { ...acc, status: 'open', closureDetails: undefined, closedOn: undefined }
+      : { ...acc, status: 'closed', closureDetails: undefined, closedOn: closedOn || toLocalISOString(new Date()) }));
   }, [setAccounts]);
 
   const handleCloseAsset = useCallback((accountId: string, details: AssetClosureDetails) => {

@@ -1,3 +1,4 @@
+import { formatShortDate } from '../../utils/dateFormat';
 import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import type { Account, Currency } from '../../types';
@@ -71,7 +72,7 @@ const AccountShell: React.FC<AccountShellProps> = ({ account, context, value, va
         <AccountLogo account={account} />
         <div className="min-w-0 flex-1">
           <h1 className="type-section-title truncate text-ink">{account.name}</h1>
-          <p className="type-caption truncate text-muted">{context}</p>
+          <p className="type-caption truncate text-muted">{context}{account.status === 'closed' && account.closedOn ? ` · Closed ${formatShortDate(account.closedOn)}` : ''}</p>
         </div>
         {siblings && (siblings.previous || siblings.next) && (
           <div className="flex shrink-0 gap-1 max-md:hidden">

@@ -155,6 +155,34 @@ test('AT-404/405 interest paid apart from estimate; a rate change is dated; Tran
   await expect(page.getByText('QA pending coffee')).toHaveCount(0);
 });
 
+test('AT-406 closing asks for the day it took effect; reopening clears it', async ({ authedPage: page, user }) => {
+  await seed(user);
+  await goTo(page, '/accounts/qa-old');
+  await accountAction(page, /^edit$/i);
+  await page.getByRole('button', { name: 'Close account' }).first().click();
+  // Desktop shows day/month/year boxes (dd/mm/yyyy here); phones a native date field.
+  const parts = page.getByRole('dialog').last().getByRole('spinbutton');
+  if (await parts.count()) { await parts.first().click(); await page.keyboard.type('30112026'); }
+  else await page.getByLabel('Closed on', { exact: true }).last().fill('2026-11-30');
+  const saved = waitForSave(page);
+  await page.getByRole('button', { name: 'Close account' }).last().click();
+  expect((await saved).status()).toBe(200);
+  await expect.poll(async () => {
+    const old = (await serverData(user)).accounts.find((a: { id: string }) => a.id === 'qa-old');
+    return [old?.status, old?.closedOn];
+  }).toEqual(['closed', '2026-11-30']);
+  await expect(page.getByText(/· Closed/).first()).toBeVisible();
+
+  await accountAction(page, /^edit$/i);
+  const reopened = waitForSave(page);
+  await page.getByRole('button', { name: 'Reopen account' }).first().click();
+  expect((await reopened).status()).toBe(200);
+  await expect.poll(async () => {
+    const old = (await serverData(user)).accounts.find((a: { id: string }) => a.id === 'qa-old');
+    return [old?.status, old?.closedOn];
+  }).toEqual(['open', undefined]);
+});
+
 test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
   const dir = process.env.AT3_SHOTS;
   test.skip(!dir || (page.viewportSize()?.width ?? 0) < 1024, 'set AT3_SHOTS to a folder to capture screenshots');
@@ -178,7 +206,9 @@ test('AT-4xx Phase 4 screenshots', async ({ authedPage: page, user }) => {
       await settle(); await shot('account-form-counts-in');
       await page.keyboard.press('Escape'); await settle();
       await goTo(page, '/accounts/qa-old'); await page.getByText('Interest paid this year').first().waitFor(); await settle(); await shot('account-savings-workspace');
-      await goTo(page, '/accounts/qa-joint'); await page.getByRole('tab', { name: 'Activity' }).click(); await page.getByText('QA unsorted').first().waitFor(); await settle(); await shot('account-activity-ledger-link');
+      await goTo(page, '/accounts/qa-joint'); await page.getByRole('tab', { name: 'Activity' }).click(); await page.getByText('QA unsorted').first().waitFor(); await page.getByRole('button', { name: 'Open in Ledger' }).evaluate(el => el.scrollIntoView({ block: 'center' })); await settle(); await shot('account-activity-ledger-link');
+      await goTo(page, '/accounts/qa-old'); await accountAction(page, /^edit$/i); await page.getByRole('button', { name: 'Close account' }).first().click(); await page.getByLabel('Closed on', { exact: true }).last().waitFor(); await settle(); await shot('account-close-date');
+      await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await settle();
       await goTo(page, '/accounts/qa-joint'); await accountAction(page, /^review 1$/i); await page.getByLabel('Search the queue').waitFor(); await settle(); await shot('queue-from-account');
     }
   }

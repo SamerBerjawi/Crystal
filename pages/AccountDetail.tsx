@@ -30,7 +30,7 @@ const AccountDetail: React.FC<{
     setViewingAccountId: (id: string | null) => void;
     saveAccount: (account: Omit<Account, 'id'> & { id?: string }) => void;
     deleteAccount?: (id: string) => void;
-    onToggleStatus?: (id: string) => void;
+    onToggleStatus?: (id: string, closedOn?: string) => void;
     onOpenAccount?: (id: string, tab?: string) => void;
     enableBankingLink?: { connection: EnableBankingConnection; account: EnableBankingAccount };
     onTriggerEnableBankingSync?: (connectionId: string, connectionOverride?: EnableBankingConnection, options?: EnableBankingSyncOptions) => void | Promise<void>;
