@@ -682,3 +682,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `components/InvoiceModal.tsx`, `utils/invoicesModel.ts` and `tests/unit/planning3InvoiceInstallments.test.ts`. Uses the existing payment terms field, no migration.
 - Confirmed the validation regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the editor preserved the linked installment, rejected an installment above the invoice total, and saved a €40.25 undated installment that appeared in Commitments.
 - `npm run lint`, `npm run build` and `npm test` passed. The test summary was 940 tests, 931 pass, 0 fail and 9 expected todos.
+
+### Phase 2 — P2-07 explicit trip payments (2026-12-10)
+
+- **P2-07 IN PROGRESS.** A user can plan a payment from a detected trip by entering a positive amount, due date and funding account. This saves one existing one-time payment linked to the trip. The same record appears in Trips and Commitments, and uses the existing Calendar and Forecast engine. Trip detection, itinerary pins and spending reports do not create forecast movements.
+- Changed files are `types.ts`, `pages/Trips.tsx`, `components/RecurringTransactionModal.tsx`, `utils/scheduleModel.ts`, `utils/eventDetail.ts` and `tests/unit/planning3TripCommitments.test.ts`. The optional trip link needs no migration. If trip detection changes its grouping ID, the payment remains in Planning under its own ID.
+- The focused regression failed before implementation. Focused check, lint, build and `npm test` passed. The test summary was 941 tests, 932 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 verified an explicitly scheduled €20.50 appeared in Trips and Commitments at 1440, 768 and 390 px in light and dark. Phone checks completed on a rerun with the picker sheet and editor scoped separately.

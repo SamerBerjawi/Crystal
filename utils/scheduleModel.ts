@@ -1558,6 +1558,11 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
   if (!(amount > 0)) return { ok: false, error: 'Enter an amount' };
   if (!draft.description.trim() && !draft.merchant.trim()) return { ok: false, error: 'Add a name' };
   if (!draft.startDate) return { ok: false, error: 'Choose a date' };
+  if (existingBill?.tripId) {
+    if (!draft.accountId) return { ok: false, error: 'Choose a funding account for this trip payment' };
+    if (!isCommitmentDate(draft.startDate)) return { ok: false, error: 'Choose a valid date' };
+    if (draft.kind !== 'bill' || draft.type !== 'expense') return { ok: false, error: 'A trip payment must be a one-time expense' };
+  }
   const incomeDetails = draft.type === 'income' && (draft.incomeDetails?.kind || draft.incomeDetails?.conditional)
     ? draft.incomeDetails : undefined;
   const fixedPaymentDate = draft.type === 'expense' && draft.fixedPaymentDate ? true : undefined;

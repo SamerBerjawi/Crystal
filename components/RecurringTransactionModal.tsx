@@ -121,6 +121,7 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
 
   const update = (patch: Partial<SeriesDraft>) => setDraft(prev => ({ ...prev, ...patch }));
 
+  const isTripPayment = !!billToEdit?.tripId;
   const isEditing = !!(recurringTransactionToEdit?.id || billToEdit?.id);
   const isBill = draft.kind === 'bill';
   const isTransfer = draft.type === 'transfer';
@@ -265,7 +266,7 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
         toast.error('Choose two different accounts');
         return;
       }
-    } else if (!isBill && !draft.accountId) {
+    } else if ((!isBill || isTripPayment) && !draft.accountId) {
       setErrors(prev => ({ ...prev, account: 'Choose an account' }));
       toast.error('Choose an account');
       return;
@@ -290,7 +291,7 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
     <SidePanel
       isOpen
       onClose={onClose}
-      title={isEditing ? `Edit ${draft.description || 'item'}` : isBill ? 'New one-time item' : 'New recurring item'}
+      title={isEditing ? `Edit ${draft.description || 'item'}` : isTripPayment ? 'Plan trip payment' : isBill ? 'New one-time item' : 'New recurring item'}
       isDirty={JSON.stringify(draft) !== JSON.stringify(initial.current)}
       footer={close => (
         <div className="flex justify-end gap-2">
@@ -300,7 +301,7 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
       )}
     >
       <form className="space-y-4" onSubmit={e => { e.preventDefault(); handleSave(); }}>
-        {!isEditing && (
+        {!isEditing && !isTripPayment && (
           <SmoothTab
             fullWidth
             className="w-full"
@@ -310,14 +311,14 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
             label="Transaction recurrence"
           />
         )}
-        <SmoothTab
+        {!isTripPayment && <SmoothTab
           fullWidth
           className="w-full"
           items={RECURRING_TYPES}
           value={draft.type}
           onChange={type => update({ type: type as SeriesDraft['type'], ...(isEditing ? {} : { category: '' }) })}
           label="Transaction type"
-        />
+        />}
 
         {/* 1. Amount: Exact same hero AmountPad as Add Transaction */}
         <div>

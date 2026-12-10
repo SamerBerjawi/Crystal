@@ -861,6 +861,7 @@ export interface BillPayment {
   linkedTransactionIds?: string[];
   accountId?: string; // The account it was paid from/to
   toAccountId?: string; // Destination account when type === 'transfer'
+  tripId?: string; // Explicit one-time payment created from Trips.
   warrantId?: string;
   merchant?: string;
   category?: string;
