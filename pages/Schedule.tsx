@@ -161,8 +161,8 @@ const SchedulePage: React.FC = () => {
   const visibleUndated = undatedCommitments.filter(row => visibleUndatedIds.has(row.bill.id));
 
   const incomePatterns = useMemo(() => tab === 'commitments' ? suggestIncomePatterns(
-    transactions, recurringTransactions, todayStr,
-  ) : [], [tab, transactions, recurringTransactions, todayStr]);
+    transactions, recurringTransactions, todayStr, invoices,
+  ) : [], [tab, transactions, recurringTransactions, todayStr, invoices]);
 
   const summary = useMemo(() => summarize(occurrences, today, convert, 30, OVERDUE_DAYS), [occurrences, today]);
   // The status layer only changes what the calendar shows; matching and balances use every occurrence.
@@ -927,7 +927,7 @@ const SchedulePage: React.FC = () => {
               <li key={pattern.id}>
                 <details className="py-2">
                   <summary className="min-h-11 cursor-pointer py-2 type-body-strong text-ink">
-                    {pattern.description} · {accountName(pattern.accountId)}
+                    {pattern.description} · {accountName(pattern.accountId)} · {{ weekly: 'Weekly', biweekly: 'Every two weeks', monthly: 'Monthly' }[pattern.cadence]}
                     {' · '}<Amount value={pattern.amountLow} currency={pattern.currency} />
                     {pattern.amountHigh !== pattern.amountLow && <>–<Amount value={pattern.amountHigh} currency={pattern.currency} /></>}
                   </summary>

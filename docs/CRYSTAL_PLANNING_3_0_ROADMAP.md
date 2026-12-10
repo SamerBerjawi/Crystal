@@ -731,3 +731,11 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - The focused occurrence regression failed before implementation. Focused checks covered the stable contractual key, override precedence and server alert date. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the editor saved the closure, moved the expected date, and kept the original due date and empty ledger.
 - Captured and inspected `docs/screenshots/planning-3-0/phase2/closed-date-1440-light.png` and `closed-date-390-dark.png`.
 - Lint, frontend build, server build and `npm test` passed. The test summary was 948 tests, 939 pass, 0 fail and 9 expected todos.
+
+### Phase 2 — P2-05 recurring income cadence evidence (2026-12-10)
+
+- **P2-05 IN PROGRESS.** Calendar recognizes weekly, fortnightly and monthly evidence using three recent booked payments from the same payer, native account and currency. The review shows cadence and the booked range. Invoice and installment receipts, including legacy links, are excluded from routine income evidence. The review creates no forecast movement.
+- Changed files are `utils/incomePatterns.ts`, `pages/Schedule.tsx` and `tests/unit/planning3IncomeCadence.test.ts`. No migration. The cadence windows are advisory.
+- The focused regression failed before implementation. Focused checks, lint, build and `npm test` passed. The test summary was 949 tests, 940 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the weekly and fortnightly evidence each showed three booked rows, legacy invoice receipts were excluded, and the commitments register stayed empty.
+- The separate PostgreSQL W34 suite verified existing invoice and quote workflows across desktop and phone with 8 passes.
