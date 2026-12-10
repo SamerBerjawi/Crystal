@@ -1,3 +1,4 @@
+import { invoiceOccurrenceId } from '../utils/invoicesModel';
 import React, { useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
@@ -177,7 +178,14 @@ const SchedulePage: React.FC = () => {
     const map = new Map<string, { name: string; currency: BillPayment['currency'] }>();
     for (const rt of [...recurringTransactions, ...syntheticSeries(accounts, transactions, loanPaymentOverrides)]) map.set(rt.id, { name: rt.merchant || rt.description, currency: rt.currency });
     for (const b of allBills) map.set(b.id, { name: b.merchant || b.description, currency: b.currency });
-    for (const invoice of invoices) map.set(`invoice:${invoice.id}`, { name: invoice.number, currency: invoice.currency });
+    for (const invoice of invoices) {
+      const root = invoiceOccurrenceId(invoice.id);
+      map.set(root, { name: invoice.number, currency: invoice.currency });
+      map.set(`${root}:balance`, { name: `${invoice.number} · Unscheduled balance`, currency: invoice.currency });
+      for (const term of invoice.paymentTerms ?? []) {
+        map.set(invoiceOccurrenceId(invoice.id, term.id), { name: `${invoice.number} · ${term.label}`, currency: invoice.currency });
+      }
+    }
     return map;
   }, [recurringTransactions, accounts, transactions, loanPaymentOverrides, allBills, invoices]);
 
@@ -884,7 +892,8 @@ const SchedulePage: React.FC = () => {
                     <div className="min-w-0">
                       <Button variant="ghost" size="sm" onPress={() => setDetailItem(occurrence)}>{occurrence.description}</Button>
                       <p className="type-caption text-muted">
-                        {SOURCE_LABEL[occurrence.source]} · Expected {shortDay(occurrence.date)}
+                        {occurrence.invoiceId ? 'Issued invoice' : SOURCE_LABEL[occurrence.source]}
+                        {occurrence.date ? ` · Expected ${shortDay(occurrence.date)}` : (occurrence.override?.date || occurrence.sourceValues?.date) ? ' · Receiving account needed' : ' · No expected date'}
                         {ageDays > 0 && ` · ${ageDays} ${ageDays === 1 ? 'day' : 'days'} past expected`}
                         {exposureOnly && ' · Review only'}
                         {occurrence.bill?.currencyUnverified && ' · Unverified currency'}

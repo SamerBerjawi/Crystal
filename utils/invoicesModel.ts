@@ -10,6 +10,9 @@ export const invoiceCashAccounts = (accounts: Account[], currency: Currency): Ac
   accounts.filter(account => account.currency === currency && account.status !== 'closed' &&
     (account.type === 'Checking' || account.type === 'Savings'));
 
+export const invoiceOccurrenceId = (id: string, termId?: string): string =>
+  termId === undefined ? `invoice:${id}` : `invoice:${id}:term:${encodeURIComponent(termId)}`;
+
 export const INVOICE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'paid', 'overdue'];
 export const QUOTE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'accepted', 'rejected'];
 export const STATUS_LABELS: Record<InvoiceStatus, string> = { draft: 'Draft', sent: 'Sent', paid: 'Paid', overdue: 'Overdue', accepted: 'Accepted', rejected: 'Rejected' };

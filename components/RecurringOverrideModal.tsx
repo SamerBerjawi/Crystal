@@ -41,6 +41,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
   const source = o.sourceValues ?? { amount: o.originalAmount ?? o.amount, date: o.date, accountId: o.accountId };
   const openedRevision = useMemo(() => existing?.revision ?? 0, []); // eslint-disable-line react-hooks/exhaustive-deps
   const accountOptions = useAccountPickerOptions(accounts);
+  const receivingAccounts = o.invoiceId ? invoiceCashAccounts(accounts, o.currency) : null;
 
   const startAmount = safeRound(Math.abs(existing?.amount ?? source.amount), 2).toFixed(2);
   const startDate = existing?.date || source.date;
@@ -65,10 +66,14 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
     const typed = parseAmountInput(amount);
     if (!Number.isFinite(typed)) return null;
     const amountChanged = Math.abs(typed - source.amount) > 0.005 || existing?.amount !== undefined;
-    return { type: 'edit', ...(amountChanged ? { amount: typed } : {}), date, accountId: accountId || undefined, reason };
+    return { type: 'edit', ...(amountChanged ? { amount: typed } : {}), ...(date ? { date } : {}), accountId: accountId || undefined, reason };
   };
 
   const save = () => {
+    if (receivingAccounts && date && !receivingAccounts.some(account => account.id === accountId)) {
+      setError('Choose an available receiving account in the invoice currency.');
+      return;
+    }
     const action = editAction();
     if (!action) { setError('Enter an amount.'); return; }
     run(action);
@@ -91,7 +96,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
       isOpen
       onClose={onClose}
       title={`Change ${o.merchant || o.description}`}
-      description={`Only the payment planned for ${longDay(o.invoiceId ? source.date : o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
+      description={o.invoiceId && !source.date ? "Set an expected date for this receivable in the forecast." : `Only the payment planned for ${longDay(o.invoiceId ? source.date : o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
       isDirty={isDirty}
       footer={close => (
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -115,7 +120,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
           <p className="flex flex-wrap items-center gap-2">
             <span>From the source:</span>
             <span className="font-medium text-ink"><Amount value={source.amount} currency={o.currency} /></span>
-            <span>on {longDay(source.date)}</span>
+            <span>{source.date ? `on ${longDay(source.date)}` : 'No due date recorded'}</span>
             {!o.invoiceId && source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the weekend rule)</span>}
             {existing && <Badge tone="neutral">Changed{existing.updatedAt ? `, ${new Date(existing.updatedAt).toLocaleDateString()}` : ''}</Badge>}
             {isSuppressed && <Badge tone="neutral">Left out</Badge>}
@@ -130,7 +135,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
           <AmountInput label="Expected amount" value={amount} onChange={setAmount} currency={o.currency} />
         </div>
         {o.flow !== 'move' && (
-          <Select label={o.invoiceId ? "Receiving account" : "Paying account"} options={accountOptions({ selected: accountId }).filter(option => !o.invoiceId || invoiceCashAccounts(accounts, o.currency).some(account => account.id === option.id))} value={accountId || null} onChange={setAccountId} placeholder="No account" />
+          <Select label={o.invoiceId ? "Receiving account" : "Paying account"} options={accountOptions({ selected: accountId }).filter(option => !receivingAccounts || receivingAccounts.some(account => account.id === option.id))} value={accountId || null} onChange={setAccountId} placeholder="No account" />
         )}
         <TextInput label="Reason (optional)" value={reason} onChange={setReason} />
         {impact && (

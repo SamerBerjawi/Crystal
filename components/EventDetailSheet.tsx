@@ -85,7 +85,7 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
         {d.principal !== undefined && d.interest !== undefined && (
           <Row label="Principal / interest"><Amount value={d.principal} currency={o.currency} /> / <Amount value={d.interest} currency={o.currency} /></Row>
         )}
-        <Row label="Due">{longDay(d.dates.due)}</Row>
+        <Row label="Due">{d.dates.due ? longDay(d.dates.due) : 'No due date recorded'}</Row>
         {d.dates.expected !== d.dates.due && <Row label="Expected on">{longDay(d.dates.expected)}</Row>}
         {d.dates.paid && <Row label="Paid on">{longDay(d.dates.paid)}</Row>}
         <Row label="Account">{account}{d.changed.includes('account') ? ' (your change)' : ''}</Row>

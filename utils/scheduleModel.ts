@@ -1,9 +1,9 @@
 import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
-import { invoiceCashAccounts, isIssuedReceivable } from './invoicesModel';
+import { invoiceCashAccounts, invoiceOccurrenceId, isIssuedReceivable } from './invoicesModel';
 import Big from 'big.js';
 import type {
   ScheduledPayment,
-  Account, BillPayment, Currency, Invoice, LoanPaymentOverrides, RecurrenceFrequency, RecurringTransaction,
+  Account, BillPayment, Currency, Invoice, LoanPaymentOverrides, PaymentTerm, RecurrenceFrequency, RecurringTransaction,
   RecurringTransactionOverride, ScheduledIncomeDetails, ScheduledItem, Transaction, WeekendAdjustment,
 } from '../types';
 import {
@@ -76,6 +76,7 @@ export interface OccurrenceInput {
   overrides: RecurringTransactionOverride[];
   bills: BillPayment[];
   invoices?: Invoice[];
+  includeUndatedReceivables?: boolean;
   accounts: Account[];
   transactions: Transaction[];
   loanPaymentOverrides?: LoanPaymentOverrides;
@@ -878,9 +879,18 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   }
 
   const billClaims = new Set(bills.flatMap(billLinkIds));
-  const invoiceLinks = new Set((input.invoices ?? []).flatMap(invoice => invoice.linkedTransactionId ? [invoice.linkedTransactionId] : []));
+  const invoiceClaims = new Map<string, Set<string>>();
+  for (const invoice of input.invoices ?? []) {
+    const ids = [invoice.linkedTransactionId, ...(invoice.paymentTerms ?? []).map(term => term.linkedTransactionId)];
+    for (const id of ids) {
+      if (!id) continue;
+      const owners = invoiceClaims.get(id) ?? new Set<string>();
+      owners.add(invoice.id);
+      invoiceClaims.set(id, owners);
+    }
+  }
   const invoiceOwnedIds = settlementTransactions
-    .filter(tx => !billClaims.has(tx.id) && !tx.recurringSourceId && (tx.linkedInvoiceId || invoiceLinks.has(tx.id)))
+    .filter(tx => !billClaims.has(tx.id) && !tx.recurringSourceId && (tx.linkedInvoiceId || invoiceClaims.has(tx.id)))
     .map(tx => tx.id);
   const { allocations } = matchPaidDetailed(out, settlementTransactions, seriesById, {
     preAllocatedTxIds: new Set([...preAllocatedTxIds, ...invoiceOwnedIds]),
@@ -919,17 +929,11 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   if (invoices.length) {
     const reversed = collectReversedTransactionIds(settlementTransactions);
     const splitParents = collectSplitParentIds(transactions);
-    const legacyClaims = new Map<string, number>();
-    for (const invoice of invoices) {
-      const id = invoice.linkedTransactionId;
-      if (id) legacyClaims.set(id, (legacyClaims.get(id) ?? 0) + 1);
-    }
     const invoicePayments = new Map<string, Transaction[]>();
     const invoiceById = new Map(invoices.map(invoice => [invoice.id, invoice]));
-    const legacyOwner = new Map(invoices.filter(invoice => !!invoice.linkedTransactionId)
-      .map(invoice => [invoice.linkedTransactionId!, invoice.id]));
     for (const tx of settlementTransactions) {
-      const ownerId = tx.linkedInvoiceId ?? (legacyClaims.get(tx.id) === 1 ? legacyOwner.get(tx.id) : undefined);
+      const owners = invoiceClaims.get(tx.id);
+      const ownerId = tx.linkedInvoiceId ?? (owners?.size === 1 ? owners.values().next().value : undefined);
       if (!ownerId || billClaims.has(tx.id) || tx.recurringSourceId || tx.transferId ||
           preAllocatedTxIds.has(tx.id) || reversed.has(tx.id) || isRestatedForBalance(tx, splitParents) ||
           tx.currency !== invoiceById.get(ownerId)?.currency) continue;
@@ -939,34 +943,82 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     }
 
     for (const invoice of invoiceById.values()) {
-      if (!isIssuedReceivable(invoice) || !invoice.dueDate || !isCommitmentDate(invoice.dueDate) ||
-          !Number.isFinite(invoice.total) || invoice.total <= 0) continue;
+      if (!isIssuedReceivable(invoice) || !Number.isFinite(invoice.total) || invoice.total <= 0) continue;
       const eligibleAccounts = invoiceCashAccounts(accounts, invoice.currency);
-      if (!eligibleAccounts.some(account => account.id === invoice.paymentAccountId)) continue;
-      const sourceId = `invoice:${invoice.id}`;
-      const key = `${sourceId}|${invoiceDateKey}`;
-      const ov = overrideMap.get(key);
-      const date = ov?.date ?? invoice.dueDate;
-      if (date > toStr) continue;
-      const sourceValues: SourceValues = { amount: invoice.total, date: invoice.dueDate, accountId: invoice.paymentAccountId };
+      const root = invoiceOccurrenceId(invoice.id);
+      const rootOverride = overrideMap.get(`${root}|${invoiceDateKey}`);
+      const terms = invoice.paymentTerms ?? [];
+      const scheduled = round2(terms.reduce((sum, term) => safeAdd(sum, term.amount), 0));
+      const validSchedule = terms.length > 0 && scheduled <= round2(invoice.total) &&
+        new Set(terms.map(term => term.id)).size === terms.length &&
+        terms.every(term => term.id && Number.isFinite(term.amount) && term.amount > 0 && (!term.currency || term.currency === invoice.currency));
+      // A pre-existing whole-invoice override stays in force until reset.
+      const usingTerms = validSchedule && !rootOverride;
+      const termRows = usingTerms ? [...terms].sort((a, b) =>
+        (isCommitmentDate(a.dueDate) ? a.dueDate : '~').localeCompare(isCommitmentDate(b.dueDate) ? b.dueDate : '~') ||
+        a.id.localeCompare(b.id)) : [];
+      const terminal = new Set(['expired', 'withheld', 'waived', 'cancelled']);
       const payments = invoicePayments.get(invoice.id) ?? [];
-      const gross = ov?.amount ?? invoice.total;
-      const paid = round2(Math.max(0, payments.reduce((net, tx) => safeAdd(net, tx.amount), 0)));
-      const amount = round2(Math.max(0, safeSubtract(gross, paid)));
-      const suppressed = !!ov?.suppressed;
-      const status = suppressed || ov?.isSkipped ? 'skipped' : amount <= 0.005 || ov?.manualResolution ? 'paid' : statusFor(date, todayStr);
-      if (status === 'paid' && date < rangeFrom) continue;
-      kept.push({
-        key, source: 'bill', sourceId, invoiceId: invoice.id, originalDate: invoiceDateKey, date, amount,
-        currency: invoice.currency, flow: 'in', type: 'deposit',
-        description: `${invoice.number} · ${invoice.entityName}`,
-        accountId: eligibleAccounts.some(account => account.id === ov?.accountId) ? ov?.accountId : invoice.paymentAccountId,
-        status, isReadOnly: true, isOverride: !!ov, sourceValues,
-        originalAmount: gross, allocatedAmount: Math.min(gross, paid),
-        matchedTransactionId: payments.at(-1)?.id,
-        suppressed, manualResolution: ov?.manualResolution, override: ov,
-        conflicts: ov ? overrideConflicts(ov, sourceValues) : undefined,
+      let available = round2(Math.max(0, payments.reduce((net, tx) => safeAdd(net, tx.amount), 0)));
+      const explicit = new Map<string, { amount: number; tx: Transaction }>();
+      for (const term of termRows) {
+        if (!term.linkedTransactionId || terminal.has(term.status) ||
+            terms.filter(other => other.linkedTransactionId === term.linkedTransactionId).length !== 1) continue;
+        const tx = payments.find(row => row.id === term.linkedTransactionId);
+        if (!tx || tx.amount <= 0) continue;
+        const amount = Math.min(available, round2(term.amount), round2(tx.amount));
+        explicit.set(term.id, { amount, tx });
+        available = round2(safeSubtract(available, amount));
+      }
+
+      const rows: { sourceId: string; label: string; amount: number; date: string; accountId?: string; term?: PaymentTerm }[] = termRows.map(term => ({
+        sourceId: invoiceOccurrenceId(invoice.id, term.id),
+        label: term.label, amount: round2(term.amount), date: term.dueDate,
+        accountId: term.accountId ?? invoice.paymentAccountId, term,
+      }));
+      const remainder = usingTerms ? round2(safeSubtract(invoice.total, scheduled)) : round2(invoice.total);
+      if (remainder > 0) rows.push({
+        sourceId: usingTerms ? `${root}:balance` : root,
+        label: usingTerms ? 'Unscheduled balance' : '',
+        amount: remainder,
+        date: usingTerms || (terms.length > 0 && !validSchedule && !rootOverride) ? '' : invoice.dueDate ?? '',
+        accountId: invoice.paymentAccountId, term: undefined,
       });
+
+      for (const row of rows) {
+        if (row.term && terminal.has(row.term.status)) continue;
+        const key = `${row.sourceId}|${invoiceDateKey}`;
+        const ov = overrideMap.get(key);
+        const sourceDate = isCommitmentDate(row.date) ? row.date : '';
+        const date = ov?.date ?? sourceDate;
+        const accountId = eligibleAccounts.some(account => account.id === ov?.accountId) ? ov?.accountId : row.accountId;
+        const sourceValues: SourceValues = { amount: row.amount, date: sourceDate, accountId: row.accountId };
+        const gross = ov?.amount ?? row.amount;
+        const targeted = row.term ? explicit.get(row.term.id) : undefined;
+        const targetedAmount = targeted?.amount ?? 0;
+        const general = Math.min(available, Math.max(0, round2(safeSubtract(row.amount, targetedAmount))));
+        available = round2(safeSubtract(available, general));
+        const recorded = !row.term?.linkedTransactionId && row.term?.status === 'paid' ? row.amount :
+          !row.term?.linkedTransactionId && row.term?.status === 'partial' ? row.term.paidAmount ?? 0 : 0;
+        const paid = Math.min(gross, Math.max(0, recorded, round2(safeAdd(targetedAmount, general))));
+        const amount = round2(Math.max(0, safeSubtract(gross, paid)));
+        const datedCash = isCommitmentDate(date) && eligibleAccounts.some(account => account.id === accountId);
+        if (datedCash ? date > toStr : !input.includeUndatedReceivables) continue;
+        const suppressed = !!ov?.suppressed;
+        const status = suppressed || ov?.isSkipped ? 'skipped' : amount <= 0.005 || ov?.manualResolution ? 'paid' :
+          isCommitmentDate(date) ? statusFor(date, todayStr) : 'upcoming';
+        if (status === 'paid' && date < rangeFrom) continue;
+        kept.push({
+          key, source: 'bill', sourceId: row.sourceId, invoiceId: invoice.id, originalDate: invoiceDateKey,
+          date: datedCash ? date : '', amount, currency: invoice.currency, flow: 'in', type: 'deposit',
+          description: [invoice.number, invoice.entityName, row.label].filter(Boolean).join(' · '),
+          accountId, status, isReadOnly: true, isOverride: !!ov, sourceValues,
+          originalAmount: gross, allocatedAmount: paid,
+          matchedTransactionId: targeted?.tx.id ?? (!usingTerms && general > 0 ? payments.at(-1)?.id : undefined),
+          suppressed, manualResolution: ov?.manualResolution, override: ov,
+          conflicts: ov ? overrideConflicts(ov, sourceValues) : undefined,
+        });
+      }
     }
   }
 
@@ -1065,7 +1117,7 @@ export const visibleCommitmentRows = <T extends { occurrence: Occurrence }>(
 };
 
 interface CommitmentGroup {
-  id: 'older' | 'overdue' | 'upcoming';
+  id: 'older' | 'overdue' | 'upcoming' | 'undated-receivables';
   label: string;
   items: { occurrence: Occurrence; ageDays: number; exposureOnly: boolean }[];
 }
@@ -1079,10 +1131,15 @@ export const buildCommitmentsRegister = (input: Omit<OccurrenceInput, 'from' | '
     { id: 'older', label: `More than ${OVERDUE_DAYS} days past expected date`, items: [] },
     { id: 'overdue', label: 'Recently overdue', items: [] },
     { id: 'upcoming', label: 'Today and upcoming', items: [] },
+    { id: 'undated-receivables', label: 'Receivables needing a date or account', items: [] },
   ];
   const olderSeries = new Set<string>();
-  for (const occurrence of buildOccurrences({ ...input, from: parseLocalDate(first), overdueDays: OVERDUE_DAYS })) {
-    if (!isOpen(occurrence) || !isCommitmentDate(occurrence.date)) continue;
+  for (const occurrence of buildOccurrences({ ...input, from: parseLocalDate(first), overdueDays: OVERDUE_DAYS, includeUndatedReceivables: true })) {
+    if (!isOpen(occurrence)) continue;
+    if (!isCommitmentDate(occurrence.date)) {
+      if (occurrence.invoiceId) groups[3].items.push({ occurrence, ageDays: 0, exposureOnly: true });
+      continue;
+    }
     const exposureOnly = occurrence.date < cutoff;
     if (exposureOnly && occurrence.source === 'recurring') {
       if (olderSeries.has(occurrence.sourceId)) continue;
