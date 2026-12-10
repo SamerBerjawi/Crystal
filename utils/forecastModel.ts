@@ -150,6 +150,9 @@ export const forecastRateGaps = (
   ...projection.events.map(event => event.native.currency),
 ], rates, currency);
 
+export const hasUnassignedForecastMovements = (projection: Pick<Projection, 'events'>): boolean =>
+  projection.events.some(event => event.legs.some(leg => leg.accountId === null && leg.amount !== 0));
+
 /** The longest horizon the walk covers: five years (P1-06). */
 export const MAX_HORIZON_DAYS = 1827;
 

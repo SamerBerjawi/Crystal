@@ -7,7 +7,7 @@ import {
   getMainCurrency, parseLocalDate, resolveAccountBalance, round2, safeAdd, toLocalISOString,
 } from '../utils';
 import { netWorthHistory } from './challengesModel';
-import { biggestAhead, defaultForecastAccounts, forecastFromData, forecastRateGaps, mergeWarrantTaxBills, type Projection } from './forecastModel';
+import { biggestAhead, defaultForecastAccounts, forecastFromData, forecastRateGaps, hasUnassignedForecastMovements, mergeWarrantTaxBills, type Projection } from './forecastModel';
 import { budgetAgainstActual, categoryMatches, expensesIn, groupedSpend, inScope, isCounted, type ReportFilters } from './reportsModel';
 import { computeSafeToSpend } from './safeToSpend';
 import { isDigitalOrService, serviceStatus, serviceTotals, services } from './subscriptionsModel';
@@ -160,6 +160,9 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
     if (!selected.length) return 'There is nothing to forecast: no open cash account was found.';
     if (projection.missingCommitmentAccountIds?.length) {
       return 'Forecast coverage is incomplete. Some planned movements reference unavailable accounts. Review their funding accounts in Commitments.';
+    }
+    if (hasUnassignedForecastMovements(projection)) {
+      return 'Forecast coverage is incomplete. Some planned movements need a funding account. Review them in Commitments.';
     }
     const missing = forecastRateGaps(projection, selected, data.preferences.conversionRates, currency);
     return missing.length ? `Forecast coverage is incomplete. Add exchange rates for ${missing.join(', ')}.` : undefined;

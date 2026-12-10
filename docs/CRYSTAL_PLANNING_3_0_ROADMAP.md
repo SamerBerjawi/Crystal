@@ -878,3 +878,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - In disposable PostgreSQL browser checks, a clean foreground client showed the remote €71 amount without a write after the account order was initialized. A local €11.25 forecast override saved during a deliberately held refresh survived the stale-save rebase and the browser showed the second remote amount of €72. An earlier fixture with no account order exercised the app's existing account-order initialization save.
 - The focused guard test failed before implementation. At 1440, 768 and 390 px in light and dark, synthetic demo focus preserved the forecast without an API data request.
 - Lint, build and `npm test` passed. The test summary was 966 tests, 958 pass, 0 fail and 8 expected todos.
+
+### Phase 1 — P1-02 unassigned cash guidance (2026-12-10)
+
+- **P1-02 IN PROGRESS.** A scheduled movement without an account remains in the aggregate bridge. Forecast and Home identify the missing assignment and withhold buffer or longer-horizon guidance. Ask Crystal withholds affordability when an unassigned movement affects the projection. Booked Ledger and aggregate arithmetic are preserved.
+- Changed files are `utils/forecastModel.ts`, `utils/assistantTools.ts`, `utils/dashboardModel.ts`, `components/CashHorizonWidget.tsx`, `pages/Forecasting.tsx` and `tests/unit/planning3UnassignedCoverage.test.ts`. No migration.
+- The focused regression reproduced an affordability verdict backed by an unassigned bonus. Playwright initially used the unavailable-account warning as its selector. After correcting that assertion, all six synthetic Forecast checks passed at 1440, 768 and 390 px in light and dark.
+- Lint, build and `npm test` passed. The test summary was 967 tests, 959 pass, 0 fail and 8 expected todos.
