@@ -261,7 +261,7 @@ async function startServer() {
 
     if (subpath === '/smart-fetch') {
       if (!getSessionUser(req)) return res.status(401).json({ message: 'Authentication required.' });
-      const targetUrl = req.query.url;
+      const targetUrl = req.body?.url ?? req.query.url; // the app POSTs { url }, like the real backend
       if (typeof targetUrl !== 'string' || !targetUrl) return res.status(400).json({ error: 'URL query param required' });
       try {
         const result = await urlGuard.safeFetchText(targetUrl);
