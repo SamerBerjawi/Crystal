@@ -12,7 +12,7 @@ import ForecastHorizonChart, { type ChartLine } from '../components/ForecastHori
 import ForecastList from '../components/ForecastList';
 import GoalScenarioModal from '../components/GoalScenarioModal';
 import PageHeader, { type PageStat } from '../components/PageHeader';
-import EventDetailSheet from '../components/EventDetailSheet';
+import EventDetailSheet, { GoalEventDetailSheet } from '../components/EventDetailSheet';
 import { withOverride } from '../utils/occurrenceOverrides';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
@@ -820,6 +820,15 @@ const Forecasting: React.FC = () => {
           />
         );
       })()}
+
+      {detailEvent?.kind === 'goal' && (
+        <GoalEventDetailSheet
+          event={detailEvent}
+          accountName={accountName}
+          onClose={() => setDetailEvent(null)}
+          onEditGoal={() => { editEvent(detailEvent); setDetailEvent(null); }}
+        />
+      )}
 
       {detailEvent?.occurrence && (
         <EventDetailSheet

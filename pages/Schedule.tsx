@@ -10,7 +10,7 @@ import EditRecurrenceModal from '../components/EditRecurrenceModal';
 import OccurrenceRow, { SOURCE_LABEL, type OccurrenceActions } from '../components/OccurrenceRow';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
-import EventDetailSheet from '../components/EventDetailSheet';
+import EventDetailSheet, { GoalEventDetailSheet } from '../components/EventDetailSheet';
 import { explicitBillLinks, linkBillPayment, linkSeriesPayment, paymentCandidates, unlinkBillPayment } from '../utils/manualMatch';
 import ForecastChangesList from '../components/ForecastChangesList';
 import { applyOccurrenceAction, withOverride } from '../utils/occurrenceOverrides';
@@ -31,7 +31,7 @@ import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, defaultForecastAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact } from '../utils/forecastModel';
+import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, defaultForecastAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
 import {
   addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
   postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
@@ -253,6 +253,7 @@ const SchedulePage: React.FC = () => {
   };
 
   const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
+  const [goalDetail, setGoalDetail] = useState<ForecastEvent | null>(null);
   const actions: OccurrenceActions = {
     onOpen: setDetailItem,
     onPost: setPosting,
@@ -454,7 +455,8 @@ const SchedulePage: React.FC = () => {
         <ul className="mt-2 divide-y divide-line">
           {selectedProjection.extra.map(event => (
             <li key={event.key} className="type-body flex items-center justify-between gap-2 py-2 text-ink">
-              <span className="flex min-w-0 items-center gap-2"><Badge tone="neutral">{event.kind === 'goal' ? 'Goal' : 'Booked'}</Badge><span className="truncate">{event.description}</span></span>
+              <span className="flex min-w-0 items-center gap-2"><Badge tone="neutral">{event.kind === 'goal' ? 'Goal' : 'Booked'}</Badge>
+                {event.kind === 'goal' ? <button type="button" className="min-w-0 cursor-pointer truncate text-left hover:underline" onClick={() => setGoalDetail(event)}>{event.description}</button> : <span className="truncate">{event.description}</span>}</span>
               <Amount value={event.native.amount} currency={event.native.currency} />
             </li>
           ))}
@@ -1037,6 +1039,8 @@ const SchedulePage: React.FC = () => {
           onEditSeries={() => { setEditingSeries(editChoice.series ?? null); setFormMode('recurring'); setEditChoice(null); }}
         />
       )}
+
+      {goalDetail && <GoalEventDetailSheet event={goalDetail} accountName={accountName} onClose={() => setGoalDetail(null)} />}
 
       {detailItem && (
         <EventDetailSheet

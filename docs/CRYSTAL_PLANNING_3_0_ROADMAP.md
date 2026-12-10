@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done; P2-02 slices 1–5; P2-03 slices 1–8; P2-04..P2-07 TODO; handoff 2026-12-09, see the end of §8); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done, P2-02 through P2-07 in progress, see the latest entries in §8); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -621,3 +621,11 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `components/EventDetailSheet.tsx`, `utils/eventDetail.ts`, `utils/dataRemediation.ts`, `server/src/alertRules.ts`, `tests/unit/planning3MissingLinks.test.ts` and `tests/unit/planning3AlertLinks.test.ts`. No schema change or migration.
 - Both regressions failed before implementation. Focused tests, lint, frontend build and server build passed. `npm test` finished with 933 tests, 924 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 verified the Calendar sheet at 1440, 768 and 390 px in light and dark. A bill with a missing second link showed €40 paid, €60 outstanding and a missing-link warning. With two valid payments and a repeated ID it showed €60 paid, €40 outstanding, and exactly two ledger rows. The server alert arithmetic was checked by unit test.
+
+### Phase 2 — P2-02 slice 8 (2026-12-10)
+
+- **P2-02 IN PROGRESS.** Calendar and Forecast can open a goal cash movement in the event sheet. It shows the native amount, projected date, account legs and total cash change for the selected scope. Forecast retains the existing edit-goal action. The sheet uses the existing goal events. Canonical goal scheduling and the Goals-page entry point still need work.
+- Changed files are `components/EventDetailSheet.tsx`, `components/ForecastDayPanel.tsx`, `pages/Forecasting.tsx`, `pages/Schedule.tsx`, `utils/eventDetail.ts` and `tests/unit/planning3GoalEventDetail.test.ts`. No migration.
+- The new regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 934 tests, 925 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 verified the Calendar goal sheet at 1440, 768 and 390 px in light and dark. A planned €50 transfer showed the two account legs and €0 aggregate cash change. The Forecast entry point was not covered by this focused browser check.
+- The latest isolated PostgreSQL Planning suite returned 35 passed, 6 skipped, and one desktop Forecast page-load timeout. The timed-out case passed on an isolated rerun. This was an interim verification run with Phase 2 still open.

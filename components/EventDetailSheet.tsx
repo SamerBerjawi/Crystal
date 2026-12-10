@@ -1,9 +1,10 @@
+import type { ForecastEvent } from '../utils/forecastModel';
 import { INCOME_LABELS } from './ScheduledIncomeFields';
 import React from 'react';
 import { getMainCurrency, parseLocalDate } from '../utils';
 import type { Transaction } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
-import { describeOccurrence } from '../utils/eventDetail';
+import { describeGoalEvent, describeOccurrence } from '../utils/eventDetail';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { Amount } from './ui/Money';
@@ -148,5 +149,33 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
     </SidePanel>
   );
 };
+
+export function GoalEventDetailSheet({ event, accountName, onClose, onEditGoal }: {
+  event: ForecastEvent;
+  accountName: (id?: string) => string | undefined;
+  onClose: () => void;
+  onEditGoal?: () => void;
+}) {
+  const d = describeGoalEvent(event);
+  const currency = getMainCurrency();
+  return (
+    <SidePanel isOpen onClose={onClose} title={event.description}
+      description={d.internalTransfer ? 'Planned transfer between selected accounts' : 'Planned goal movement'}
+      footer={onEditGoal && <Button variant="secondary" onPress={onEditGoal}>Edit goal</Button>}
+    >
+      <Badge tone="neutral">Planned</Badge>
+      <dl className="divide-y divide-line">
+        <Row label="Expected on">{longDay(d.date)}</Row>
+        <Row label="Planned amount"><Amount value={Math.abs(d.native.amount)} currency={d.native.currency} /></Row>
+        {d.legs.map(leg => (
+          <Row key={leg.accountId ?? 'unassigned'} label={accountName(leg.accountId ?? undefined) ?? 'Unassigned'}>
+            <Amount value={leg.amount} currency={currency} tone="flow" />
+          </Row>
+        ))}
+        <Row label="Cash change (selected accounts)"><Amount value={d.effect} currency={currency} /></Row>
+      </dl>
+    </SidePanel>
+  );
+}
 
 export default EventDetailSheet;

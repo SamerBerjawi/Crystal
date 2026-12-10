@@ -111,7 +111,10 @@ const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balan
                   </div>
                 </div>
               ) : event.kind === 'goal' ? (
-                <Button className="mt-3" variant="secondary" onPress={() => onEdit(event)}>Edit goal</Button>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {onDetails && <Button variant="secondary" onPress={() => onDetails(event)}>Details</Button>}
+                  <Button variant="secondary" onPress={() => onEdit(event)}>Edit goal</Button>
+                </div>
               ) : event.kind === 'ledger' ? (
                 <p className="type-caption mt-2 flex items-center gap-1.5 text-muted"><Icon name="info" size={16} /> A booked transaction dated ahead. Change it in Transactions.</p>
               ) : (

@@ -1,3 +1,4 @@
+import type { ForecastEvent } from './forecastModel';
 import type { BillPayment, ScheduledIncomeKind } from '../types';
 import { billLinkIds, occurrenceDates, owningAccountId, scheduledIncomeDetails, type Occurrence, type OccurrenceDates } from './scheduleModel';
 
@@ -95,3 +96,12 @@ export const nextCardRecurringEvents = <T extends { occurrence?: Occurrence }>(e
   }
   return next;
 };
+
+/** Use forecast legs as displayed in the current account scope. */
+export const describeGoalEvent = (event: ForecastEvent) => ({
+  date: event.date,
+  native: event.native,
+  effect: event.amount,
+  legs: event.legs,
+  internalTransfer: event.legs.length > 1 && event.legs.every(leg => !!leg.accountId) && Math.abs(event.amount) < 0.005,
+});
