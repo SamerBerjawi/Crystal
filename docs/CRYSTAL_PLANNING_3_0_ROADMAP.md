@@ -644,3 +644,15 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - The focused regression failed before implementation and passed afterward. Lint and build passed. `npm test` finished with 936 tests, 927 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 verified 25 then 50 visible rows and located the 59th synthetic bill through search at 1440, 768 and 390 px in light and dark. Captured `commitments-1440-light.png` and `commitments-390-dark.png`.
 - Across seven synthetic runs, register generation took a median of 12.9 ms for 2,400 rows and 116.6 ms for 24,000 rows. These measurements cover generation only.
+
+### Phase 2 — Interim PostgreSQL regression (2026-12-10)
+
+- In a fresh disposable PostgreSQL environment, `playwright test chunk-d-planning` finished with 36 passes and 6 skips. This confirms the interim branch baseline. The Phase 2 completion gate remains open.
+
+### Phase 2 — P2-07 issued invoice account slice (2026-12-10)
+
+- **P2-07 IN PROGRESS.** The user approved automatic inclusion of eligible issued invoices. The editor now lets users assign or clear the receiving account for a sent or overdue outgoing invoice. Eligible choices are open checking or savings accounts in the invoice currency. Existing account references are preserved unless the user changes them. The account field already exists and requires no migration.
+- Changed files are `components/InvoiceModal.tsx`, `utils/invoicesModel.ts` and `tests/unit/planning3InvoiceAccount.test.ts`. The control sends explicit undefined when clearing the account.
+- The focused eligibility regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the same-currency checking account could be selected, saved, reopened and cleared. Closed, credit card and foreign-currency accounts were absent from the picker.
+- The shared forecast adapter still needs due-date validation, linked payments and reversals, stable invoice occurrence identity, and forecast-only overrides. This slice changes the invoice editor only. Trip budgets and drafts remain outside the forecast.
+- The focused regression, `npm run lint` and `npm run build` passed. `npm test` finished with 937 tests, 928 pass, 0 fail and 9 expected todos.

@@ -4,8 +4,8 @@ import { v4 as uuidv4 } from 'uuid';
 import type { Currency, Invoice, InvoiceDirection, InvoiceItem, InvoiceStatus, InvoiceType } from '../types';
 import { CURRENCY_OPTIONS } from '../constants';
 import { formatCurrency, toLocalISOString } from '../utils';
-import { documentNumber, documentTotals, INVOICE_STATUSES, lineTotal, QUOTE_STATUSES, STATUS_LABELS } from '../utils/invoicesModel';
-import { usePreferencesSelector } from '../contexts/DomainProviders';
+import { documentNumber, documentTotals, INVOICE_STATUSES, invoiceCashAccounts, isIssuedReceivable, lineTotal, QUOTE_STATUSES, STATUS_LABELS } from '../utils/invoicesModel';
+import { useAccountSelector, usePreferencesSelector } from '../contexts/DomainProviders';
 import { BrandMark } from './ServiceCard';
 import { Button, IconButton } from './ui/Actions';
 import { AmountInput, DateInput, Textarea, TextInput } from './ui/Fields';
@@ -44,6 +44,7 @@ const Section: React.FC<{ title: string; aside?: React.ReactNode; children: Reac
 /** Rapport's sectioned invoice form: a full panel, and a full-height sheet on phones (`DOC-03`). */
 const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, initialType = 'invoice' }) => {
   const defaultCurrency = usePreferencesSelector(p => ((p.currency || 'EUR').split(' ')[0] as Currency) || 'EUR');
+  const accounts = useAccountSelector(value => value);
   const isEditing = !!invoice;
   const initial = useRef({
     type: invoice?.type ?? initialType,
@@ -53,6 +54,7 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
     date: invoice?.date ?? toLocalISOString(new Date()),
     dueDate: invoice?.dueDate ?? '',
     currency: invoice?.currency ?? defaultCurrency,
+    paymentAccountId: invoice?.paymentAccountId ?? '',
     entityName: invoice?.entityName ?? '',
     entityEmail: invoice?.entityEmail ?? '',
     entityAddress: invoice?.entityAddress ?? '',
@@ -70,6 +72,11 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
   const totals = useMemo(() => documentTotals(draft.lines.map(toNumbers), parseFloat(draft.globalDiscount) || 0, parseFloat(draft.taxRate) || 0), [draft.lines, draft.globalDiscount, draft.taxRate]);
   const statuses = draft.type === 'quote' ? QUOTE_STATUSES : INVOICE_STATUSES;
   const statusOptions = [...statuses, ...(statuses.includes(draft.status) ? [] : [draft.status])].map(id => ({ id, label: STATUS_LABELS[id] }));
+  const showReceivingAccount = isIssuedReceivable(draft);
+  const receivingAccounts = invoiceCashAccounts(accounts, draft.currency);
+  const oldReceivingAccount = draft.paymentAccountId && !receivingAccounts.some(account => account.id === draft.paymentAccountId)
+    ? [{ id: draft.paymentAccountId, label: 'Previous account (unavailable)' }]
+    : [];
   const isDirty = JSON.stringify(draft) !== JSON.stringify(initial.current);
 
   const changeType = (type: InvoiceType) => {
@@ -102,7 +109,9 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
       id: invoice?.id,
       linkedTransactionId: invoice?.linkedTransactionId,
       paidDate: invoice?.paidDate,
-      paymentAccountId: invoice?.paymentAccountId,
+      paymentAccountId: showReceivingAccount
+        ? draft.paymentAccountId || undefined
+        : invoice?.paymentAccountId,
       type: draft.type,
       direction: draft.direction,
       status: draft.status,
@@ -157,6 +166,13 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
               <DateInput label="Date" value={draft.date} onChange={date => update({ date })} />
               <DateInput label={draft.type === 'quote' ? 'Valid until' : 'Due'} value={draft.dueDate} onChange={dueDate => update({ dueDate })} />
             </div>
+            {showReceivingAccount && (
+              <Select label="Receiving account"
+                options={[{ id: 'unassigned', label: 'Unassigned' }, ...receivingAccounts.map(account => ({ id: account.id, label: account.name })), ...oldReceivingAccount]}
+                value={draft.paymentAccountId || 'unassigned'}
+                onChange={id => update({ paymentAccountId: id === 'unassigned' ? '' : id })}
+              />
+            )}
           </Section>
 
           <Section title={draft.direction === 'sent' ? 'Client' : 'Supplier'} aside={draft.entityName.trim() ? <BrandMark name={draft.entityName} /> : undefined}>

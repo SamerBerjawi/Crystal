@@ -1,6 +1,14 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { Currency, Invoice, InvoiceItem, InvoiceStatus, InvoiceType, Transaction } from '../types';
+import type { Account, Currency, Invoice, InvoiceItem, InvoiceStatus, InvoiceType, Transaction } from '../types';
 import { parseLocalDate, safeAdd } from '../utils';
+
+export const isIssuedReceivable = (invoice: Pick<Invoice, 'type' | 'direction' | 'status'>): boolean =>
+  invoice.type === 'invoice' && invoice.direction === 'sent' &&
+  (invoice.status === 'sent' || invoice.status === 'overdue');
+
+export const invoiceCashAccounts = (accounts: Account[], currency: Currency): Account[] =>
+  accounts.filter(account => account.currency === currency && account.status !== 'closed' &&
+    (account.type === 'Checking' || account.type === 'Savings'));
 
 export const INVOICE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'paid', 'overdue'];
 export const QUOTE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'accepted', 'rejected'];
