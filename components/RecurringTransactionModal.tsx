@@ -519,6 +519,11 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
         />
 
         {draft.type === 'income' && <ScheduledIncomeFields value={draft.incomeDetails} onChange={incomeDetails => update({ incomeDetails })} />}
+        {draft.type === 'expense' && (
+          <Switch isSelected={!!draft.fixedPaymentDate} onChange={fixedPaymentDate => update({ fixedPaymentDate })}>
+            Keep date fixed in suggestions
+          </Switch>
+        )}
 
         {/* Recurrence schedule settings for recurring items */}
         {!isBill && (

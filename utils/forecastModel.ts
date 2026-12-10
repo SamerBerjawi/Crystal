@@ -575,6 +575,8 @@ export interface Bubble {
 }
 
 const canMove = (event: ForecastEvent) => (event.kind === 'recurring' || event.kind === 'bill') && !event.occurrence?.isReadOnly;
+const canSuggestMove = (event: ForecastEvent) => canMove(event) &&
+  !event.occurrence?.bill?.fixedPaymentDate && !event.occurrence?.series?.fixedPaymentDate;
 
 const laneOf = (event: ForecastEvent): BubbleLane => {
   if (event.kind !== 'recurring' && event.kind !== 'bill') return 'fixed';
@@ -635,7 +637,7 @@ export const moveSuggestion = (projection: Projection, cushion: number): MoveSug
   if (!income) return null;
   const earliest = iso(addDays(parseLocalDate(first), -14));
   const candidates = projection.events
-    .filter(event => event.amount < 0 && canMove(event) && event.date >= earliest && event.date <= first)
+    .filter(event => event.amount < 0 && canSuggestMove(event) && event.date >= earliest && event.date <= first)
     .sort((a, b) => a.amount - b.amount);
   return candidates[0] ? { event: candidates[0], toDate: iso(addDays(parseLocalDate(income.date), 1)) } : null;
 };
@@ -674,7 +676,7 @@ export const bufferSuggestions = (projection: Projection, cushion: number, limit
       const id = `goal:${event.goalId}`;
       const frees = (found.get(id)?.frees ?? 0) + Math.abs(event.amount);
       found.set(id, { id, action: 'pause-goal', event: found.get(id)?.event ?? event, goalId: event.goalId, tier: 0, frees });
-    } else if (income && canMove(event) && event.date >= earliest && !isDerivedBill(event)) {
+    } else if (income && canSuggestMove(event) && event.date >= earliest && !isDerivedBill(event)) {
       const id = `move:${event.seriesKey}`;
       const frees = Math.abs(event.amount);
       if (frees <= (found.get(id)?.frees ?? 0)) continue;

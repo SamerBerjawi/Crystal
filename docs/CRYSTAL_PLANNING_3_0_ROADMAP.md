@@ -593,3 +593,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `types.ts`, `utils/forecastModel.ts`, `utils/scheduleModel.ts`, `components/InvestmentModal.tsx`, `pages/Schedule.tsx` and `tests/unit/planning3TaxArchive.test.ts`.
 - The archive regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 928 tests, 919 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 used fresh synthetic demo contexts. At 1440, 768 and 390 px in light and dark, Waived appeared in Archive and Restore returned the term to Commitments. Phone verification caught a clipped badge and passed after the archive row was allowed to wrap.
+
+### Phase 2 — P2-06 slice 2 (2026-12-10)
+
+- **P2-06 IN PROGRESS.** A payment can opt out of forecast rescheduling suggestions with Keep date fixed in suggestions. The shared event sheet shows the setting and still offers manual adjustments. The setting does not change any projected amount or date.
+- Changed files are `types.ts`, `utils/scheduleModel.ts`, `utils/forecastModel.ts`, `components/RecurringTransactionModal.tsx`, `components/EventDetailSheet.tsx` and `tests/unit/planning3FixedDate.test.ts`. The setting is optional. No migration.
+- The round-trip and forecast suggestion regression failed before implementation. Focused test, lint and build passed. `npm test` finished with 929 tests, 920 pass, 0 fail and 9 expected todos.
+- Playwright in fresh demo contexts on port 5185 verified the fixed-date badge and manual adjustment at 1440, 768 and 390 px in light and dark. Clearing the setting in Edit bill and saving removed the badge.

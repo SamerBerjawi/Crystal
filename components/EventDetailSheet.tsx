@@ -71,6 +71,7 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
       <div className="mb-3 flex flex-wrap gap-1.5">
         <Badge tone={d.status === 'overdue' ? 'attention' : d.status === 'paid' ? 'positive' : 'neutral'}>{d.status[0].toUpperCase() + d.status.slice(1)}</Badge>
         {d.certainty === 'conditional' && <Badge tone="attention">Conditional income</Badge>}
+        {(o.bill?.fixedPaymentDate || o.series?.fixedPaymentDate) && <Badge tone="neutral">Fixed date for suggestions</Badge>}
         {d.changed.length > 0 && <Badge tone="neutral">Changed in forecast</Badge>}
         {d.conflicts.length > 0 && <Badge tone="attention">Source changed</Badge>}
       </div>

@@ -1330,6 +1330,7 @@ export const filterCount = (f: ScheduleFilters) =>
 // ---------------------------------------------------------------------------------------------------------------
 
 export interface SeriesDraft {
+  fixedPaymentDate?: boolean;
   incomeDetails?: ScheduledIncomeDetails;
   kind: 'recurring' | 'bill';
   type: 'income' | 'expense' | 'transfer';
@@ -1361,6 +1362,7 @@ export const emptySeriesDraft = (accountId: string, currency: Currency, today: D
 
 export const draftFromSeries = (rt: RecurringTransaction): SeriesDraft => ({
   incomeDetails: rt.incomeDetails,
+  fixedPaymentDate: rt.fixedPaymentDate,
   kind: 'recurring', type: rt.type, amount: String(Math.abs(rt.amount)), currency: rt.currency, description: rt.description,
   merchant: rt.merchant ?? '', category: rt.category ?? '', accountId: rt.accountId, toAccountId: rt.toAccountId ?? '',
   startDate: rt.nextDueDate || rt.startDate, frequency: rt.frequency, frequencyInterval: String(rt.frequencyInterval || 1),
@@ -1371,6 +1373,7 @@ export const draftFromSeries = (rt: RecurringTransaction): SeriesDraft => ({
 
 export const draftFromBill = (bill: BillPayment): SeriesDraft => ({
   incomeDetails: bill.incomeDetails,
+  fixedPaymentDate: bill.fixedPaymentDate,
   kind: 'bill', type: bill.type === 'deposit' ? 'income' : bill.type === 'transfer' ? 'transfer' : 'expense', amount: String(Math.abs(bill.amount)), currency: bill.currency,
   description: bill.description, merchant: bill.merchant ?? '', category: bill.category ?? '', accountId: bill.accountId ?? '', toAccountId: bill.toAccountId ?? '', startDate: bill.dueDate,
   frequency: 'monthly', frequencyInterval: '1', dueDateOfMonth: '', weekendAdjustment: 'on', endDate: '',
@@ -1424,6 +1427,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
   if (!draft.startDate) return { ok: false, error: 'Choose a date' };
   const incomeDetails = draft.type === 'income' && (draft.incomeDetails?.kind || draft.incomeDetails?.conditional)
     ? draft.incomeDetails : undefined;
+  const fixedPaymentDate = draft.type === 'expense' && draft.fixedPaymentDate ? true : undefined;
   if (draft.kind === 'bill') {
     if (draft.type === 'transfer') {
       if (!draft.accountId) return { ok: false, error: 'Choose an account to transfer from' };
@@ -1440,6 +1444,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
           amount: -amount,
           type: 'transfer',
           incomeDetails: undefined,
+          fixedPaymentDate: undefined,
           currency: draft.currency,
           dueDate: draft.startDate,
           status: existingBill?.status ?? 'unpaid',
@@ -1460,6 +1465,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
         amount: deposit ? amount : -amount,
         type: deposit ? 'deposit' : 'payment',
         incomeDetails,
+        fixedPaymentDate,
         currency: draft.currency,
         dueDate: draft.startDate,
         status: existingBill?.status ?? 'unpaid',
@@ -1500,6 +1506,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
       category: draft.type === 'transfer' ? undefined : draft.category || undefined,
       type: draft.type,
       incomeDetails,
+      fixedPaymentDate,
       currency: draft.currency,
       frequency: draft.frequency,
       frequencyInterval: interval,

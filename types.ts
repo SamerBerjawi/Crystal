@@ -275,6 +275,8 @@ export interface ScheduledIncomeDetails {
 }
 
 export interface RecurringTransaction {
+  /** Keep this scheduled payment out of automatic date suggestions. */
+  fixedPaymentDate?: boolean;
   incomeDetails?: ScheduledIncomeDetails;
   id: string;
   accountId: string; // from account for transfers
@@ -838,6 +840,8 @@ export interface AppPreferences {
 export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled' | 'waived';
 
 export interface BillPayment {
+  /** Keep this scheduled payment out of automatic date suggestions. */
+  fixedPaymentDate?: boolean;
   incomeDetails?: ScheduledIncomeDetails;
   /** Derived legacy tax amount whose currency has not been confirmed. */
   currencyUnverified?: boolean;
