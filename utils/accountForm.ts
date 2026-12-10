@@ -17,7 +17,7 @@ const TEXT_FIELDS = [
 const NUMBER_FIELDS = [
   'balance', 'apy', 'expectedRetirementYear', 'totalAmount', 'principalAmount', 'interestAmount', 'downPayment', 'duration', 'interestRate', 'monthlyPayment',
   'paymentDayOfMonth', 'year', 'purchasePrice', 'annualMileageAllowance', 'leasePaymentAmount', 'leasePaymentDay', 'statementStartDate', 'paymentDate', 'creditLimit',
-  'apr', 'annualFee', 'minimumPayment',
+  'apr', 'annualFee', 'minimumPayment', 'noticeDays',
   'principalOwned', 'propertySize', 'yearBuilt', 'floors', 'bedrooms', 'bathrooms', 'indoorParkingSpaces', 'outdoorParkingSpaces', 'gardenSize', 'terraceSize',
   'propertyTaxAmount', 'insuranceAmount', 'hoaFeeAmount', 'rentalIncomeAmount',
 ] as const;
@@ -195,6 +195,7 @@ export function buildAccount(draft: AccountDraft, { base, isComputed }: BuildOpt
     accountNumber: text(draft.accountNumber),
     routingNumber: text(draft.routingNumber),
     apy: num(draft.apy),
+    noticeDays: type === 'Savings' && (num(draft.noticeDays) ?? 0) > 0 ? num(draft.noticeDays) : undefined,
     rateHistory: withRateChange(base, num(draft.apy), toLocalISOString(new Date())),
     openingDate: draft.openingDate || undefined,
     maturityDate: ['Savings', 'Investment'].includes(type) && draft.maturityDate ? draft.maturityDate : undefined,

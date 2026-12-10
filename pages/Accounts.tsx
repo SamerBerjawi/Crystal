@@ -3,7 +3,7 @@ import React, { useState, useMemo } from 'react';
 import AccountDeletePreview from '../components/accounts/AccountDeletePreview';
 import { Account, Page, AccountType, Transaction, Warrant } from '../types';
 import AccountForm from '../components/AccountForm';
-import { calculateAccountTotals, convertCurrency, convertToMain, getMainCurrency } from '../utils';
+import { calculateAccountTotals, convertCurrency, convertToMain, getMainCurrency, toLocalISOString } from '../utils';
 import {
   accountHasCard,
   accountsInTab,
@@ -32,7 +32,7 @@ import { Select } from '../components/ui/Pickers';
 import { EmptyState } from '../components/ui/States';
 import { useUrlTab } from '../hooks/useUrlTab';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { countsIn } from '../utils/accountScope';
+import { countsIn, notAvailableToday } from '../utils/accountScope';
 
 interface AccountsProps {
     accounts: Account[];
@@ -112,11 +112,15 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
         // AT-403: card payments the bank hasn't booked yet. Not in the balance above; shown so you know they're coming.
         const cashIds = new Set(countable.map(acc => acc.id));
         const reserved = goalReservedCash(countable, financialGoals, conversionRates);
+        // Fixed terms not yet matured and accounts that need notice: in the balance, but not money you can move today.
+        const todayIso = toLocalISOString(new Date());
+        const locked = countable.filter(acc => notAvailableToday(acc, todayIso)).reduce((sum, acc) => sum + Math.max(0, convertToMain(acc.balance, acc.currency, conversionRates)), 0);
         const pending = transactions.filter(tx => tx.isPending && cashIds.has(tx.accountId)).reduce((sum, tx) => sum + convertToMain(tx.amount, tx.currency, conversionRates), 0);
         return [
           money('Total balance', 'wallet-02', totals.netWorth),
           ...(pending !== 0 ? [money('Pending, not booked', 'clock', pending, 'neutral')] : []),
           ...(reserved > 0 ? [money('Set aside for goals', 'target-01', reserved, 'teal')] : []),
+          ...(locked > 0 ? [money('Not available today', 'square-lock-02', locked, 'neutral')] : []),
           money('30-day net flow', 'chart-line-data-01', computeCashSegmentNetFlow(countable, transactions, 30, { conversionRates })),
           count('Accounts', 'bank', tabAccounts.length),
         ];

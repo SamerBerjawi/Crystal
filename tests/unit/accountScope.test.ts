@@ -42,3 +42,13 @@ test('A49 money set aside for goals sits in its account, up to the target and ne
     goal({ destinationAccountId: 'elsewhere' }),                // not one of these accounts
   ]), 500);
 });
+
+test('A50 money not available today: an unmatured fixed term or a notice account; a matured term is available', async () => {
+  const { notAvailableToday } = await import('../../utils/accountScope');
+  assert.deepEqual([
+    notAvailableToday({}, '2026-12-10'),
+    notAvailableToday({ maturityDate: '2027-03-01' }, '2026-12-10'),
+    notAvailableToday({ maturityDate: '2026-12-01' }, '2026-12-10'),
+    notAvailableToday({ noticeDays: 30 }, '2026-12-10'),
+  ], [false, true, false, true]);
+});

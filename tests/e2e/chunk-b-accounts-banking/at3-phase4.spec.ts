@@ -107,6 +107,19 @@ test('AT-402/403 separate inclusion switches and a share change only net worth; 
   await goTo(page, '/accounts?tab=accounts');
   await expect(page.getByText('Pending, not booked')).toBeVisible();
   await expect(page.getByText('Set aside for goals')).toBeVisible();
+
+  // AT-405: a notice period is saved from the form and the money shows as not available today.
+  await goTo(page, '/accounts/qa-old');
+  await accountAction(page, /^edit$/i);
+  const form = page.getByRole('dialog').last();
+  await form.getByLabel('Notice to withdraw (days)').fill('30');
+  const savedNotice = waitForSave(page);
+  await form.getByRole('button', { name: /^save/i }).last().click();
+  expect((await savedNotice).status()).toBe(200);
+  await expect.poll(async () => (await serverData(user)).accounts.find((a: { id: string }) => a.id === 'qa-old')?.noticeDays).toBe(30);
+  await expect(page.getByText("30 days' notice to withdraw")).toBeVisible();
+  await goTo(page, '/accounts?tab=accounts');
+  await expect(page.getByText('Not available today')).toBeVisible();
 });
 
 // Opt-in visual evidence: AT3_SHOTS=<folder>

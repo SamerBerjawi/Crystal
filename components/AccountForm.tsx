@@ -181,6 +181,7 @@ const AccountForm: React.FC<AccountFormProps> = ({ account, accounts, warrants =
           {['Checking', 'Savings', 'Investment'].includes(type) && numberField('apy', 'Interest rate (APY %)', { inputMode: 'decimal' })}
           {date('openingDate', 'Opening date')}
           {['Savings', 'Investment'].includes(type) && date('maturityDate', 'Matures on (fixed term)')}
+          {type === 'Savings' && numberField('noticeDays', 'Notice to withdraw (days)', { inputMode: 'numeric' })}
           {['Savings', 'Investment'].includes(type) && draft.maturityDate && <div className="md:col-span-2">{toggle('rollsOver', 'Rolls into a new term when it matures')}</div>}
         </Section>
       )}

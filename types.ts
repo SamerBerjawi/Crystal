@@ -88,6 +88,8 @@ export interface Account {
   openingDate?: string; // Date account was opened
   /** A fixed term (a bill, bond or term deposit) ends on this date, and the money is paid out or rolled into a new term. */
   maturityDate?: string;
+  /** AT-405: days of notice the bank needs before you can take money out of this savings account. */
+  noticeDays?: number;
   rollsOver?: boolean;
   balanceLastSyncedAt?: string;
   balanceSource?: 'enable_banking' | 'manual';

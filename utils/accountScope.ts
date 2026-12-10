@@ -28,3 +28,10 @@ export const accountIdsIn = (accounts: readonly Account[], scope: AccountScope) 
 /** D-AT-08 (AT-401): open, or closed with money still in it or still owed; such an account keeps counting in totals. */
 export const holdsMoney = (account: Pick<Account, 'status' | 'balance'>) =>
   account.status !== 'closed' || Math.abs(account.balance ?? 0) >= 0.005;
+
+/**
+ * AT-403/405: money you can't take out today: a fixed term that hasn't matured, or a savings account that needs notice.
+ * Display only; it still counts in your balance and net worth.
+ */
+export const notAvailableToday = (account: Pick<Account, 'maturityDate' | 'noticeDays'>, today: string) =>
+  (!!account.maturityDate && account.maturityDate > today) || (account.noticeDays ?? 0) > 0;

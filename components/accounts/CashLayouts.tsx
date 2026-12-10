@@ -276,7 +276,7 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
       account={account}
       context={`Savings${account.financialInstitution ? `, ${account.financialInstitution}` : ''}`}
       value={page.todayBalance}
-      heroNote={savings.apy > 0 ? `${savings.apy}% APY · about ${Math.round(savings.projectedMonthlyInterest)} ${account.currency} a month in interest` : 'No interest rate set'}
+      heroNote={[savings.apy > 0 ? `${savings.apy}% APY · about ${Math.round(savings.projectedMonthlyInterest)} ${account.currency} a month in interest` : 'No interest rate set', account.noticeDays ? `${account.noticeDays} days' notice to withdraw` : ''].filter(Boolean).join(' · ')}
       kpis={[
         // AT-405: what the bank paid, apart from the estimate of what has built up since and isn't in the balance yet.
         { label: 'Interest paid this year', value: money(savings.recordedInterestYTD, account), context: savings.accruedInterestYTD > 0 ? `Plus about ${formatCurrency(savings.accruedInterestYTD, account.currency)} earned, not paid yet` : undefined },
