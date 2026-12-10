@@ -614,3 +614,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `components/RecurringTransactionModal.tsx`, `pages/Schedule.tsx`, `utils/forecastModel.ts` and `tests/unit/planning3SeriesPreview.test.ts`. No migration.
 - The future-series test failed before implementation. Focused test, lint and build passed. `npm test` finished with 931 tests, 922 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 verified the future-only editor at 1440, 768 and 390 px in light and dark. Changing the synthetic draft amount from €100 to €125.50 moved the displayed low and close from −€300.00 to −€631.50. The preview was checked before Save.
+
+### Phase 2 — P2-03 slice 12 (2026-12-10)
+
+- **P2-03 IN PROGRESS.** Diagnostics and low-balance alerts now read later bill payment links as well as the first one. Bill details report missing links. Diagnostics send multi-link cases to manual review to preserve valid evidence. Alerts consume each distinct linked payment within the existing allocation budget.
+- Changed files are `components/EventDetailSheet.tsx`, `utils/eventDetail.ts`, `utils/dataRemediation.ts`, `server/src/alertRules.ts`, `tests/unit/planning3MissingLinks.test.ts` and `tests/unit/planning3AlertLinks.test.ts`. No schema change or migration.
+- Both regressions failed before implementation. Focused tests, lint, frontend build and server build passed. `npm test` finished with 933 tests, 924 pass, 0 fail and 9 expected todos.
+- Playwright on port 5185 verified the Calendar sheet at 1440, 768 and 390 px in light and dark. A bill with a missing second link showed €40 paid, €60 outstanding and a missing-link warning. With two valid payments and a repeated ID it showed €60 paid, €40 outstanding, and exactly two ledger rows. The server alert arithmetic was checked by unit test.

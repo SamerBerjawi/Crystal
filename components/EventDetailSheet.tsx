@@ -93,6 +93,11 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
       </dl>
 
       {!isClosed && d.reopeningReason && <p className="type-caption mt-3 text-muted">{d.reopeningReason}</p>}
+      {d.missingPaymentCount > 0 && (
+        <p className="type-caption mt-3 text-attention-text">
+          {d.missingPaymentCount === 1 ? 'One linked payment could not be found in the ledger.' : d.missingPaymentCount + ' linked payments could not be found in the ledger.'}
+        </p>
+      )}
       {(d.changed.length > 0 || d.reason) && (
         <p className="type-caption mt-3 text-muted">
           Changed in the forecast only{d.changedAt ? ` on ${new Date(d.changedAt).toLocaleDateString()}` : ''}{d.reason ? `: ${d.reason}` : ''}. The {o.source === 'recurring' ? 'series' : 'source record'} and your transactions are unchanged.

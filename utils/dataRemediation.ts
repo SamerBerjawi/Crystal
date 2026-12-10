@@ -13,6 +13,8 @@ import { normalizeCurrency, convertCurrency, generateAmortizationSchedule, round
 import { reconcileCreditCardStatements } from './creditCardModel';
 import { billStatusToPaymentTermStatus, isOpenPaymentTermStatus, resolveWarrantTaxAccountId } from './forecastModel';
 
+import { billLinkIds } from './scheduleModel';
+
 /**
  * Safe Data Remediation & Financial Health Diagnostics (Phase 5).
  *
@@ -186,19 +188,22 @@ export function diagnoseFinancialData(
     }
   }
 
-  // 3. Orphaned bill -> transaction links (deterministic repair).
+  // A multi-link bill requires review so valid evidence survives.
   for (const bill of bills) {
-    if (!matches.has(bill) && bill.linkedTransactionId && !txIds.has(bill.linkedTransactionId)) {
-      findings.push({
-        id: `orphan-bill-tx:${bill.id}`,
-        kind: 'orphaned_bill_transaction_link',
-        classification: 'deterministic_repair',
-        title: `Orphaned transaction link on bill "${bill.description}"`,
-        detail: `Bill ${bill.id} references deleted transaction ${bill.linkedTransactionId}.`,
-        entityIds: [bill.id, bill.linkedTransactionId],
-        proposedRepair: 'Clear orphaned linkedTransactionId on the bill.',
-      });
-    }
+    if (matches.has(bill)) continue;
+    const links = billLinkIds(bill);
+    const missing = links.filter(id => !txIds.has(id));
+    if (!missing.length) continue;
+    const singlePrimary = links.length === 1 && links[0] === bill.linkedTransactionId;
+    findings.push({
+      id: 'orphan-bill-tx:' + bill.id,
+      kind: 'orphaned_bill_transaction_link',
+      classification: singlePrimary ? 'deterministic_repair' : 'manual_review',
+      title: 'Missing ledger payment on bill "' + bill.description + '"',
+      detail: 'Missing ledger transaction IDs: ' + missing.join(', ') + '.',
+      entityIds: [bill.id, ...missing],
+      proposedRepair: singlePrimary ? 'Clear the missing payment link.' : 'Review missing links and preserve the existing payments.',
+    });
   }
 
   // 4. Orphaned transaction -> recurring series links (deterministic repair).

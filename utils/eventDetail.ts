@@ -1,5 +1,5 @@
 import type { BillPayment, ScheduledIncomeKind } from '../types';
-import { occurrenceDates, owningAccountId, scheduledIncomeDetails, type Occurrence, type OccurrenceDates } from './scheduleModel';
+import { billLinkIds, occurrenceDates, owningAccountId, scheduledIncomeDetails, type Occurrence, type OccurrenceDates } from './scheduleModel';
 
 /**
  * What the shared event sheet shows for one planned payment (Planning 3.0 P2-02): where it comes from, how certain
@@ -20,6 +20,7 @@ export interface EventDetail {
   /** Already settled by linked transactions. */
   paidAmount: number;
   reopeningReason?: string;
+  missingPaymentCount: number;
   /** Fields the user changed in the forecast only. */
   changed: ('amount' | 'date' | 'account')[];
   changedAt?: string;
@@ -68,6 +69,7 @@ export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string)
     sourceAmount: o.sourceValues?.amount ?? o.originalAmount ?? o.amount,
     expectedAmount: o.amount,
     paidAmount: o.allocatedAmount ?? 0,
+    missingPaymentCount: o.bill && transactionDate ? billLinkIds(o.bill).filter(id => !transactionDate(id)).length : 0,
     reopeningReason: o.bill?.reopeningReason ? REOPENING_REASON[o.bill.reopeningReason] : undefined,
     changed: [
       ...(ov?.amount !== undefined ? ['amount' as const] : []),

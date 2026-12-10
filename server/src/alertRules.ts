@@ -47,6 +47,12 @@ export interface AlertCandidate {
 
 type Json = Record<string, any>;
 
+const billPaymentLinkIds = (bill: Json): string[] => {
+    const more = Array.isArray(bill.linkedTransactionIds) ? bill.linkedTransactionIds : [];
+    return [...new Set([bill.linkedTransactionId, ...more].filter((id): id is string => typeof id === 'string' && id.length > 0))];
+};
+
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const pad = (n: number) => String(n).padStart(2, '0');
 const isoOf = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -567,7 +573,7 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
     const storedBills = list(data.billsAndPayments);
     const matches = warrantBillMatches(storedBills, warrants, mainCurrency, fallbackTaxAccountId);
     const savedBills = storedBills.filter(b => !matches.get(b)?.term &&
-        (b.status === 'unpaid' || !b.status || b.status === 'partial' || (b.status === 'paid' && b.linkedTransactionId)));
+        (b.status === 'unpaid' || !b.status || b.status === 'partial' || (b.status === 'paid' && billPaymentLinkIds(b).length > 0)));
     const derivedWarrantBills: Json[] = warrants.flatMap(w =>
         list(w.taxPayments)
             .filter(tp => (tp.status === 'pending' || tp.status === 'partial' || tp.status === undefined || (tp.status === 'paid' && tp.linkedTransactionId)) && (num(tp.amount) ?? 0) > 0 && typeof tp.dueDate === 'string')
@@ -652,20 +658,21 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
         for (const tx of candidateTxs) remainingTxBudget.set(String(tx.id), Math.abs(num(tx.amount) ?? 0));
 
         const consumeMatch = (
-            occ: { sourceId?: string; origIso?: string; due: Date; amount: number; sign: 1 | -1; label: string; isTransfer?: boolean; toAccountId?: string; linkedTxId?: string },
+            occ: { sourceId?: string; origIso?: string; due: Date; amount: number; sign: 1 | -1; label: string; isTransfer?: boolean; toAccountId?: string; linkedTxIds?: string[] },
         ): number => {
             let remaining = occ.amount;
-            // 1. Explicit bill linkedTransactionId
-            if (occ.linkedTxId) {
-                const lt = txById.get(occ.linkedTxId);
-                const avail = lt ? (remainingTxBudget.get(String(lt.id)) ?? 0) : 0;
-                const ltAmt = lt ? (num(lt.amount) ?? 0) : 0;
-                const sameDir = occ.sign > 0 ? ltAmt > 0 : ltAmt < 0;
-                if (lt && lt.accountId === account.id && String(lt.currency || currency) === currency && sameDir && avail > 0.005) {
+            // 1. Explicit bill payment links, in their saved order.
+            if (occ.linkedTxIds?.length) {
+                for (const id of occ.linkedTxIds) {
+                    const lt = txById.get(id);
+                    const avail = remainingTxBudget.get(id) ?? 0;
+                    const ltAmt = num(lt?.amount) ?? 0;
+                    const sameDir = occ.sign > 0 ? ltAmt > 0 : ltAmt < 0;
+                    if (!lt || lt.accountId !== account.id || String(lt.currency || currency) !== currency || !sameDir || avail <= 0.005) continue;
                     const take = round2(Math.min(avail, remaining));
-                    remainingTxBudget.set(String(lt.id), round2(avail - take));
+                    remainingTxBudget.set(id, round2(avail - take));
                     remaining = round2(Math.max(0, remaining - take));
-                    return remaining;
+                    if (remaining <= 0.005) break;
                 }
                 return remaining;
             }
@@ -765,8 +772,8 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             if (b.accountId !== account.id && !(b.type === 'transfer' && b.toAccountId === account.id)) return;
             const due = dateOf(b.dueDate);
             const rawMag = Math.abs(num(b.amount) ?? 0);
-            const hasLink = Boolean(b.linkedTransactionId);
-            const mag = !hasLink && b.status === 'partial' && num(b.paidAmount)
+            const linkedTxIds = billPaymentLinkIds(b);
+            const mag = !linkedTxIds.length && b.status === 'partial' && num(b.paidAmount)
                 ? Math.max(0, rawMag - Math.abs(num(b.paidAmount) ?? 0))
                 : rawMag;
             if (!due || due < windowStart || due > horizon || mag <= 0.005) return;
@@ -778,7 +785,7 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
                 label: normLabel(b.merchant || b.description),
                 isTransfer: b.type === 'transfer',
                 toAccountId: b.type === 'transfer' ? String(b.accountId === account.id ? b.toAccountId : b.accountId) : undefined,
-                linkedTxId: hasLink ? String(b.linkedTransactionId) : undefined,
+                linkedTxIds,
             });
             if (rem > 0.005) addDue(due, sign * rem);
         });
