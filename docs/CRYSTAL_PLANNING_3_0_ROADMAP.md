@@ -689,3 +689,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `types.ts`, `pages/Trips.tsx`, `components/RecurringTransactionModal.tsx`, `utils/scheduleModel.ts`, `utils/eventDetail.ts` and `tests/unit/planning3TripCommitments.test.ts`. The optional trip link needs no migration. If trip detection changes its grouping ID, the payment remains in Planning under its own ID.
 - The focused regression failed before implementation. Focused check, lint, build and `npm test` passed. The test summary was 941 tests, 932 pass, 0 fail and 9 expected todos.
 - Playwright on port 5185 verified an explicitly scheduled €20.50 appeared in Trips and Commitments at 1440, 768 and 390 px in light and dark. Phone checks completed on a rerun with the picker sheet and editor scoped separately.
+
+### Phase 2 — P2-03 partial bill quick posting (2026-12-10)
+
+- **P2-03 IN PROGRESS.** A partial bill alert shows the recorded remainder. Quick posting checks live linked ledger coverage, books the uncovered same-currency payment, and preserves earlier payment links and the original due date. Closed obligations and unresolved evidence stay available through Calendar review. Existing transactions are not rewritten.
+- Changed files are `App.tsx`, `hooks/useBillNotifications.ts`, `hooks/useDomainCrudHandlers.ts`, `utils/manualMatch.ts` and `tests/unit/planning3QuickBillPayment.test.ts`. No migration.
+- The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the alert showed €60 due after a €40 payment, posted exactly one €60 transaction, and retained the earlier link and due date in the synthetic snapshot.
+- Focused check, lint, build and `npm test` passed. The test summary was 942 tests, 933 pass, 0 fail and 9 expected todos.

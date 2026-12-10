@@ -1,5 +1,5 @@
 import type { Account, BillPayment, Transaction } from '../types';
-import { parseLocalDate } from '../utils';
+import { parseLocalDate, round2, safeSubtract } from '../utils';
 import { reconcileLinkedObligationsOnTxChange } from './forecastModel';
 import { billLinkIds, iso, type Occurrence } from './scheduleModel';
 
@@ -57,6 +57,39 @@ export const linkBillPayment = (bill: BillPayment, txId: string, transactions: T
   const next = withLinks({ ...bill, reopeningReason: undefined }, [...billLinkIds(bill).filter(id => id !== txId), txId]);
   return explicitBillLinks(reconcileLinkedObligationsOnTxChange([next], [], transactions, [], accounts, today).bills[0]);
 };
+
+/** Quick posting uses booked coverage and retains the original due date and earlier links. */
+export function planQuickBillPayment(
+  bill: BillPayment, account: Account | undefined, transactions: Transaction[], accounts: Account[],
+  txId: string, date: string,
+): { ok: true; transaction: Transaction; bill: BillPayment } | { ok: false; error: string } {
+  if (bill.status !== 'unpaid' && bill.status !== 'partial') return { ok: false, error: 'This bill is already closed.' };
+  if (!account || account.status === 'closed' || bill.currency !== account.currency || bill.type === 'transfer') {
+    return { ok: false, error: 'Open Calendar to review the account and record this payment.' };
+  }
+  const today = parseLocalDate(date);
+  const links = new Set(billLinkIds(bill));
+  if (transactions.some(tx => links.has(tx.id) && (tx.isPending || tx.date.slice(0, 10) > date))) {
+    return { ok: false, error: 'This bill has a pending or future payment. Review it in Calendar.' };
+  }
+  const current = reconcileLinkedObligationsOnTxChange([bill], [], transactions, [], accounts, today).bills[0];
+  const paid = current.paidAmount ?? 0;
+  if (current.status === 'paid' || (bill.status === 'partial' && (!links.size || paid !== (bill.paidAmount ?? 0)))) {
+    return { ok: false, error: 'Review the existing payment evidence in Calendar.' };
+  }
+  const remaining = round2(safeSubtract(Math.abs(current.amount), paid));
+  if (remaining <= 0) return { ok: false, error: 'This bill has no remaining payment.' };
+  const transaction: Transaction = {
+    id: txId, accountId: account.id, date, description: current.description,
+    amount: current.type === 'deposit' ? remaining : -remaining,
+    category: current.category || (current.type === 'deposit' ? 'Income' : 'Bills & Utilities'),
+    type: current.type === 'deposit' ? 'income' : 'expense', currency: current.currency,
+  };
+  const next = linkBillPayment(current, txId, [...transactions, transaction], accounts, today);
+  return next.status === 'paid'
+    ? { ok: true, transaction, bill: next }
+    : { ok: false, error: 'Review the existing payment evidence in Calendar.' };
+}
 
 /** The bill without `txId`; with no payment left it is open again (unpaid, nothing paid, no resolved date). */
 export const unlinkBillPayment = (bill: BillPayment, txId: string, transactions: Transaction[], accounts: Account[], today: Date): BillPayment => {

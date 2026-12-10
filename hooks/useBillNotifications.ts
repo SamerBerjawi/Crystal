@@ -1,7 +1,7 @@
 import { useLocalDay } from "./useLocalDay";
 import { useMemo, useState, useEffect } from 'react';
 import { RecurringTransaction, BillPayment, Currency, Task } from '../types';
-import { parseLocalDate } from '../utils';
+import { parseLocalDate, round2, safeSubtract } from '../utils';
 
 export interface BillNotificationItem {
   id: string;
@@ -40,7 +40,9 @@ export function useBillNotifications({
 
     // Process Unpaid Bills
     billsAndPayments.forEach((bill) => {
-      if (bill.status !== 'unpaid') return;
+      if (bill.status !== 'unpaid' && bill.status !== 'partial') return;
+      const remaining = round2(safeSubtract(Math.abs(bill.amount), bill.status === 'partial' ? bill.paidAmount ?? 0 : 0));
+      if (remaining <= 0) return;
       const dueDate = parseLocalDate(bill.dueDate);
       const diffTime = dueDate.getTime() - today.getTime();
       const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -65,7 +67,7 @@ export function useBillNotifications({
           id: `bill-${bill.id}-${bill.dueDate}`,
           sourceType: 'bill',
           description: bill.description,
-          amount: Math.abs(bill.amount),
+          amount: remaining,
           currency: bill.currency || 'EUR',
           dueDateStr: bill.dueDate,
           dueDate,

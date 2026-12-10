@@ -1229,7 +1229,7 @@ const App: React.FC = () => {
     const todayStr = toLocalISOString(new Date());
 
     if ('status' in item) {
-      handleMarkBillAsPaid(item.id, item.accountId || defaultAccount?.id || '', todayStr);
+      if (!handleMarkBillAsPaid(item.id, item.accountId || defaultAccount?.id || '', todayStr)) return;
       dismissNotification(`bill-${item.id}-${item.dueDate}`);
       toast.success(`Marked bill "${item.description}" as paid!`);
     } else {
