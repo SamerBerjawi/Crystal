@@ -69,7 +69,7 @@ test('a partial rate table still finds rates known elsewhere', () => {
 
 test('missing rates lists what is in use and has no rate, without the main currency', () => {
   setMainCurrency('XAF');
-  assert.deepEqual(missingRates(['EUR', 'XOF', 'XAF', 'xof', '', 'USD'], {}), ['XOF']);
+  assert.deepEqual(missingRates(['EUR', 'XOF', 'XAF', 'xof', '', 'USD'], { XAF: 0.0015 }), ['XOF']);
 });
 
 test('currencies in use come from any list, once each', () => {

@@ -1477,7 +1477,7 @@ const App: React.FC = () => {
                 <ErrorBoundary resetKey={`${currentPage}|${viewingAccountId || ''}|${viewingHoldingSymbol || ''}`}>
                   {ratelessCurrencies.length > 0 && (
                     <Banner tone="attention" className="mb-4" actionLabel="Add a rate" onAction={() => setCurrentPage('Preferences')}>
-                      Totals leave out {ratelessCurrencies.join(', ')}, which {ratelessCurrencies.length === 1 ? 'has' : 'have'} no exchange rate.
+                      Missing exchange rates for {ratelessCurrencies.join(', ')}. Cross-currency totals are incomplete.
                     </Banner>
                   )}
                   <Suspense key={getMainCurrency()} fallback={<PageSkeleton variant={currentPage === 'Dashboard' ? 'dashboard' : ['Accounts', 'Investments', 'Budget', 'Categories'].includes(currentPage) ? 'grid' : (viewingAccountId || viewingHoldingSymbol) ? 'detail' : 'list'} />}>

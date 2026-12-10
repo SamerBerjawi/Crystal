@@ -782,3 +782,10 @@ Current branch/commit and base; task status changes; reproducible test commands;
 ### Phase 2 — P2-05 completion check (2026-12-10)
 
 - **P2-05 DONE.** Explicit scheduled income uses the shared one-time and recurring adapters and the existing forecast overrides for timing changes. Income categories and conditional status are user-controlled. The conservative comparison excludes tagged conditional income. Recent weekly, fortnightly and monthly evidence is advisory and excludes linked invoice receipts. Existing unit evidence is in `planning3Income.test.ts`, `planning3IncomePatterns.test.ts`, and `planning3IncomeCadence.test.ts`, with synthetic viewport and theme evidence recorded above.
+
+### Phase 1 — P1-02 Forecast FX coverage (2026-12-10)
+
+- **P1-02 IN PROGRESS.** Coverage checks now identify missing reporting-currency rates when cross-currency totals need them. Forecast uses the saved conversion-rate inputs and identifies rate gaps for the selected accounts and movements. When coverage is incomplete, Forecast withholds buffer recommendations. Conversion arithmetic and existing financial records are preserved.
+- Changed files are `utils.ts`, `App.tsx`, `pages/Forecasting.tsx`, `tests/unit/currencies.test.ts` and `tests/unit/planning3FxCoverage.test.ts`. No migration.
+- The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that an EUR fixture using XOF reporting listed the missing reporting rate and withheld positive buffer guidance.
+- Focused checks, lint, build and `npm test` passed. The test summary was 954 tests, 945 pass, 0 fail and 9 expected todos.

@@ -193,12 +193,15 @@ export const convertToMain = (amount: number, currency: Currency, rates?: Record
 export const convertToEur = (balance: number, currency: Currency, rates?: Record<string, number>): number =>
     convertCurrency(balance, currency, 'EUR', rates);
 
-/** Currencies in use that can't be converted to the main one. */
-export const missingRates = (currencies: (string | null | undefined)[], rates?: Record<string, number>): string[] => {
+/** Rate gaps on either side of the conversions needed for a total. */
+export const missingRates = (currencies: (string | null | undefined)[], rates?: Record<string, number>, destination: Currency = mainCurrency): string[] => {
     const activeRates = rates || dynamicRates;
     const inUse = new Set(currencies.filter(Boolean).map(currency => normalizeCurrency(currency)));
-    inUse.delete(mainCurrency);
-    return [...inUse].filter(code => rateFor(activeRates, code) === null).sort();
+    const target = normalizeCurrency(destination);
+    inUse.delete(target);
+    const missing = [...inUse].filter(code => rateFor(activeRates, code) === null);
+    if (inUse.size && rateFor(activeRates, target) === null) missing.push(target);
+    return missing.sort();
 };
 
 export const getPreferredTimeZone = (fallback?: string): string => {

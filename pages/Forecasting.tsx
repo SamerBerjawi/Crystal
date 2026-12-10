@@ -3,7 +3,7 @@ import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { BillPayment, FinancialGoal, RecurringTransaction } from '../types';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
-import { convertToMain, formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
+import { missingRates, formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
 import { sortAccountsByType } from '../utils/accountsModel';
 import { buildDailyBalanceDeltas } from '../utils/balanceEngine';
 import EditRecurrenceModal from '../components/EditRecurrenceModal';
@@ -35,7 +35,7 @@ import {
   defaultForecastAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
-import { addDays, iso, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
+import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
 
 const VIEWS = [{ id: 'chart', label: 'Chart' }, { id: 'list', label: 'List' }];
 const LEGEND = [
@@ -59,6 +59,8 @@ const Forecasting: React.FC = () => {
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const { activeGoalIds, setActiveGoalIds } = useInsightsView();
   const { preferences, setPreferences } = usePreferencesContext();
+  const convert = useMemo(() => makeConverter(getMainCurrency(), preferences.conversionRates),
+    [preferences.currency, preferences.conversionRates]);
   const {
     recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides,
     saveRecurringTransaction, saveRecurringOverride, deleteRecurringOverride, saveBillPayment, deleteBillPayment,
@@ -105,9 +107,9 @@ const Forecasting: React.FC = () => {
   const projection = useMemo(() => {
     return forecastFromData(
       { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
-      selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
+      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
     );
-  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions]);
+  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions, convert]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
   const isWeekly = projection.days.length > WEEKLY_AFTER_DAYS;
@@ -115,9 +117,14 @@ const Forecasting: React.FC = () => {
   const movers = useMemo(() => drivers(projection.events, 5), [projection.events]);
   const biggest = useMemo(() => biggestAhead(projection.events, 6), [projection.events]);
   const lows = useMemo(() => lowestPoints(projection.days, today), [projection.days, today]);
-  const allSuggestions = useMemo(() => bufferSuggestions(projection, cushion, 12), [projection, cushion]);
+  const missingForecastRates = missingRates([
+    ...selectedAccounts.map(account => account.currency),
+    ...projection.events.map(event => event.native.currency),
+  ], preferences.conversionRates);
+  const hasMissingRates = missingForecastRates.length > 0;
+  const allSuggestions = useMemo(() => hasMissingRates ? [] : bufferSuggestions(projection, cushion, 12), [projection, cushion, hasMissingRates]);
   const suggestions = useMemo(() => allSuggestions.filter(item => !dismissed.includes(item.id)).slice(0, 4), [allSuggestions, dismissed]);
-  const allTransferFixes = useMemo(() => transferSuggestions(projection, selectedAccounts, 3), [projection, selectedAccounts]);
+  const allTransferFixes = useMemo(() => hasMissingRates ? [] : transferSuggestions(projection, selectedAccounts, 3), [projection, selectedAccounts, hasMissingRates]);
   const transferFixes = useMemo(() => allTransferFixes.filter(item => !dismissed.includes(item.id)), [allTransferFixes, dismissed]);
   const dismissedCount = (allSuggestions.length - allSuggestions.filter(item => !dismissed.includes(item.id)).length)
     + (allTransferFixes.length - transferFixes.length);
@@ -129,7 +136,7 @@ const Forecasting: React.FC = () => {
   const chartDays = useMemo(() => {
     if (!showHistory || projection.days.length === 0) return projection.days;
     const todayDay = projection.days[0];
-    const txByDateAndAccount = buildDailyBalanceDeltas(selectedAccounts, transactions, todayDay.date, convertToMain);
+    const txByDateAndAccount = buildDailyBalanceDeltas(selectedAccounts, transactions, todayDay.date, convert);
 
     const runningByAccount: Record<string, number> = { ...projection.startByAccount };
     const historyDays: typeof projection.days = [];
@@ -156,7 +163,7 @@ const Forecasting: React.FC = () => {
       });
     }
     return [...historyDays, ...projection.days];
-  }, [showHistory, projection.days, projection.startByAccount, selectedAccounts, transactions, today]);
+  }, [showHistory, projection.days, projection.startByAccount, selectedAccounts, transactions, today, convert]);
 
   const accountLines = useMemo<ChartLine[] | undefined>(() => {
     if (!splitAccounts || selectedAccounts.length < 2) return undefined;
@@ -275,7 +282,7 @@ const Forecasting: React.FC = () => {
     const { toDate } = pendingMove;
     const run = (recurring: RecurringTransaction[], overrides = recurringTransactionOverrides) => projectionImpact(projection, forecastFromData(
       { recurring, overrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
-      selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
+      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
     ));
     const others = recurringTransactions.filter(rt => rt.id !== series.id);
     const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === occurrence.sourceId && item.originalDate === occurrence.originalDate);
@@ -376,7 +383,7 @@ const Forecasting: React.FC = () => {
   const dipsBelow = summary.below.count > 0;
   const intradayRisk = summary.possibleIntradayLow;
   const hasIntradayRisk = intradayRisk !== null && intradayRisk.value < cushion;
-  const hasBufferRisk = dipsBelow || transferFixes.length > 0 || hasIntradayRisk;
+  const hasBufferRisk = hasMissingRates || dipsBelow || transferFixes.length > 0 || hasIntradayRisk;
 
   const biggestCard = biggest.length > 0 && (
   <section aria-label="Biggest ahead" className="surface-card rounded-[var(--radius-xl)] p-5">
@@ -692,7 +699,12 @@ const Forecasting: React.FC = () => {
                   <Icon name={hasBufferRisk ? 'alert-02' : 'checkmark-circle-02'} size={20} />
                 </span>
                 <div className="min-w-0 flex-1">
-                  {dipsBelow ? (
+                  {hasMissingRates ? (
+                    <>
+                      <h2 className="type-body-strong text-ink">Forecast coverage is incomplete</h2>
+                      <p className="type-caption mt-0.5 text-muted">Add exchange rates for {missingForecastRates.join(', ')} to assess your cash buffer.</p>
+                    </>
+                  ) : dipsBelow ? (
                     <>
                       <h2 className="type-body-strong text-ink">Under your buffer for {summary.below.count} {summary.below.count === 1 ? 'day' : 'days'}</h2>
                       <p className="type-caption mt-0.5 text-muted">From {shortDay(summary.below.first!)}. The lowest point is {summary.lowest && <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span>}.</p>
@@ -711,7 +723,7 @@ const Forecasting: React.FC = () => {
                 </div>
               </div>
 
-              {hasIntradayRisk && (
+              {!hasMissingRates && hasIntradayRisk && (
                 <p className="type-caption mt-3 text-attention-text">
                   If payments go out before income arrives on {shortDay(intradayRisk.date)}, combined cash could reach <Amount value={intradayRisk.value} currency={getMainCurrency()} />.
                 </p>
@@ -889,7 +901,7 @@ const Forecasting: React.FC = () => {
           onDelete={deleteRecurringOverride}
           preview={draft => projectionImpact(projection, forecastFromData(
             { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
-            selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
+            selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
           ))}
         />
       )}
