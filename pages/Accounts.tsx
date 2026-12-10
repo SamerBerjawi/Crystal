@@ -1,7 +1,7 @@
 
 import React, { useState, useMemo } from 'react';
 import AccountDeletePreview from '../components/accounts/AccountDeletePreview';
-import { Account, Page, AccountType, Transaction, Warrant } from '../types';
+import { Account, Page, AccountType, EnableBankingConnection, Transaction, Warrant } from '../types';
 import AccountForm from '../components/AccountForm';
 import { calculateAccountTotals, convertCurrency, convertToMain, getMainCurrency, toLocalISOString } from '../utils';
 import {
@@ -52,9 +52,10 @@ interface AccountsProps {
     linkedEnableBankingAccountIds: Set<string>;
     onSyncBanks?: () => void;
     isSyncingBanks?: boolean;
+    enableBankingConnections?: EnableBankingConnection[];
 }
 
-const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount, deleteAccount, setCurrentPage, setViewingAccountId, onViewAccount, saveTransaction, accountOrder, setAccountOrder, initialSortBy, warrants, onToggleAccountStatus, onNavigateToTransactions, linkedEnableBankingAccountIds, onSyncBanks, isSyncingBanks }) => {
+const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount, deleteAccount, setCurrentPage, setViewingAccountId, onViewAccount, saveTransaction, accountOrder, setAccountOrder, initialSortBy, warrants, onToggleAccountStatus, onNavigateToTransactions, linkedEnableBankingAccountIds, onSyncBanks, isSyncingBanks, enableBankingConnections }) => {
   const isMobile = useIsMobile();
   const [isAddModalOpen, setAddModalOpen] = useState(false);
   const [isEditModalOpen, setEditModalOpen] = useState(false);
@@ -354,6 +355,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
             onOpen={handleAccountClick}
             onOpenTab={tab => (tab ? setCurrentPage('Accounts', tab) : setCurrentPage('Investments'))}
             menuFor={menuFor}
+            connections={enableBankingConnections}
           />
         </>
       ) : activeTab === 'cards' ? (

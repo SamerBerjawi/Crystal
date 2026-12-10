@@ -12,6 +12,8 @@ interface LoanPaymentBulkEditModalProps {
   onApply: (edits: Record<number, Partial<ScheduledPayment>>) => void;
 }
 
+const MAX_SCHEDULE_BYTES = 1_000_000;
+
 const fmt = (value?: number) => (value === undefined ? '—' : value.toFixed(2));
 
 /**
@@ -20,6 +22,7 @@ const fmt = (value?: number) => (value === undefined ? '—' : value.toFixed(2))
  */
 const LoanPaymentBulkEditModal: React.FC<LoanPaymentBulkEditModalProps> = ({ schedule, onClose, onApply }) => {
   const [text, setText] = useState('');
+  const [fileError, setFileError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const rows = useMemo(() => parseLenderSchedule(text, schedule), [text, schedule]);
   const valid = rows.filter(row => !row.error);
@@ -28,7 +31,14 @@ const LoanPaymentBulkEditModal: React.FC<LoanPaymentBulkEditModalProps> = ({ sch
   const readFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (file) setText(await file.text());
+    if (!file) return;
+    // AT-803: a lender schedule is small; refuse anything over 1 MB instead of reading it, and leave the text as it was.
+    if (file.size > MAX_SCHEDULE_BYTES) {
+      setFileError('That file is over 1 MB, too large to be a payment schedule. Choose the schedule itself or paste it.');
+      return;
+    }
+    setFileError(null);
+    setText(await file.text());
   };
 
   return (
@@ -50,7 +60,8 @@ const LoanPaymentBulkEditModal: React.FC<LoanPaymentBulkEditModalProps> = ({ sch
       <input ref={fileInput} type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" aria-label="Lender schedule file" className="sr-only" tabIndex={-1} onChange={readFile} />
       <div className="space-y-3">
         <Button variant="secondary" size="sm" icon="upload-04" onPress={() => fileInput.current?.click()}>Choose file</Button>
-        <Textarea label="Payments" rows={6} placeholder="12 2156,68 1302,77 853,91" value={text} onChange={setText} />
+        {fileError && <p role="alert" className="type-caption text-ink">{fileError}</p>}
+        <Textarea label="Payments" rows={6} placeholder="12 2156,68 1302,77 853,91" value={text} onChange={value => { setText(value); setFileError(null); }} />
         {rows.length > 0 && (
           <ul className="divide-y divide-line" aria-label="Preview">
             {rows.map(row => (

@@ -67,12 +67,17 @@ const headerMap = (header: string[]): Partial<Record<Column, number>> | null => 
   return map.principal !== undefined || map.interest !== undefined || map.total !== undefined ? map : null;
 };
 
+/** AT-803: a schedule is at most a few hundred lines; anything far larger is not one, and is refused before parsing. */
+export const MAX_LENDER_LINES = 2000;
+
 /**
  * Reads the text into rows against the current schedule. Without a header, columns are number, total, principal,
  * interest (the old bulk-edit format; 2 amounts = principal and interest, 1 = total).
  */
 export function parseLenderSchedule(text: string, schedule: Pick<ScheduledPayment, 'paymentNumber' | 'date' | 'status'>[]): LenderRow[] {
-  const lines = text.split(/\r?\n/).map((raw, index) => ({ raw, line: index + 1 })).filter(item => item.raw.trim());
+  // Split the whole text (no split limit): a limit could silently cut a long schedule short once blank lines are dropped.
+  const lines = text.split(/\r?\n/).map((raw, index) => ({ raw: raw.slice(0, 1000), line: index + 1 })).filter(item => item.raw.trim());
+  if (lines.length > MAX_LENDER_LINES) return [{ line: 0, paymentNumber: 0, notes: [], error: `More than ${MAX_LENDER_LINES} lines; paste only the schedule.` }];
   if (!lines.length) return [];
   const first = cells(lines[0].raw);
   const map = /[a-z]/i.test(lines[0].raw) ? headerMap(first) : null;

@@ -41,3 +41,16 @@ test('paid installments keep what was recorded; unknown numbers and dates are re
   assert.match(byDate[0].error ?? '', /no payment is due on 2026-02-15/);
   assert.deepEqual(lenderRowsToOverrides(rows), {});
 });
+
+test('AT-803 a huge paste is refused before parsing', () => {
+  const rows = parseLenderSchedule(Array.from({ length: 5000 }, (_, i) => `${i + 1};2027-01-01;100;90;10`).join('\n'), []);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].error ?? '', /More than 2000 lines/);
+});
+
+test('AT-803 blank lines never let a long paste through cut short', () => {
+  const lines = Array.from({ length: 2500 }, (_, i) => (i % 2 ? '' : `${i + 1};2027-01-01;100;90;10`));
+  const rows = parseLenderSchedule([...lines, ...Array.from({ length: 1000 }, (_, i) => `${i + 1};2027-01-01;100;90;10`)].join('\n'), []);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].error ?? '', /More than 2000 lines/);
+});

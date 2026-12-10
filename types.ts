@@ -819,6 +819,8 @@ export interface AppPreferences {
   dismissedInsights?: string[];
   /** A66: rule suggestions you dismissed on Rules (suggestion ids are built from the evidence, so new evidence shows again). */
   dismissedRuleSuggestions?: string[];
+  /** AT-802: Data checks you dismissed on All accounts (ids come from the evidence). */
+  dismissedDataIssues?: string[];
   matcherConfig?: import('./utils/matcherConfig').MatcherConfig;
   /** Import column choices per file layout (utils/importReview.ts). */
   importMappings?: Record<string, import('./utils/importReview').SavedImportMapping>;

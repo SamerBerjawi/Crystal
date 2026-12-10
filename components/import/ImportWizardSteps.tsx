@@ -39,11 +39,17 @@ export const StepHeading: React.FC<{ title: string; description: string }> = ({ 
 const cellStyles = 'whitespace-nowrap px-3 py-2 text-left';
 const tableInput = cn(controlStyles, 'h-8 min-w-24 px-2 text-xs');
 
+const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+
 export const StepUpload: React.FC<{ setRawCSV: (csv: string) => void; setFileName: (name: string) => void; fileName: string }> = ({ setRawCSV, setFileName, fileName }) => {
   const [isDragging, setIsDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
+  const [tooLarge, setTooLarge] = useState(false);
   const handleFile = (file: File) => {
+    // AT-803: the import is parsed in the browser; a cap keeps a wrong or huge file from freezing the tab.
+    setTooLarge(file.size > MAX_IMPORT_BYTES);
+    if (file.size > MAX_IMPORT_BYTES) return;
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = event => setRawCSV(event.target?.result as string);
@@ -67,6 +73,7 @@ export const StepUpload: React.FC<{ setRawCSV: (csv: string) => void; setFileNam
         <Icon name="upload_file" size={32} className="text-muted" />
         <p className="type-body text-ink">{fileName || 'Drop a file here'}</p>
         <Button variant="secondary" onPress={() => fileInput.current?.click()}>{fileName ? 'Choose another file' : 'Choose file'}</Button>
+        {tooLarge && <p role="alert" className="type-caption text-ink">That file is over 25 MB. Export a shorter date range and try again.</p>}
         <input ref={fileInput} type="file" accept=".csv,.txt,.ofx,.qfx,.xml,.sta,.mt940,.940" aria-label="Statement file" className="sr-only" tabIndex={-1} onChange={event => event.target.files?.[0] && handleFile(event.target.files[0])} />
       </div>
     </>

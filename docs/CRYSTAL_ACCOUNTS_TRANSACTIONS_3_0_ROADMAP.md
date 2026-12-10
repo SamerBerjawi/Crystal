@@ -89,6 +89,8 @@ Prior audit handoff references TX-001 mixed-currency queue total (EUR 100 + USD 
 
 Phase 0 evidence for every disposition (source line or fixture) is in `docs/audits/accounts-transactions-3-0/PHASE0_ASSESSMENT.md` §3. All prior fixes listed above were verified to hold on 2026-12-09.
 
+The Status column above is the Phase 0 disposition and is not updated as work lands. What each phase fixed is recorded on the task lines in section 4 and in the gate entries ("Audit IDs fixed") of the living evidence log. Still open at the time of the Phase 8 checkpoint: TXN-16 (stable merchant identities, AT-705), TXN-17 (category ids, waiting for approval), ACC-07 server side (AT-204, waiting for approval).
+
 ## 3. Architecture and canonical semantics
 
 ### Ownership contract
@@ -208,7 +210,7 @@ Each task below is mandatory unless explicitly out of scope. Use the existing im
 
 ### Phase 7 — Rules and Merchants 3.0
 
-- [DONE (scoped) — engine checked against D-105 (unchanged; A61 documented in at3Baseline). Amount conditions can carry a currency (TXN-05/A59): new ones default to your main currency, older ones keep matching any currency and now say '(any currency)', not reinterpreted. The editor refuses '12xyz' like the engine does (A58). Patterns are compiled once and refused when they can backtrack without end: a repeat inside a repeat, a repeated choice, back-references, over 200 characters (TXN-07/A62); the editor says why. Locks (A60), dry run (A63), history written only after the save succeeds (A64) and undo that keeps later edits (A65) already existed. Not done: per-currency decimal precision in conditions] AT-701 — Deterministic rule engine: verify D-105 and existing Always-file/ordinary precedence before changes. Document how source merchant, canonical alias, destination filing, explicit rule fields and manual locks interact. Fix TXN-05/06/07/14/15 as applicable; currency-aware amount comparisons, strict decimals, bounded regex execution, stable priority and tie-breaking. Do not silently reinterpret legacy rules; preview migration or obtain approval.
+- [DONE (scoped) — engine checked against D-105 (unchanged; A61 documented in at3Baseline). Amount conditions can carry a currency (TXN-05/A59): new ones default to your main currency, older ones keep matching any currency and now say '(any currency)', not reinterpreted. The editor refuses '12xyz' like the engine does (A58). Patterns are compiled once and refused when they can backtrack without end: a repeat inside a repeat, a repeated choice, back-references, over 200 characters (TXN-07/A62); the editor says why. Locks (A60), dry run (A63), history written only after the save succeeds (A64) and undo that keeps later edits (A65) already existed. Not done: per-currency decimal precision in conditions. TXN-17 (category ids instead of names, moved here from AT-108/AT-402) was NOT done in Phase 7: it is a semantic migration and waits for approval, see Outstanding approvals] AT-701 — Deterministic rule engine: verify D-105 and existing Always-file/ordinary precedence before changes. Document how source merchant, canonical alias, destination filing, explicit rule fields and manual locks interact. Fix TXN-05/06/07/14/15 as applicable; currency-aware amount comparisons, strict decimals, bounded regex execution, stable priority and tie-breaking. Do not silently reinterpret legacy rules; preview migration or obtain approval.
 - [PARTIAL — the existing builder (description/merchant/amount/type/category/anywhere, all/any, templates, Always file, keyboard reorder, Advanced tab) is kept; added the currency picker on amount conditions. Not done: account, date, source, tag, asset, review and pending conditions; nested groups and exclusions; effective dates] AT-702 — Visual rule builder: conditions for merchant ID/raw text/account/type/amount/range/currency/direction/category/date/source/tag/asset/review/pending, nested AND/OR and exclusions, optional effective dates. Actions limited to supported metadata unless separately validated financial operation. Always respect user locks. Preserve existing rule types, Advanced tab and keyboard reorder.
 - [ALREADY EXISTS — Test & Preview shows each change with protected (locked) fields, applies only on your confirmation, writes run history only after the save, and undo keeps fields you changed since. Not done: choosing a date range or selection to simulate; conflict counts by priority] AT-703 — Rule simulation and application: dry-run on new/selected/date-range/all eligible historical transactions, match/change/unchanged/protected/conflict counts and field-level diff. Explicit confirmation for historical changes, version-aware atomic apply with durable run history and undo, truthful status on failure. Explain why matched, show conflicting priority and protected fields. No provider calls or ledger writes in preview.
 - [PARTIAL — dismissing a rule suggestion is now saved (`preferences.dismissedRuleSuggestions`) and suggestion ids come from the evidence (merchant or keyword plus category), so it stays dismissed after a reload and comes back only for different evidence (A66). Fixed: with no rules yet, suggestions were counted in the header but never shown; they now show beside the empty state. Not done: groups, effective dates, rule versions, overlap diagnostics, usage counts, import/export] AT-704 — Automation management: templates, groups, active/inactive, effective dates, duplicate/overlap diagnostics, rule version history, usage counts, last run and impact, persistent ignored suggestions, bulk simulation, import/export with schema validation. Existing suggestions remain; do not silently create rules or change source financial fields.
@@ -218,10 +220,10 @@ Each task below is mandatory unless explicitly out of scope. Use the existing im
 
 ### Phase 8 — Integration and production readiness
 
-- [TODO] AT-801 — Planning integration: actual edits/imports/posting/reversal invalidate normalized forecast and obligation allocations consistently. Mortgage principal/interest, card statement, expired warrant, transfers, goals, subscriptions, explicit weekly estimates and effective balance updates tested across pages. Budgets do not inject forecasts. No separate matching or override implementation. Account views consume same safe-to-spend and liquidity API; no discrepancy-based penalty.
-- [TODO] AT-802 — Shared Financial Data Quality Center and issue lifecycle: structural invalidity, orphan links, duplicate candidates, unknown currency/rates, incomplete contractual schedules, stale connections, uncategorized transactions and outdated valuations. No bank-versus-calculated balance differences or mandatory bank reconciliation. Queue resolves individual evidence, Accounts diagnoses structural state, Planning Tasks prioritizes same issue records by forecast impact. Dismiss/reopen/deduplicate and source resolution.
-- [TODO] AT-803 — Migration and security gate: additive, repeatable migrations, legacy record preservation, version/permission checks, cross-user isolation, account deletion dependencies, document security, provider secrets and log redaction. Test backup/restore/rollback in disposable PostgreSQL; simulate failures and concurrent operations. No production data. Review supply chain and new import parser limits.
-- [TODO] AT-804 — Performance and visual gate: benchmark large Ledger/import/merchant/rule datasets and account aggregation against baseline; avoid quadratic matching where practical, virtualize/paginate without changing totals, bounded regex and parser resource usage. Actual browser tests at 320, 390–430, 768 and 1440 widths, light/dark, keyboard/touch, focus, reduced motion, semantic status, decimals and responsive overflow. Before/after screenshots with synthetic data. Report real measurements, not invented targets/results.
+- [IN PROGRESS — budgets never create a forecast movement (tests/unit/at3Phase8.test.ts, `forecastFromData` with and without a budget gives the same events and end balance). Not done: actual edits/imports/posting/reversal invalidating forecast and obligation allocations, tested across pages for mortgage principal/interest, card statements, expired warrants, transfers, goals, subscriptions, weekly estimates and balance updates; account views on the same safe-to-spend API] AT-801 — Planning integration: actual edits/imports/posting/reversal invalidate normalized forecast and obligation allocations consistently. Mortgage principal/interest, card statement, expired warrant, transfers, goals, subscriptions, explicit weekly estimates and effective balance updates tested across pages. Budgets do not inject forecasts. No separate matching or override implementation. Account views consume same safe-to-spend and liquidity API; no discrepancy-based penalty.
+- [IN PROGRESS — 'Data checks' on All accounts (`utils/dataQuality.ts`, `components/accounts/DataChecks.tsx`): broken links (`validateTransactionLinks` plus orphaned bill/recurring links from `diagnoseFinancialData`), loans without full terms, missing exchange rates, property/vehicle valuations over 12 months old (company cars skipped), connections needing renewal or not synced in 7 days, uncategorised booked rows. Read-only, each says what to look at; `loan_balance_divergence` and every bank-versus-Crystal comparison left out on purpose. Dismiss/Reopen saved in `preferences.dismissedDataIssues` with evidence-based ids, so an issue returns only when its evidence changes. Not done: duplicate candidates, linking issues to the Queue rows that resolve them, feeding the same issue records to Planning Tasks; the uncategorised id includes the count, so a dismissal lasts until the count changes; the list takes today's date once (no refresh at local midnight)] AT-802 — Shared Financial Data Quality Center and issue lifecycle: structural invalidity, orphan links, duplicate candidates, unknown currency/rates, incomplete contractual schedules, stale connections, uncategorized transactions and outdated valuations. No bank-versus-calculated balance differences or mandatory bank reconciliation. Queue resolves individual evidence, Accounts diagnoses structural state, Planning Tasks prioritizes same issue records by forecast impact. Dismiss/reopen/deduplicate and source resolution.
+- [IN PROGRESS — parser limits: statement imports over 25 MB refused before reading (ImportWizardSteps), lender schedule files over 1 MB refused with a message (the paste box is left alone), pasted schedules over 2,000 non-blank lines refused before parsing and long lines cut at 1,000 characters (`MAX_LENDER_LINES`, lenderSchedule.test.ts). Not done: backup/restore/rollback on disposable PostgreSQL, failure and concurrency simulations, cross-user isolation, document security, secrets and log redaction review, supply chain review, migration repeatability check] AT-803 — Migration and security gate: additive, repeatable migrations, legacy record preservation, version/permission checks, cross-user isolation, account deletion dependencies, document security, provider secrets and log redaction. Test backup/restore/rollback in disposable PostgreSQL; simulate failures and concurrent operations. No production data. Review supply chain and new import parser limits.
+- [IN PROGRESS — at3-phase8.spec.ts: /accounts, a property page, a loan page, /transactions, /rules and /merchants do not scroll sideways at 320 and 414 px with reduced motion; Data checks screenshots at 320/768/1440, light and dark (docs/screenshots/accounts-transactions-3-0/phase8/). Not done: benchmarks of large Ledger/import/merchant/rule datasets against the Phase 0 baseline; keyboard/touch, focus and contrast pass; 390 px and full before/after screenshot set] AT-804 — Performance and visual gate: benchmark large Ledger/import/merchant/rule datasets and account aggregation against baseline; avoid quadratic matching where practical, virtualize/paginate without changing totals, bounded regex and parser resource usage. Actual browser tests at 320, 390–430, 768 and 1440 widths, light/dark, keyboard/touch, focus, reduced motion, semantic status, decimals and responsive overflow. Before/after screenshots with synthetic data. Report real measurements, not invented targets/results.
 - [TODO] AT-805 — Independent financial-model/product/UX/security review. Run all relevant unit/integration/database/browser/build checks and acceptance matrix; fix regressions, document unresolved risks and external dependencies. Confirm no excluded bank reconciliation features, no automatic budget injection, no loss of manual control. Handoff with exact commits, migration instructions, screenshots, test output and remaining work; no merge or deploy.
 
 ## 5. UI specification and interaction standards
@@ -400,19 +402,56 @@ Next action:
 | D-AT-10 | ACC-05/A02: per-account balance policy "Bank updates the balance" (default, today) or "Keep my balance" (bank value neutral info only) | USER APPROVED 2026-12-09 (recommended option) |
 | D-AT-11 | TXN-06: keep D-105 destination-filing precedence exactly and explain it in rule preview | USER APPROVED 2026-12-09 (recommended option) |
 
+### Outstanding approvals and deferrals
+
+Section 1 requires a documented reason and user approval for every DEFERRED item. Until approved, the items below stay PARTIAL on their task lines; AT-805 cannot pass while any row here is unresolved. Recorded 2026-12-10 at the Phase 8 checkpoint.
+
+Decisions needed before work can continue:
+
+| ID | Task | What needs deciding | Status |
+|---|---|---|---|
+| AP-01 | AT-108 / TXN-17 | Store category ids instead of names in transactions, filters, rules and links (semantic migration of every saved record; names would stay readable for old links) | WAITING FOR USER APPROVAL |
+| AP-02 | AT-204 / ACC-07 | Server-side staged sync commit (fetch, preview, one atomic commit) and optional background sync jobs; needs a backend design | WAITING FOR USER APPROVAL |
+| AP-03 | AT-206, AT-506 | Add a dependency to read XLSX (and PDF tables) for statement and lender schedule imports | WAITING FOR USER APPROVAL |
+| AP-04 | AT-305, AT-306 | Shared partial / many-to-many allocation workspace and Queue issues feeding Planning Tasks | BLOCKED on Planning P2-03 |
+| AP-05 | AT-805 | Planning browser tests W27/W28 (both projects) and W35 (mobile) fail on every gate since Phase 4, and also fail before A&T 3.0 (e37fd96f) or on main. Fix them, or record them as accepted known failures | WAITING FOR USER DECISION |
+
+Carried forward, proposed as DEFERRED (each needs a design pass, not a fix); approve, or move back into scope:
+
+| ID | Task | Not done | Reason given | Status |
+|---|---|---|---|---|
+| DF-01 | AT-301 | Grouping other than by day; amount filter in a currency other than the main one | Scope | PROPOSED DEFERRED |
+| DF-02 | AT-304 | Comparing a transfer's FX rate with the market rate on the day | Needs stored historical rates | PROPOSED DEFERRED |
+| DF-03 | AT-306 | Merchant identity review type; impact/urgency ordering | Depends on AT-705 ids and AP-04 | PROPOSED DEFERRED |
+| DF-04 | AT-401, AT-402 | Household scopes (personal/joint/other) and joint-account dedupe | Crystal stores one user's data; nothing shared to dedupe | PROPOSED DEFERRED |
+| DF-05 | AT-403 | Transfer suggestions from accounts in another currency | Scope | PROPOSED DEFERRED |
+| DF-06 | AT-406 | Server-side bin for deleted accounts (recovery is the 15 s Undo) | Needs backend storage | PROPOSED DEFERRED |
+| DF-07 | AT-502 | Printed statement figures as evidence; cross-currency card settlement end to end | Design pass | PROPOSED DEFERRED |
+| DF-08 | AT-503 | Card installment purchases, several payment sources per statement, benefits | Design pass | PROPOSED DEFERRED |
+| DF-09 | AT-504, AT-505 | Loan rate history, refinancing links, balloon payments; audit trail of loan edits | Design pass | PROPOSED DEFERRED |
+| DF-10 | AT-506 | Balance-continuity check; lender's revised schedule kept as a separate version | Design pass (XLSX/PDF is AP-03) | PROPOSED DEFERRED |
+| DF-11 | AT-601 | Valuation method, source and recorded-versus-effective dates | Additive fields, design pass | PROPOSED DEFERRED |
+| DF-12 | AT-602, AT-603 | Property acquisition/renovation/energy fields, sale scenario, documents; outstanding rent per tenant | Design pass | PROPOSED DEFERRED |
+| DF-13 | AT-604, AT-605 | Per-vehicle cost breakdown and depreciation shown apart; planned sales as forecast events | Design pass | PROPOSED DEFERRED |
+| DF-14 | AT-701 | Per-currency decimal precision in rule conditions | Scope | PROPOSED DEFERRED |
+| DF-15 | AT-702 | Account/date/source/tag/asset/review/pending conditions, nested groups, exclusions, effective dates | Design pass | PROPOSED DEFERRED |
+| DF-16 | AT-703, AT-704 | Simulation by date range or selection, conflict counts; rule groups, versions, overlap diagnostics, usage counts, import/export | Design pass | PROPOSED DEFERRED |
+| DF-17 | AT-705 / TXN-16 | Stable merchant ids and aliases, split, merge rollback, renaming bills' merchant text | Data model change, design pass | PROPOSED DEFERRED |
+| DF-18 | AT-706, AT-707 | Gross and net side by side, seasonality, year comparison, largest transactions; exact row list before branch filling, other enrichment sources | Design pass | PROPOSED DEFERRED |
+
 ### Phase status
 
 | Phase | Status | Gate / evidence |
 |---|---|---|
 | 0 | GATE PASSED 2026-12-09 | Baseline, audit disposition and dependency ownership; D-AT-08..11 approved 2026-12-09 |
-| 1 | GATE PASSED 2026-12-09 (uncommitted) | 7 done, AT-108 partial with ACC-02/TXN-17 moved to Phase 4/7; see evidence log |
-| 2 | GATE PASSED (uncommitted; AT-204 staged backend commit and AT-206 XLSX/PDF wait for approval) | Provider stub and import/retry/concurrency fixtures |
+| 1 | GATE PASSED 2026-12-09, committed aeef8d2b | 7 done, AT-108 partial with ACC-02 moved to Phase 4; TXN-17 waits for approval (see Outstanding approvals); see evidence log |
+| 2 | GATE PASSED, committed 696da29e (AT-204 staged backend commit and AT-206 XLSX/PDF wait for approval) | Provider stub and import/retry/concurrency fixtures |
 | 3 | GATE PASSED (scoped), committed 8c2c54f5 | Ledger, allocation and queue workflows |
-| 4 | GATE PASSED (scoped) 2026-12-10 | Account scope, lifecycle and liquidity; see the Phase 4 gate entry |
+| 4 | GATE PASSED (scoped) 2026-12-10, committed 7dbfb8f5 | Account scope, lifecycle and liquidity; see the Phase 4 gate entry |
 | 5 | GATE PASSED (scoped) 2026-12-10, committed 1cf49092 | Card/loan allocation and schedule regressions; see the Phase 5 gate entry |
 | 6 | GATE PASSED (scoped) 2026-12-10, committed 5859fb5a | Asset valuation and ownership semantics; see the Phase 6 gate entry |
-| 7 | GATE PASSED (scoped) 2026-12-10, uncommitted | Rules/merchant simulation, privacy and locks; see the Phase 7 gate entry |
-| 8 | TODO | Full integration, security, migration, UX and handoff |
+| 7 | GATE PASSED (scoped) 2026-12-10, committed 57156a31 | Rules/merchant simulation, privacy and locks; see the Phase 7 gate entry |
+| 8 | IN PROGRESS (uncommitted on top of 57156a31) | Full integration, security, migration, UX and handoff; see the Phase 8 checkpoint entry |
 
 ### Handoff checklist
 
@@ -751,7 +790,7 @@ Screenshots: docs/screenshots/accounts-transactions-3-0/phase6/*.jpg (12: proper
 Next action: commit on request; Phase 7 (rules, merchants, privacy and locks)
 ```
 
-#### Phase 7 — gate (2026-12-10, uncommitted on top of 5859fb5a)
+#### Phase 7 — gate (2026-12-10, on top of 5859fb5a; committed 57156a31)
 
 ```text
 Task ID / status: AT-701 DONE (scoped); AT-703 ALREADY EXISTS; AT-702, AT-704, AT-705, AT-706, AT-707 PARTIAL; GATE PASSED (scoped)
@@ -774,4 +813,29 @@ Regression (chunks b + c + d + e + f, both projects, 4 workers): 249 pass / 34 s
        per project, W35 mobile)
 Screenshots: docs/screenshots/accounts-transactions-3-0/phase7/*.jpg (12: rule-amount-currency, rule-pattern-refused), reviewed
 Next action: commit on request; Phase 8 (integration and production readiness)
+```
+
+
+#### Phase 8 — checkpoint (2026-12-10, uncommitted on top of 57156a31)
+
+```text
+Task ID / status: AT-801, AT-802, AT-803, AT-804 IN PROGRESS; AT-805 TODO
+Added: AT-801 budget-never-in-forecast test; AT-802 Data checks on All accounts (utils/dataQuality.ts,
+       components/accounts/DataChecks.tsx, `AppPreferences.dismissedDataIssues`, additive; Accounts now receives
+       enableBankingConnections); AT-803 import limits (statement files 25 MB, lender files 1 MB, pasted schedules 2,000
+       lines / 1,000 characters per line); AT-804 phone-width overflow test
+Fixed at the checkpoint review: the lender file size message was written into the paste box and then read as schedule rows
+       (now a separate alert; the text is left alone); the line limit used split(limit), so blank lines could let a longer
+       schedule through cut short (now counts every line; new test); the parseLenderSchedule doc comment sat on the constant
+Roadmap housekeeping: commit labels for Phases 1, 2, 4 and 7; TXN-17 put back as waiting for approval (it had been moved to
+       AT-701 but was not done there); Outstanding approvals and deferrals register added (AP-01..05, DF-01..18); note on
+       the audit register Status column
+Binding decisions held: Data checks never compare bank and Crystal balances (divergence findings excluded, test asserts no
+       reconcile/discrepancy/bank balance wording); nothing is changed for you; budgets never reach the forecast
+Tests: npm run lint pass; npm test 1009 / 998 pass / 0 fail / 11 todo (new: at3Phase8 x2, lenderSchedule AT-803 x2);
+       at3-phase8.spec.ts not rerun at this checkpoint
+Screenshots: docs/screenshots/accounts-transactions-3-0/phase8/data-checks-{320,768,1440}-{light,dark}.jpg
+Open approvals: see Outstanding approvals and deferrals (AP-01..05; DF-01..18 proposed)
+Next action: commit Phase 8 progress on request; continue AT-801 (Planning integration across pages), then the rest of
+       AT-802 (duplicates, Queue and Planning Tasks links)
 ```

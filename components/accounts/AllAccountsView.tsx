@@ -1,6 +1,6 @@
 import { collectSplitParentIds, isRestatedForBalance, effectiveBalanceEffect } from '../../utils/balanceEngine';
 import React, { useMemo, useRef, useState } from 'react';
-import type { Account, Transaction } from '../../types';
+import type { Account, EnableBankingConnection, Transaction } from '../../types';
 import { convertCurrency, convertToMain, getMainCurrency } from '../../utils';
 import { accountLinks } from '../../utils/accountLinks';
 import { computeAccount90dSparkline, computeAccountDisplayBalance } from '../../utils/accountsModel';
@@ -18,6 +18,7 @@ import { Amount } from '../ui/Money';
 import { cn } from '../../lib/utils';
 import { countsIn, holdsMoney } from '../../utils/accountScope';
 import { Board, Donut, Section } from './charts';
+import DataChecks from './DataChecks';
 
 const GROUP_COLOR: Record<HubGroup, string> = {
   Cash: 'var(--pine)',
@@ -38,13 +39,14 @@ interface AllAccountsViewProps {
   onOpen: (id: string) => void;
   onOpenTab: (tab: 'accounts' | 'cards' | 'loans' | 'assets' | null) => void;
   menuFor: (account: Account) => MenuAction[];
+  connections?: EnableBankingConnection[];
 }
 
 /**
  * The All tab (12-account-pages): net worth and how it moved, what it's made of, how money flows between the
  * accounts, then every account grouped by type with its links.
  */
-const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transactions, transactionsByAccount, onOpen, onOpenTab, menuFor }) => {
+const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transactions, transactionsByAccount, onOpen, onOpenTab, menuFor, connections }) => {
   const { loanPaymentOverrides } = useScheduleContext();
   const { financialGoals } = useGoalsContext();
   const conversionRates = usePreferencesSelector(p => p.conversionRates);
@@ -171,6 +173,7 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
           ))}
         </section>
       ))}
+      <DataChecks accounts={accounts} transactions={transactions} connections={connections} onOpen={onOpen} />
 
     </Board>
   );
