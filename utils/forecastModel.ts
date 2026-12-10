@@ -606,17 +606,26 @@ export const forecastBubbles = (events: ForecastEvent[], weekly: boolean, today:
   return [...weeks.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
 };
 
-export interface HorizonSummary { today: number; expectedIn: number; goingOut: number; end: number; lowest: { value: number; date: string } | null; below: { count: number; first: string | null } }
+export interface HorizonSummary { possibleIntradayLow: { value: number; date: string } | null; today: number; expectedIn: number; goingOut: number; end: number; lowest: { value: number; date: string } | null; below: { count: number; first: string | null } }
 
 export const horizonSummary = (projection: Projection, cushion: number): HorizonSummary => {
   const expectedIn = projection.events.reduce((sum, event) => (event.amount > 0 ? safeAdd(sum, event.amount) : sum), 0);
   const goingOut = projection.events.reduce((sum, event) => (event.amount < 0 ? safeAdd(sum, event.amount) : sum), 0);
+  let possibleIntradayLow: HorizonSummary['possibleIntradayLow'] = null;
+  for (const day of projection.days) {
+    if (!day.events.some(event => event.amount < 0)) continue;
+    const incoming = day.events.reduce((sum, event) => safeAdd(sum, Math.max(0, event.amount)), 0);
+    if (!incoming) continue;
+    const value = round2(safeAdd(day.cash ?? day.total, -incoming));
+    if (!possibleIntradayLow || value < possibleIntradayLow.value) possibleIntradayLow = { date: day.date, value };
+  }
   return {
     today: projection.start,
     expectedIn,
     goingOut,
     end: projection.days[projection.days.length - 1]?.total ?? projection.start,
     lowest: lowestPoint(projection.days),
+    possibleIntradayLow,
     below: daysBelow(projection.days, cushion),
   };
 };

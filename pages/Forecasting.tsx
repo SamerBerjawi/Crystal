@@ -374,6 +374,9 @@ const Forecasting: React.FC = () => {
   const showChart = isPhone || view === 'chart';
   const showList = isPhone || view === 'list';
   const dipsBelow = summary.below.count > 0;
+  const intradayRisk = summary.possibleIntradayLow;
+  const hasIntradayRisk = intradayRisk !== null && intradayRisk.value < cushion;
+  const hasBufferRisk = dipsBelow || transferFixes.length > 0 || hasIntradayRisk;
 
   const biggestCard = biggest.length > 0 && (
   <section aria-label="Biggest ahead" className="surface-card rounded-[var(--radius-xl)] p-5">
@@ -685,8 +688,8 @@ const Forecasting: React.FC = () => {
           <aside className="min-w-0 space-y-4">
             <section aria-label="Buffer & health" className="surface-card rounded-[var(--radius-xl)] p-5">
               <div className="flex items-start gap-3">
-                <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-md)]', dipsBelow || transferFixes.length > 0 ? 'bg-amber-soft text-attention-text' : 'bg-primary-soft text-primary')}>
-                  <Icon name={dipsBelow || transferFixes.length > 0 ? 'alert-02' : 'checkmark-circle-02'} size={20} />
+                <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-md)]', hasBufferRisk ? 'bg-amber-soft text-attention-text' : 'bg-primary-soft text-primary')}>
+                  <Icon name={hasBufferRisk ? 'alert-02' : 'checkmark-circle-02'} size={20} />
                 </span>
                 <div className="min-w-0 flex-1">
                   {dipsBelow ? (
@@ -701,13 +704,18 @@ const Forecasting: React.FC = () => {
                     </>
                   ) : (
                     <>
-                      <h2 className="type-body-strong text-ink">Above your buffer the whole way</h2>
-                      {summary.lowest && <p className="type-caption mt-0.5 text-muted">Lowest point <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span> on {shortDay(summary.lowest.date)}. Nothing to move.</p>}
+                      <h2 className="type-body-strong text-ink">Closing cash stays above your buffer</h2>
+                      {summary.lowest && <p className="type-caption mt-0.5 text-muted">Lowest point <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span> on {shortDay(summary.lowest.date)}. </p>}
                     </>
                   )}
                 </div>
               </div>
 
+              {hasIntradayRisk && (
+                <p className="type-caption mt-3 text-attention-text">
+                  If payments go out before income arrives on {shortDay(intradayRisk.date)}, combined cash could reach <Amount value={intradayRisk.value} currency={getMainCurrency()} />.
+                </p>
+              )}
               <div className="mt-4 border-t border-line pt-3">
                 <div className="flex items-end gap-1">
                   <IconButton icon="minus-sign" label="Lower the buffer" isDisabled={cushion <= 0} onPress={() => setCushion(cushion - BUFFER_STEP)} />

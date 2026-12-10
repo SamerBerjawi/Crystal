@@ -124,7 +124,7 @@ Modes: manual (default for existing behavior): user manages estimate occurrences
 - **P2-02 IN PROGRESS — Common event detail and editor.** Shared accessible detail sheet from chart/calendar/goals/subscriptions/account views. Show source, actual/remaining, account/currency, due/expected date, allocation, override/lock, impact preview, applicable actions and source navigation. Date defer separate from changing contract; amount edit supports cents/local decimal separator. Preview single/future edits and preserve history.
 - **P2-03 IN PROGRESS — Reconciliation Center.** Evidence-backed suggestions, ambiguity queue, manual matching/unmatching, multiple payments per obligation and one payment across obligations only with bounded allocations. Show forecast impact and ledger evidence; explain reopening after edits/reversals. Bulk preview, atomic or clearly resumable operations and safe undo. Preserve archived expired/waived/withheld tax terms; distinguish explicit manual resolution.
 - **P2-04 IN PROGRESS — Overdue and commitments register.** All unresolved obligations accessible regardless of lookback; age buckets, outstanding amount, date uncertainty, optional expected date override, no repeated phantom recurring debt. Unknown-date liability as exposure, not arbitrary due date. Register installment schedules and existing authoritative loan/card/tax/invoice/trip commitments; source identity and dedupe. Archived items searchable and restorable where appropriate.
-- **P2-05 IN PROGRESS — Income Intelligence.** Salary, bonus, holiday pay, annual additional salary, benefits, reimbursement, rent, refund, dividends, planned sale proceeds and credited interest; use existing recurring/bill adapters. User configures dates, net amounts, currency, account, certainty, delays, end date and effective changes. Detect possible income patterns for review only. No automatic tax, salary entitlement or dividend assumptions. Conditional inflows excluded or delayed in conservative scenario; no duplicated invoice/goal/ledger income.
+- **P2-05 DONE — Income Intelligence.** Salary, bonus, holiday pay, annual additional salary, benefits, reimbursement, rent, refund, dividends, planned sale proceeds and credited interest; use existing recurring/bill adapters. User configures dates, net amounts, currency, account, certainty, delays, end date and effective changes. Detect possible income patterns for review only. No automatic tax, salary entitlement or dividend assumptions. Conditional inflows excluded or delayed in conservative scenario; no duplicated invoice/goal/ledger income.
 - **P2-06 IN PROGRESS — Schedule management.** Stable recurrence IDs, exact installment dates, skips, move single/future, pause/end/resume, effective price/amount changes, account switches, payment flexibility, optional user-configured business day calendars. Do not shift legal due dates automatically; preserve old occurrences. Calendar payday view and cash-flow heatmap use actual projected cash. Optional private ICS feed is read-only, scoped, revocable and contains minimal financial details by default; verify existing infrastructure first.
 - **P2-07 IN PROGRESS — Source integration.** Reuse loan/card engines and warrant terms, including fixed native currency; verify date-specific principal/interest and partial amounts, terminal status, closed/paid-off debt, statement cutoffs and future confirmed ledger rows. Trips, invoices and taxes contribute only explicit payable/receivable commitments with stable identity; a budget/draft remains a budget/draft. No duplicate obligation from linked source and manual entry. Integrate provider refresh without overwriting locks.
 
@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 done, P2-02 through P2-07 in progress, see the latest entries in §8); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 and P2-05 done, see the latest entries in §8); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -750,7 +750,7 @@ Current branch/commit and base; task status changes; reproducible test commands;
 
 - Focused check, lint, build and `npm test` passed. The test summary was 950 tests, 941 pass, 0 fail and 9 expected todos.
 
-### Phase 2 — Current gate status (2026-12-10)
+### Phase 2 — Interim gate status (2026-12-10)
 
 - P2-01 remains complete. P2-02 through P2-07 remain in progress. The interim Planning PostgreSQL suite, the separate invoice persistence workflow, and the synthetic viewport and theme checks above are recorded individually.
 - Reconciliation work still includes the full review queue integration after Accounts & Transactions lands and additional coverage for recurring reopening evidence. Multi-obligation allocation editing remains omitted by the user's decision.
@@ -770,3 +770,15 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Changed files are `contexts/ReviewContext.tsx`, `hooks/useSyncedBillMatcher.ts` and `tests/unit/planning3Reconciliation.test.ts`. No migration.
 - The focused regression failed before implementation. Playwright on port 5185 verified at 1440, 768 and 390 px in light and dark that the control receipt appeared and both invoice-claimed receipts were absent from Pending matches.
 - Lint, build and `npm test` passed. The test summary was 952 tests, 943 pass, 0 fail and 9 expected todos.
+
+### Phase 1 — P1-01 same-day liquidity (2026-12-10)
+
+- **P1-01 IN PROGRESS.** Forecast checks the combined cash balance if same-day outflows precede inflows. It displays the potential shortfall separately from closing cash. Internal transfers with both legs in scope are neutral. Event order and the Ledger are preserved. Per-event rate provenance and pending coverage are still open.
+- Changed files are `utils/forecastModel.ts`, `pages/Forecasting.tsx` and `tests/unit/planning3IntradayLow.test.ts`. No migration.
+- The focused regression failed before implementation, then verified €70 closing cash and a possible €30 deficit. Playwright on port 5185 verified the warning with synthetic data at 1440, 768 and 390 px in light and dark.
+
+- Lint, build and `npm test` passed. The test summary was 953 tests, 944 pass, 0 fail and 9 expected todos.
+
+### Phase 2 — P2-05 completion check (2026-12-10)
+
+- **P2-05 DONE.** Explicit scheduled income uses the shared one-time and recurring adapters and the existing forecast overrides for timing changes. Income categories and conditional status are user-controlled. The conservative comparison excludes tagged conditional income. Recent weekly, fortnightly and monthly evidence is advisory and excludes linked invoice receipts. Existing unit evidence is in `planning3Income.test.ts`, `planning3IncomePatterns.test.ts`, and `planning3IncomeCadence.test.ts`, with synthetic viewport and theme evidence recorded above.
