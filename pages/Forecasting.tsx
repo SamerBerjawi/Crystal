@@ -33,7 +33,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
 import {
-  forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
+  forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, previewSeriesEdit, recurrenceScopeCounts, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
 import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
@@ -932,7 +932,12 @@ const Forecasting: React.FC = () => {
         />
       )}
 
-      {editChoice && <EditRecurrenceModal isOpen onClose={() => setEditChoice(null)} onEditSingle={editThisOne} onEditFuture={editFuture} onEditSeries={editSeries} />}
+      {editChoice?.occurrence && (
+        <EditRecurrenceModal isOpen onClose={() => setEditChoice(null)} onEditSingle={editThisOne}
+          onEditFuture={editFuture} onEditSeries={editSeries}
+          counts={recurrenceScopeCounts(projection.events, editChoice.occurrence)}
+        />
+      )}
 
       {overrideItem && (
         <RecurringOverrideModal
@@ -969,6 +974,12 @@ const Forecasting: React.FC = () => {
           billToEdit={editingBill}
           initialMode={formMode}
           initialDate={formDate}
+          previewSeries={editingRecurring && selectedAccounts.length ? draft => previewSeriesEdit(
+            recurringTransactions, draft, pendingEndedRecurring, projection, recurring => forecastFromData(
+              { recurring, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
+              selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+            ),
+          ) : undefined}
         />
       )}
 

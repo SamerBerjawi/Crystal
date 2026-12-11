@@ -1285,6 +1285,19 @@ export const projectionImpact = (before: Projection, after: Projection): Project
   return { lowestBefore: lowestPoint(before.days), lowestAfter: lowestPoint(after.days), endBefore: end(before), endAfter: end(after) };
 };
 
+/** The existing visible movements each edit scope covers, keyed by their original schedule dates. */
+export function recurrenceScopeCounts(
+  events: readonly { occurrence?: Pick<Occurrence, 'sourceId' | 'originalDate' | 'key'> }[],
+  selected: Pick<Occurrence, 'sourceId' | 'originalDate' | 'key'>,
+) {
+  const matching = events.flatMap(({ occurrence }) => occurrence?.sourceId === selected.sourceId ? [occurrence] : []);
+  return {
+    single: matching.some(row => row.key === selected.key) ? 1 : 0,
+    future: matching.filter(row => row.originalDate >= selected.originalDate).length,
+    series: matching.length,
+  };
+}
+
 /** Compare the series records that Save would produce, without writing either version. */
 export const previewSeriesEdit = (
   recurring: RecurringTransaction[],
