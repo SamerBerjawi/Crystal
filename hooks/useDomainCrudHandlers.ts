@@ -1,4 +1,4 @@
-import { rememberDeletedRecurringReceipts } from '../utils/recurringEvidence';
+import { rememberDeletedRecurringReceipts, rememberReducedRecurringReceipts } from '../utils/recurringEvidence';
 import { useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
@@ -411,6 +411,11 @@ export function useDomainCrudHandlers({
     }
 
     const changes = planTransactionChanges(transactionsRef.current, finalTxArray, transactionIdsToDelete, currentAccounts);
+    if (changes.updated.some(tx => tx.recurringSourceId && tx.recurringOccurrenceDate)) {
+      const prior = transactionsRef.current;
+      const today = toLocalISOString(new Date());
+      setRecurringTransactions(previous => rememberReducedRecurringReceipts(previous, prior, changes.updated, today));
+    }
     const nextTransactions = applyTransactionChanges(transactionsRef.current, changes);
     transactionsRef.current = nextTransactions;
     setTransactions(prev => applyTransactionChanges(prev, changes));

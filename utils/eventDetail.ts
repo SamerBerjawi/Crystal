@@ -81,7 +81,9 @@ export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string)
     expectedAmount: o.amount,
     paidAmount: o.allocatedAmount ?? 0,
     missingPaymentCount: o.bill && transactionDate ? billLinkIds(o.bill).filter(id => !transactionDate(id)).length : 0,
-    reopeningReason: reopeningReason ? REOPENING_REASON[reopeningReason] : undefined,
+    reopeningReason: reopeningReason === 'coverage-reduced' && o.source === 'recurring'
+      ? 'A linked ledger payment was reduced.'
+      : reopeningReason ? REOPENING_REASON[reopeningReason] : undefined,
     changed: [
       ...(ov?.amount !== undefined ? ['amount' as const] : []),
       ...(ov?.date ? ['date' as const] : []),
