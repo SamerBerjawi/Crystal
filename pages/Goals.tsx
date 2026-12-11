@@ -64,8 +64,11 @@ const Goals: React.FC = () => {
   );
   const { activeGoalIds, setActiveGoalIds } = useInsightsView();
 
-  const [isFormOpen, setFormOpen] = useState(false);
-  const [editingGoal, setEditingGoal] = useState<FinancialGoal | null>(null);
+  const [editingGoal, setEditingGoal] = useState<FinancialGoal | null>(() => {
+    const sourceId = new URLSearchParams(window.location.search).get('goal');
+    return financialGoals.find(goal => goal.id === sourceId) ?? null;
+  });
+  const [isFormOpen, setFormOpen] = useState(!!editingGoal);
   const [parentForNew, setParentForNew] = useState<string | undefined>();
   const [deletingGoal, setDeletingGoal] = useState<FinancialGoal | null>(null);
   const [contributingGoal, setContributingGoal] = useState<FinancialGoal | null>(null);

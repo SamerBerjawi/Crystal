@@ -4,7 +4,7 @@ import React from 'react';
 import { getMainCurrency, parseLocalDate } from '../utils';
 import type { Transaction } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
-import { describeGoalEvent, describeOccurrence, invoiceSourceHref, tripSourceHref } from '../utils/eventDetail';
+import { describeGoalEvent, describeOccurrence, goalSourceHref, invoiceSourceHref, tripSourceHref } from '../utils/eventDetail';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { Amount } from './ui/Money';
@@ -171,11 +171,13 @@ export function GoalEventDetailSheet({ event, accountName, onClose, onEditGoal }
   onEditGoal?: () => void;
 }) {
   const d = describeGoalEvent(event);
+  const href = goalSourceHref(event.goalId);
+  const edit = onEditGoal ?? (href ? () => { onClose(); openSource(href); } : undefined);
   const currency = getMainCurrency();
   return (
     <SidePanel isOpen onClose={onClose} title={event.description}
       description={d.internalTransfer ? 'Planned transfer between selected accounts' : 'Planned goal movement'}
-      footer={onEditGoal && <Button variant="secondary" onPress={onEditGoal}>Edit goal</Button>}
+      footer={edit && <Button variant="secondary" onPress={edit}>Edit goal</Button>}
     >
       <Badge tone="neutral">Planned</Badge>
       <dl className="divide-y divide-line">

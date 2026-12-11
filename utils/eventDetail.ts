@@ -53,6 +53,9 @@ const REOPENING_REASON: Record<NonNullable<BillPayment['reopeningReason']>, stri
 export const invoiceSourceHref = (event: { invoiceId?: string }): string | undefined =>
   event.invoiceId ? `/invoices?invoice=${encodeURIComponent(event.invoiceId)}` : undefined;
 
+export const goalSourceHref = (goalId?: string): string | undefined =>
+  goalId ? `/goals?goal=${encodeURIComponent(goalId)}` : undefined;
+
 export const tripSourceHref = (tripId?: string): string | undefined =>
   tripId ? `/trips?trip=${encodeURIComponent(tripId)}` : undefined;
 
