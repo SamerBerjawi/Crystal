@@ -946,10 +946,14 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   const reversed = bookedSeriesLinks.length || input.invoices?.length ? collectReversedTransactionIds(settlementTransactions) : new Set<string>();
   const reversedSeriesKeys = new Set(bookedSeriesLinks.filter(tx => reversed.has(tx.id))
     .map(tx => `${tx.recurringSourceId}|${tx.recurringOccurrenceDate}`));
+  const ledgerIds = recurring.some(series => series.deletedReceiptIds)
+    ? new Set(transactions.map(tx => tx.id)) : undefined;
   for (const o of out) {
     const alloc = allocations.get(o.key);
-    if (o.source === 'recurring' && isOpen(o) && alloc?.status !== 'paid' && reversedSeriesKeys.has(o.key)) {
-      o.reopeningReason = 'reversed';
+    if (o.source === 'recurring' && isOpen(o) && alloc?.status !== 'paid') {
+      const deleted = o.series?.deletedReceiptIds?.[o.originalDate];
+      if (deleted && !ledgerIds?.has(deleted)) o.reopeningReason = 'deleted';
+      else if (reversedSeriesKeys.has(o.key)) o.reopeningReason = 'reversed';
     }
     if (!alloc) continue;
     o.matchedTransactionId = alloc.transactionId;
@@ -1752,7 +1756,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
  */
 export const splitSeriesAt = (rt: RecurringTransaction, originalDate: string, changes: Omit<RecurringTransaction, 'id'>) => ({
   ended: { ...rt, endDate: iso(addDays(parseLocalDate(originalDate), -1)) },
-  started: { ...changes, startDate: originalDate, nextDueDate: originalDate } as Omit<RecurringTransaction, 'id'>,
+  started: { ...changes, deletedReceiptIds: undefined, startDate: originalDate, nextDueDate: originalDate } as Omit<RecurringTransaction, 'id'>,
 });
 
 /** End a series at an occurrence: its last payment is the one before. */

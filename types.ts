@@ -275,6 +275,8 @@ export interface ScheduledIncomeDetails {
 }
 
 export interface RecurringTransaction {
+  /** Evidence for an existing occurrence when its explicitly linked booked receipt disappears. */
+  deletedReceiptIds?: Record<string, string>;
   /** Keep this scheduled payment out of automatic date suggestions. */
   fixedPaymentDate?: boolean;
   incomeDetails?: ScheduledIncomeDetails;

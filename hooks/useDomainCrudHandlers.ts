@@ -1,3 +1,4 @@
+import { rememberDeletedRecurringReceipts } from '../utils/recurringEvidence';
 import { useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
@@ -402,6 +403,13 @@ export function useDomainCrudHandlers({
       }
     }
 
+    if (transactionIdsToDelete.length) {
+      const removedIds = new Set(transactionIdsToDelete);
+      const deleted = transactionsRef.current.filter(tx => removedIds.has(tx.id));
+      const today = toLocalISOString(new Date());
+      setRecurringTransactions(previous => rememberDeletedRecurringReceipts(previous, deleted, today));
+    }
+
     const changes = planTransactionChanges(transactionsRef.current, finalTxArray, transactionIdsToDelete, currentAccounts);
     const nextTransactions = applyTransactionChanges(transactionsRef.current, changes);
     transactionsRef.current = nextTransactions;
@@ -424,7 +432,7 @@ export function useDomainCrudHandlers({
       warrantsRef.current = linkedReconciled.warrants;
       setWarrants(linkedReconciled.warrants);
     }
-  }, [loanPaymentOverrides, setAccounts, setBillsAndPayments, setEnableBankingConnections, setTransactions, setWarrants]);
+  }, [loanPaymentOverrides, setAccounts, setBillsAndPayments, setEnableBankingConnections, setRecurringTransactions, setTransactions, setWarrants]);
 
   const handleDeleteTransactions = useCallback((transactionIds: string[], options?: { resyncable?: boolean }) => {
     if (transactionIds.length === 0) return;
