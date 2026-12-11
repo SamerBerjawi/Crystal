@@ -96,12 +96,12 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
       isOpen
       onClose={onClose}
       title={`Change ${o.merchant || o.description}`}
-      description={!source.date ? "Set an expected date for this item in the forecast." : `Only the payment planned for ${longDay(o.invoiceId ? source.date : o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
+      description={!source.date ? "Set an expected date for this item in the forecast." : `Only the payment planned for ${longDay(o.invoiceId || o.goalId ? source.date : o.originalDate)}, in the forecast. ${o.source === 'recurring' ? 'The series' : 'The source record'} and your transactions stay as they are.`}
       isDirty={isDirty}
       footer={close => (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1">
-            {o.source === 'recurring' && (
+            {(o.source === 'recurring' || o.goalId) && (
               <Button variant="ghost" onPress={() => run(isSkipped ? { type: 'reset', fields: ['skip'] } : { type: 'skip', reason })}>{isSkipped ? 'Include it' : 'Skip it'}</Button>
             )}
             <Button variant="ghost" onPress={() => run(isSuppressed ? { type: 'reset', fields: ['suppress'] } : { type: 'suppress', reason })}>{isSuppressed ? 'Restore to forecast' : 'Leave out of forecast'}</Button>
@@ -121,7 +121,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
             <span>From the source:</span>
             <span className="font-medium text-ink"><Amount value={source.amount} currency={o.currency} /></span>
             <span>{source.date ? `on ${longDay(source.date)}` : 'No due date recorded'}</span>
-            {!o.invoiceId && source.date && source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the {o.series?.nonBusinessDates?.length ? 'business-day' : 'weekend'} rule)</span>}
+            {!o.invoiceId && !o.goalId && source.date && source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the {o.series?.nonBusinessDates?.length ? 'business-day' : 'weekend'} rule)</span>}
             {existing && <Badge tone="neutral">Changed{existing.updatedAt ? `, ${new Date(existing.updatedAt).toLocaleDateString()}` : ''}</Badge>}
             {isSuppressed && <Badge tone="neutral">Left out</Badge>}
             {isResolved && <Badge tone="neutral">Resolved without transaction</Badge>}
@@ -134,8 +134,8 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
           <DateInput label="Expected date" value={date} onChange={setDate} />
           <AmountInput label="Expected amount" value={amount} onChange={setAmount} currency={o.currency} />
         </div>
-        {o.flow !== 'move' && (
-          <Select label={o.invoiceId ? "Receiving account" : "Paying account"} options={accountOptions({ selected: accountId }).filter(option => !receivingAccounts || receivingAccounts.some(account => account.id === option.id))} value={accountId || null} onChange={setAccountId} placeholder="No account" />
+        {(o.flow !== 'move' || o.goalId) && (
+          <Select label={o.flow === 'in' ? "Receiving account" : "Paying account"} options={accountOptions({ selected: accountId }).filter(option => receivingAccounts ? receivingAccounts.some(account => account.id === option.id) : !o.goalId || accounts.some(account => account.id === option.id && account.currency === o.currency && account.status !== 'closed'))} value={accountId || null} onChange={setAccountId} placeholder="No account" />
         )}
         <TextInput label="Reason (optional)" value={reason} onChange={setReason} />
         {impact && (

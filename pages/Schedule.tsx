@@ -1,3 +1,4 @@
+import { goalOccurrenceSource } from '../utils/goalSchedule';
 import CalendarFeedDialog from '../components/CalendarFeedDialog';
 import { calendarFeedDates } from '../utils/calendarFeed';
 import { changeInvoiceTermPayment, invoiceOccurrenceId, invoicePaymentIds, invoiceTermPaymentIds } from '../utils/invoicesModel';
@@ -186,6 +187,10 @@ const SchedulePage: React.FC = () => {
     const map = new Map<string, { name: string; currency: BillPayment['currency'] }>();
     for (const rt of [...recurringTransactions, ...syntheticSeries(accounts, transactions, loanPaymentOverrides)]) map.set(rt.id, { name: rt.merchant || rt.description, currency: rt.currency });
     for (const b of allBills) map.set(b.id, { name: b.merchant || b.description, currency: b.currency });
+    for (const goal of financialGoals) {
+      map.set(goalOccurrenceSource(goal.id, 'contribution'), { name: goal.name, currency: goal.currency });
+      map.set(goalOccurrenceSource(goal.id, 'target'), { name: goal.name, currency: goal.currency });
+    }
     for (const invoice of invoices) {
       const root = invoiceOccurrenceId(invoice.id);
       map.set(root, { name: invoice.number, currency: invoice.currency });
@@ -195,7 +200,7 @@ const SchedulePage: React.FC = () => {
       }
     }
     return map;
-  }, [recurringTransactions, accounts, transactions, loanPaymentOverrides, allBills, invoices]);
+  }, [recurringTransactions, accounts, transactions, loanPaymentOverrides, allBills, invoices, financialGoals]);
 
   const restoreOverride = (o: typeof recurringTransactionOverrides[number]) => {
     const result = applyOccurrenceAction(o, { sourceId: o.recurringTransactionId, originalDate: o.originalDate, source: o.source ?? { amount: 0, date: o.originalDate } }, { type: 'reset', fields: ['skip', 'suppress', 'resolve'] }, new Date(), o.revision ?? 0);
@@ -522,6 +527,14 @@ const SchedulePage: React.FC = () => {
           ))}
         </ul>
       ) : null}
+      {selected === todayStr && !!projection.overdueGoals?.length && (
+        <div className="mt-4 border-t border-line pt-3">
+          <h3 className="type-label text-ink">Overdue goals</h3>
+          {projection.overdueGoals.map(event => (
+            <Button key={event.key} variant="ghost" onPress={() => setGoalDetail(event)}>{event.description}</Button>
+          ))}
+        </div>
+      )}
       {selectedActuals && (selectedActuals.booked.length > 0 || selectedActuals.pending.length > 0) && (
         <div className="mt-3 border-t border-line pt-3">
           <h3 className="type-label text-ink">In the ledger</h3>
@@ -1131,7 +1144,7 @@ const SchedulePage: React.FC = () => {
 
       {reviewDialog}
 
-      {goalDetail && <GoalEventDetailSheet event={goalDetail} accountName={accountName} onClose={() => setGoalDetail(null)} />}
+      {goalDetail && <GoalEventDetailSheet event={goalDetail} accountName={accountName} onClose={() => setGoalDetail(null)} onAdjust={occurrence => { setGoalDetail(null); setOverrideItem(occurrence); }} />}
 
       {detailItem && (
         <EventDetailSheet

@@ -1,9 +1,11 @@
+import { overrideConflicts } from './occurrenceOverrides';
+import { goalCategoryOf, goalMovements, isActiveGoal } from './goalSchedule';
 import businessDays from '../server/src/businessDays';
 import { collectCreditCardAllocations } from './creditCardModel';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import warrantMatching from '../server/src/warrantBillMatches';
-import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurrenceFrequency, RecurringTransaction, Transaction, Warrant } from '../types';
-import { collectAllocatedLoanTransactions, convertCurrency, advanceRecurrenceDate, getMainCurrency, missingRates, parseLocalDate, round2, safeAdd } from '../utils';
+import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurringTransaction, Transaction, Warrant } from '../types';
+import { collectAllocatedLoanTransactions, convertCurrency, getMainCurrency, missingRates, parseLocalDate, round2, safeAdd } from '../utils';
 import { asOfAccountBalance, collectReversedTransactionIds, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
 import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, scheduledIncomeDetails, type Converter, type ForecastRateBasis, type Occurrence, type OccurrenceInput } from './scheduleModel';
 
@@ -79,6 +81,7 @@ export interface ForecastEvent {
   balanceAfter: number;
   occurrence?: Occurrence;
   goalId?: string;
+  goalOccurrence?: Occurrence;
   ledgerTransactionIds?: string[];
   /** Normalized dimensions (P1-01, ADR-001 §1). Independent: an estimate can be overdue, a contract partially paid. */
   certainty?: EventCertainty;
@@ -100,7 +103,7 @@ const describeSource = (e: Omit<ForecastEvent, 'balanceAfter'>): Pick<ForecastEv
   const o = e.occurrence;
   const lifecycle: EventLifecycle = o?.allocatedAmount && o.status !== 'paid' ? 'partial' : e.overdue ? 'overdue' : 'open';
   if (e.kind === 'ledger') return { certainty: 'confirmed', lifecycle: 'open', sourceDomain: 'ledger', sourceId: e.key.slice('ledger|'.length) };
-  if (e.kind === 'goal') return { certainty: 'planned', lifecycle, sourceDomain: 'goal', sourceId: e.goalId };
+  if (e.kind === 'goal') return { certainty: 'planned', lifecycle, sourceDomain: 'goal', sourceId: e.goalId, overridden: !!e.goalOccurrence?.override };
   const isTax = !!o?.bill?.id?.startsWith('warrant-tax-');
   const sourceDomain = isTax ? 'warrant-tax' : e.kind === 'recurring' ? 'recurring' : e.kind;
   const certainty: EventCertainty = isTax || e.occurrence?.invoiceId || e.kind === 'loan' || e.kind === 'card' || e.kind === 'property' ? 'contractual' : 'scheduled';
@@ -129,6 +132,9 @@ export interface Projection {
   events: ForecastEvent[];
   /** Open bank authorizations, shown as evidence outside the balance walk. */
   pendingLedger?: Transaction[];
+  /** Overdue goal targets retain their due date outside the cash balance walk. */
+  overdueGoals?: ForecastEvent[];
+  excludedGoals?: ForecastEvent[];
   /** Account references missing from the source data for otherwise eligible commitments. */
   missingCommitmentAccountIds?: string[];
   /** Open overdue obligations outside the active overdue lookback window, preserved for explicit disclosure (AUD-004). */
@@ -161,71 +167,7 @@ export const hasUnassignedForecastMovements = (projection: Pick<Projection, 'eve
 /** The longest horizon the walk covers: five years (P1-06). */
 export const MAX_HORIZON_DAYS = 1827;
 
-const isActiveGoal = (g: FinancialGoal, goalsById: Map<string, FinancialGoal>, activeIds: Set<string>) => {
-  if (g.isBucket || g.disabled || g.completed) return false;
-  if (!activeIds.has(g.id)) return false;
-  if (g.parentId) {
-    const parent = goalsById.get(g.parentId);
-    if (parent && (parent.disabled || parent.completed || !activeIds.has(parent.id))) return false;
-  }
-  return true;
-};
-
-export const goalCategoryOf = (g: FinancialGoal) => g.goalCategory || (g.transactionType === 'income' ? 'income' : 'savings');
-
-export interface GoalMovement { date: string; amount: number; kind: 'contribution' | 'target' }
-
-/**
- * Shared first contribution date for a goal on or after `today` (AUD-010).
- * Used by both `goalMovements()` (Forecast) and `projectGoal()` (Goals) so both modules agree on cadence dates.
- */
-export const firstGoalContributionDate = (g: Pick<FinancialGoal, 'frequency' | 'dueDateOfMonth' | 'startDate'>, today: Date): Date => {
-  const todayStr = iso(today);
-  const frequency: RecurrenceFrequency = g.frequency || 'monthly';
-  const day = g.dueDateOfMonth || 1;
-  const startFrom = g.startDate && g.startDate > todayStr ? parseLocalDate(g.startDate) : today;
-  let next = frequency === 'monthly' || frequency === 'yearly'
-    ? new Date(startFrom.getFullYear(), startFrom.getMonth(), Math.min(day, new Date(startFrom.getFullYear(), startFrom.getMonth() + 1, 0).getDate()))
-    : new Date(startFrom);
-  let guard = 0;
-  while (iso(next) < iso(startFrom) && guard++ < 1000) {
-    next = advanceRecurrenceDate(next, frequency, 1, day);
-  }
-  return next;
-};
-
-/**
- * When a goal moves money between today and `end` (E-03, F-10, AUD-010): contributions at the goal's cadence until it is
- * reached or its date, then (one-time goals) what is still missing on the date. Amounts in the goal's currency.
- */
-export const goalMovements = (g: FinancialGoal, today: Date, end: Date): GoalMovement[] => {
-  const todayStr = iso(today);
-  const endStr = iso(end);
-  if (g.completed || g.disabled) return [];
-  let remaining = round2(g.amount - (g.currentAmount ?? 0));
-  if (remaining <= 0.005) return [];
-  const out: GoalMovement[] = [];
-  const contribution = g.monthlyContribution && g.monthlyContribution > 0 ? g.monthlyContribution : 0;
-  const stopStr = g.type === 'one-time' && g.date ? g.date : (g.endDate || endStr);
-  if (contribution > 0) {
-    const frequency: RecurrenceFrequency = g.frequency || 'monthly';
-    const day = g.dueDateOfMonth || 1;
-    let next = firstGoalContributionDate(g, today);
-    let guard = 0;
-    while (remaining > 0.005 && guard++ < 2000) {
-      const date = iso(next);
-      if (date > endStr || date > stopStr) break;
-      const amount = Math.min(contribution, remaining);
-      out.push({ date, amount: round2(amount), kind: 'contribution' });
-      remaining = round2(remaining - amount);
-      next = advanceRecurrenceDate(next, frequency, 1, day);
-    }
-  }
-  if (g.type === 'one-time' && g.date && remaining > 0.005 && g.date >= todayStr && g.date <= endStr) {
-    out.push({ date: g.date, amount: remaining, kind: 'target' });
-  }
-  return out;
-};
+export { firstGoalContributionDate, goalCategoryOf, goalMovements } from './goalSchedule';
 
 export interface ProjectInput {
   accounts: Account[];
@@ -237,6 +179,7 @@ export interface ProjectInput {
   futureTransactions?: Transaction[];
   goals: FinancialGoal[];
   activeGoalIds: string[];
+  goalOverrides?: OccurrenceInput['overrides'];
   today: Date;
   end: Date;
   convert: Converter;
@@ -412,16 +355,18 @@ export const projectBalances = (input: ProjectInput): Projection => {
     });
   }
 
+  const overdueGoals: ForecastEvent[] = [];
+  const excludedGoals: ForecastEvent[] = [];
   // Goals.
   const activeIds = new Set(input.activeGoalIds);
   const goalsById = new Map(goals.map(g => [g.id, g]));
   for (const g of goals) {
     if (!isActiveGoal(g, goalsById, activeIds)) continue;
     const category = goalCategoryOf(g);
-    const from = g.paymentAccountId;
     const to = category === 'savings' ? g.destinationAccountId : undefined;
-    if (from && !selected.has(from) && !(to && selected.has(to))) continue;
-    for (const m of goalMovements(g, today, end)) {
+    for (const m of goalMovements(g, today, end, input.goalOverrides)) {
+      const from = m.accountId;
+      if (from && !selected.has(from) && !(to && selected.has(to))) continue;
       const value = round2(convert(m.amount, g.currency));
       const legs: { accountId: string | null; amount: number }[] = [];
       if (category === 'income') legs.push({ accountId: from && selected.has(from) ? from : null, amount: value });
@@ -431,13 +376,28 @@ export const projectBalances = (input: ProjectInput): Projection => {
         if (to && to !== from && selected.has(to)) legs.push({ accountId: to, amount: value });
         if (to && to === from) legs.length = 0; // saving inside the same account moves nothing (F-08)
       }
-      push({
-        key: `goal|${g.id}|${m.date}|${m.kind}`, date: m.date, dueDate: m.date, kind: 'goal', seriesKey: `goal:${g.id}`,
-        description: m.kind === 'contribution' ? `${g.name} (contribution)` : g.name,
+      const sourceValues = { amount: m.sourceAmount, date: m.sourceDate, accountId: g.paymentAccountId };
+      const description = m.kind === 'contribution' ? `${g.name} (contribution)` : g.name;
+      const goalOccurrence: Occurrence = {
+        key: m.id, source: 'bill', goalId: g.id, sourceId: m.sourceId, originalDate: m.originalDate,
+        date: m.date, amount: m.amount, currency: g.currency, description, accountId: from, toAccountId: to,
+        flow: to ? 'move' : category === 'income' ? 'in' : 'out',
+        type: to ? 'transfer' : category === 'income' ? 'deposit' : 'payment',
+        status: m.excluded ? 'skipped' : m.date < todayStr ? 'overdue' : m.date === todayStr ? 'today' : 'upcoming',
+        isReadOnly: true, isOverride: !!m.override, override: m.override, sourceValues,
+        conflicts: overrideConflicts(m.override, sourceValues), suppressed: m.override?.suppressed,
+        manualResolution: m.override?.manualResolution,
+      };
+      const event: Omit<ForecastEvent, 'balanceAfter'> = {
+        key: m.id, date: m.date, dueDate: m.sourceDate, kind: 'goal', seriesKey: `goal:${g.id}`,
+        description, goalOccurrence,
         amount: round2(legs.reduce((s, l) => s + l.amount, 0)), legs,
         native: { amount: category === 'income' ? m.amount : -m.amount, currency: g.currency },
-        accountId: from, toAccountId: to, overdue: false, goalId: g.id,
-      });
+        accountId: from, toAccountId: to, overdue: m.date < todayStr, goalId: g.id,
+      };
+      if (m.excluded || !event.legs.length) excludedGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
+      else if (event.overdue) overdueGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
+      else push(event);
     }
   }
 
@@ -485,7 +445,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
     }
     days.push({ date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents, unassigned, valuation, cash: round2(total - valuation) });
   }
-  return { start, startByAccount, days, events, excludedOverdueOccurrences, unassigned, valuation,
+  return { start, startByAccount, days, events, excludedOverdueOccurrences, overdueGoals, excludedGoals, unassigned, valuation,
     ...(missingCommitmentAccounts.size ? { missingCommitmentAccountIds: [...missingCommitmentAccounts].sort() } : {}), ...(endStr > capStr ? { truncatedAt: capStr } : {}) };
 };
 
@@ -1139,6 +1099,7 @@ export const forecastFromData = (
     futureTransactions,
     goals,
     activeGoalIds,
+    goalOverrides: data.overrides,
     today,
     end,
     convert,

@@ -1,3 +1,6 @@
+import RecurringOverrideModal from '../components/RecurringOverrideModal';
+import { withOverride } from '../utils/occurrenceOverrides';
+import type { Occurrence } from '../utils/scheduleModel';
 import { toast } from 'sonner';
 import React, { useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
@@ -27,7 +30,7 @@ import { LogoTile } from '../components/EntityIcon';
 import { buildEffectiveMerchantLogoOverrides, getAccountBrandfetchUrl, getMerchantLogoUrl } from '../utils/brandfetch';
 import { goalViews } from '../utils/budgetModel';
 import { RingChart, Ring, RingCenter, RingGrid, RingLabels } from '../src/components/charts';
-import { defaultForecastAccounts, forecastFromData, goalCategoryOf, horizonEnd, mergeWarrantTaxBills, nextGoalEvent, type ForecastEvent } from '../utils/forecastModel';
+import { defaultForecastAccounts, forecastFromData, goalCategoryOf, horizonEnd, mergeWarrantTaxBills, nextGoalEvent, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
 import { parseAmountInput } from '../utils/scheduleModel';
 import { accountCoverage, completionChanges, goalTree, isGoalDone, monthlyNeed, monthlyTargetGroups, moveGoal, summaryRings, type GoalNode } from '../utils/goalsModel';
 
@@ -56,7 +59,8 @@ const Goals: React.FC = () => {
   const { transactions } = useTransactionsContext();
   const { warrants } = useWarrantsContext();
   const { invoices } = useInvoicesContext();
-  const { billsAndPayments, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides } = useScheduleContext();
+  const { billsAndPayments, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, saveRecurringOverride, deleteRecurringOverride } = useScheduleContext();
+  const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
   const [detailEvent, setDetailEvent] = useState<ForecastEvent | null>(null);
   const logoOverrides = useMemo(
     () => buildEffectiveMerchantLogoOverrides(preferences?.merchantLogoOverrides, preferences?.merchantRules),
@@ -96,8 +100,8 @@ const Goals: React.FC = () => {
   }, [visibleGoals, accounts]);
   const targets = useMemo(() => {
     const nameOf = (id?: string) => accounts.find(account => account.id === id)?.name ?? '';
-    return monthlyTargetGroups(visibleGoals, activeGoalIds, nameOf, today, convertToMain, schedule);
-  }, [visibleGoals, activeGoalIds, accounts, today, schedule]);
+    return monthlyTargetGroups(visibleGoals, activeGoalIds, nameOf, today, convertToMain, schedule, 12, recurringTransactionOverrides);
+  }, [visibleGoals, activeGoalIds, accounts, today, schedule, recurringTransactionOverrides]);
 
   const shares = useMemo(() => {
     const leaves = (node: GoalNode) => (node.goal.isBucket ? node.children : [node.goal]);
@@ -159,14 +163,18 @@ const Goals: React.FC = () => {
 
   const toggleComplete = (goal: FinancialGoal) => completionChanges(goal, financialGoals).forEach(saveFinancialGoal);
 
-  const showGoalForecast = (goal: FinancialGoal) => {
+  const projectGoals = (overrides = recurringTransactionOverrides) => {
     const selected = defaultForecastAccounts(accounts);
-    const projection = forecastFromData(
-      { accounts, transactions, recurring: recurringTransactions, overrides: recurringTransactionOverrides,
+    return forecastFromData(
+      { accounts, transactions, recurring: recurringTransactions, overrides,
         invoices, bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
       selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain,
     );
-    const event = nextGoalEvent(projection.events, goal.id);
+  };
+  const showGoalForecast = (goal: FinancialGoal) => {
+    const projection = projectGoals();
+    const event = nextGoalEvent(projection.overdueGoals ?? [], goal.id) ?? nextGoalEvent(projection.events, goal.id)
+      ?? nextGoalEvent(projection.excludedGoals ?? [], goal.id);
     if (event) setDetailEvent(event);
     else toast.info('No movement for this goal in the default forecast accounts over the next year.');
   };
@@ -447,11 +455,22 @@ const Goals: React.FC = () => {
           event={detailEvent}
           accountName={id => accounts.find(account => account.id === id)?.name}
           onClose={() => setDetailEvent(null)}
+          onAdjust={occurrence => { setDetailEvent(null); setOverrideItem(occurrence); }}
           onEditGoal={() => {
             const goal = financialGoals.find(item => item.id === detailEvent.goalId);
             setDetailEvent(null);
             if (goal) openForm(goal);
           }}
+        />
+      )}
+
+      {overrideItem && (
+        <RecurringOverrideModal occurrence={overrideItem} accounts={accounts}
+          recurringTransactionOverrides={recurringTransactionOverrides}
+          onClose={() => setOverrideItem(null)} onSave={saveRecurringOverride} onDelete={deleteRecurringOverride}
+          preview={draft => projectionImpact(projectGoals(), projectGoals(withOverride(
+            recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft,
+          )))}
         />
       )}
 

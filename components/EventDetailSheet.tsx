@@ -164,24 +164,36 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
   );
 };
 
-export function GoalEventDetailSheet({ event, accountName, onClose, onEditGoal }: {
+export function GoalEventDetailSheet({ event, accountName, onClose, onEditGoal, onAdjust }: {
   event: ForecastEvent;
   accountName: (id?: string) => string | undefined;
   onClose: () => void;
   onEditGoal?: () => void;
+  onAdjust?: (occurrence: Occurrence) => void;
 }) {
   const d = describeGoalEvent(event);
   const href = goalSourceHref(event.goalId);
   const edit = onEditGoal ?? (href ? () => { onClose(); openSource(href); } : undefined);
   const currency = getMainCurrency();
+  const occurrence = event.goalOccurrence;
+  const excluded = occurrence?.status === 'skipped';
   return (
     <SidePanel isOpen onClose={onClose} title={event.description}
       description={d.internalTransfer ? 'Planned transfer between selected accounts' : 'Planned goal movement'}
-      footer={edit && <Button variant="secondary" onPress={edit}>Edit goal</Button>}
+      footer={<div className="flex flex-wrap gap-2">
+        {edit && <Button variant="secondary" onPress={edit}>Edit goal</Button>}
+        {occurrence && onAdjust && <Button onPress={() => onAdjust(occurrence)}>Adjust in forecast</Button>}
+      </div>}
     >
-      <Badge tone="neutral">Planned</Badge>
+      <Badge tone={event.overdue && !excluded ? 'attention' : 'neutral'}>
+        {occurrence?.manualResolution ? 'Resolved without transaction' : excluded ? 'Excluded' : event.overdue ? 'Overdue' : 'Planned'}
+      </Badge>
       <dl className="divide-y divide-line">
+        {event.dueDate !== d.date && <Row label="Original due date">{longDay(event.dueDate)}</Row>}
         <Row label="Expected on">{longDay(d.date)}</Row>
+        {occurrence?.sourceValues && occurrence.sourceValues.amount !== occurrence.amount && (
+          <Row label="Source amount"><Amount value={occurrence.sourceValues.amount} currency={d.native.currency} /></Row>
+        )}
         <Row label="Planned amount"><Amount value={Math.abs(d.native.amount)} currency={d.native.currency} /></Row>
         {d.legs.map(leg => (
           <Row key={leg.accountId ?? 'unassigned'} label={accountName(leg.accountId ?? undefined) ?? 'Unassigned'}>
@@ -189,8 +201,9 @@ export function GoalEventDetailSheet({ event, accountName, onClose, onEditGoal }
           </Row>
         ))}
         <ForecastRateRows fx={event.fx} />
-        <Row label="Cash change (selected accounts)"><Amount value={d.effect} currency={currency} /></Row>
+        <Row label="Cash change (selected accounts)"><Amount value={excluded || event.overdue ? 0 : d.effect} currency={currency} /></Row>
       </dl>
+      {event.overdue && !excluded && <p className="type-caption text-muted">Choose an expected date to include this overdue movement in projected cash.</p>}
     </SidePanel>
   );
 }

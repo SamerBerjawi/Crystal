@@ -33,6 +33,7 @@ export interface Occurrence {
   key: string;
   source: OccurrenceSource;
   invoiceId?: string;
+  goalId?: string;
   invoiceTermId?: string;
   sourceId: string;
   /** The date the series puts it on (before weekend rule and overrides): the key of an override. */

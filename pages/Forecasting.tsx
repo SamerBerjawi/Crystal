@@ -135,9 +135,9 @@ const Forecasting: React.FC = () => {
   const dismissedCount = (allSuggestions.length - allSuggestions.filter(item => !dismissed.includes(item.id)).length)
     + (allTransferFixes.length - transferFixes.length);
 
-  const markers = useMemo(() => (showGoals ? financialGoals
-    .filter(goal => !goal.isBucket && goal.date && !goal.completed && !goal.disabled && activeGoalIds.includes(goal.id))
-    .map(goal => ({ date: goal.date!, label: goal.name })) : []), [showGoals, financialGoals, activeGoalIds]);
+  const markers = useMemo(() => (showGoals ? projection.events
+    .filter(event => event.goalOccurrence?.sourceId.endsWith(':target'))
+    .map(event => ({ date: event.date, label: event.description })) : []), [showGoals, projection.events]);
 
   const chartDays = useMemo(() => {
     if (!showHistory || projection.days.length === 0) return projection.days;
@@ -884,12 +884,31 @@ const Forecasting: React.FC = () => {
         />
       )}
 
+      {!!projection.overdueGoals?.length && (
+        <section aria-label="Overdue goals" className="surface-card rounded-[var(--radius-xl)] p-4">
+          <h2 className="type-card-title text-ink">Overdue goals</h2>
+          {projection.overdueGoals.map(event => (
+            <Button key={event.key} variant="ghost" onPress={() => setDetailEvent(event)}>{event.description}</Button>
+          ))}
+        </section>
+      )}
+
+      {!!projection.excludedGoals?.some(event => event.goalOccurrence?.override) && (
+        <section aria-label="Excluded goals" className="surface-card rounded-[var(--radius-xl)] p-4">
+          <h2 className="type-card-title text-ink">Excluded goal occurrences</h2>
+          {projection.excludedGoals.filter(event => event.goalOccurrence?.override).map(event => (
+            <Button key={event.key} variant="ghost" onPress={() => setDetailEvent(event)}>{event.description}</Button>
+          ))}
+        </section>
+      )}
+
       {detailEvent?.kind === 'goal' && (
         <GoalEventDetailSheet
           event={detailEvent}
           accountName={accountName}
           onClose={() => setDetailEvent(null)}
           onEditGoal={() => { editEvent(detailEvent); setDetailEvent(null); }}
+          onAdjust={occurrence => { setDetailEvent(null); setOverrideItem(occurrence); }}
         />
       )}
 

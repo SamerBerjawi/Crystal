@@ -28,16 +28,16 @@ const project = (accounts: Account[], start: Record<string, number>, occ: Return
 const occ = (recurring: RecurringTransaction[], bills: BillPayment[], accounts: Account[], end = '2027-03-31', overdueDays?: number) =>
   buildOccurrences({ recurring, overrides: [], bills, accounts, transactions: [], from: TODAY, to: d(end), today: TODAY, includeSynthetic: false, overdueDays });
 
-test('PLN-04 weekly goal keeps the weekday of its past start date', { todo: 'P4-02' }, () => {
+test('PLN-04 weekly goal keeps the weekday of its past start date', () => {
   // Started Monday 2026-11-02; today is Tuesday 2026-12-08. The next contribution is Monday 2026-12-14.
   assert.equal(iso(firstGoalContributionDate({ frequency: 'weekly', startDate: '2026-11-02' }, TODAY)), '2026-12-14');
 });
 
-test('PLN-05 yearly goal starting in June repeats in June, not in today\'s month', { todo: 'P4-02' }, () => {
+test('PLN-05 yearly goal starting in June repeats in June, not in today\'s month', () => {
   assert.equal(iso(firstGoalContributionDate({ frequency: 'yearly', startDate: '2026-06-15', dueDateOfMonth: 15 }, TODAY)), '2027-06-15');
 });
 
-test('PLN-06 / A54 a €100 weekly goal asks five payments in a five-Monday month, not the average', { todo: 'P4-02' }, () => {
+test('PLN-06 / A54 a €100 weekly goal asks five payments in a five-Monday month, not the average', () => {
   // March 2027 has five Mondays (1, 8, 15, 22, 29).
   const g = goal({ id: 'w', monthlyContribution: 100, frequency: 'weekly', startDate: '2026-11-02' });
   const movements = goalMovements(g, TODAY, d('2027-03-31')).filter(m => m.date.startsWith('2027-03'));
@@ -46,7 +46,7 @@ test('PLN-06 / A54 a €100 weekly goal asks five payments in a five-Monday mont
   assert.equal(targets.find(t => t.key === '2027-03')?.savings, 500);
 });
 
-test('PLN-08 / A56 a child of a disabled parent is excluded from Goals targets as it is from Forecast', { todo: 'P4-02' }, () => {
+test('PLN-08 / A56 a child of a disabled parent is excluded from Goals targets as it is from Forecast', () => {
   const parent = goal({ id: 'p', isBucket: true, disabled: true });
   const child = goal({ id: 'c', parentId: 'p', monthlyContribution: 50, paymentAccountId: 'chk' });
   const forecast = project([acct('chk')], { chk: 1000 }, [], [parent, child]);

@@ -1,7 +1,8 @@
-import type { Account, Currency, FinancialGoal, GoalCategory, GoalProjectionStatus, RecurrenceFrequency } from '../types';
+import type { Account, Currency, FinancialGoal, GoalCategory, GoalProjectionStatus, RecurrenceFrequency, RecurringTransactionOverride } from '../types';
 import { advanceRecurrenceDate, parseLocalDate, round2, safeAdd } from '../utils';
 import { addDays, iso, parseAmountInput, type Converter } from './scheduleModel';
-import { firstGoalContributionDate, goalCategoryOf, type ForecastDay } from './forecastModel';
+import type { ForecastDay } from './forecastModel';
+import { contributionDay, firstGoalContributionDate, goalCategoryOf, goalMovements, isActiveGoal } from './goalSchedule';
 
 /*
  * Goals model. A goal is projected from its own saved amount
@@ -33,7 +34,7 @@ export const projectGoal = (g: FinancialGoal, today: Date): GoalProjectionView =
   if (contribution > 0) {
     const frequency = g.frequency || 'monthly';
     const periods = Math.ceil(remaining / contribution);
-    const day = g.dueDateOfMonth || 1;
+    const day = contributionDay(g);
     let d = firstGoalContributionDate(g, today);
     for (let i = 1; i < periods && i < 5000; i++) d = advanceRecurrenceDate(d, frequency, 1, day);
     projectedDate = iso(d);
@@ -128,35 +129,15 @@ export interface TargetGroup { key: string; label: string; items: MonthlyTarget[
 
 const monthName = (ym: string) => parseLocalDate(`${ym}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 
-/** The months a goal asks for money in, and how much each: a dated goal's remainder, or a recurring goal's contribution. */
-const goalEntries = (g: FinancialGoal, today: Date, months: number): { ym: string; amount: number }[] => {
-  const remaining = round2(g.amount - (g.currentAmount ?? 0));
-  if (remaining <= 0) return [];
-  const limit = iso(new Date(today.getFullYear(), today.getMonth() + months, 0));
-  const entries: { ym: string; amount: number }[] = [];
-  if (g.monthlyContribution && g.monthlyContribution > 0) {
-    let left = remaining;
-    for (let i = 0; i < months && left > 0.005; i++) {
-      const d = new Date(today.getFullYear(), today.getMonth() + i, 1);
-      const ym = iso(d).slice(0, 7);
-      const monthEnd = iso(new Date(today.getFullYear(), today.getMonth() + i + 1, 0));
-      if (g.startDate && g.startDate > monthEnd) continue;
-      const end = g.type === 'one-time' ? g.date : g.endDate;
-      if (end && `${ym}-01` > end) break;
-      const monthlyAmt = round2((g.monthlyContribution * perYear(g.frequency)) / 12);
-      const amt = round2(Math.min(left, monthlyAmt));
-      entries.push({ ym, amount: amt });
-      left = round2(left - amt);
-    }
-  } else if (g.type === 'one-time' && g.date && g.date >= iso(today) && g.date <= limit) {
-    entries.push({ ym: g.date.slice(0, 7), amount: remaining });
-  }
-  return entries;
-};
+const goalEntries = (g: FinancialGoal, today: Date, months: number, overrides?: RecurringTransactionOverride[]) =>
+  goalMovements(g, today, new Date(today.getFullYear(), today.getMonth() + months, 0), overrides)
+    .filter(item => !item.excluded && item.date >= iso(today))
+    .map(item => ({ ym: item.date.slice(0, 7), amount: item.amount, accountId: item.accountId }));
 
 const targetGoals = (goals: FinancialGoal[], activeIds: string[]) => {
   const active = new Set(activeIds);
-  return goals.filter(g => !g.isBucket && !g.disabled && !g.completed && active.has(g.id));
+  const byId = new Map(goals.map(goal => [goal.id, goal]));
+  return goals.filter(goal => isActiveGoal(goal, byId, active));
 };
 
 const addTo = (t: MonthlyTarget, category: GoalCategory, amount: number) => {
@@ -169,13 +150,13 @@ const addTo = (t: MonthlyTarget, category: GoalCategory, amount: number) => {
  * goal's contribution every month. By account or by month, in the display currency.
  */
 export const monthlyTargets = (
-  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 6,
+  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 6, overrides?: RecurringTransactionOverride[],
 ): MonthlyTarget[] => {
   const map = new Map<string, MonthlyTarget>();
   for (const g of targetGoals(goals, activeIds)) {
     const category = goalCategoryOf(g);
-    for (const e of goalEntries(g, today, months)) {
-      const [key, label] = by === 'account' ? [g.paymentAccountId || 'none', accountName(g.paymentAccountId) || 'No account'] : [e.ym, monthName(e.ym)];
+    for (const e of goalEntries(g, today, months, overrides)) {
+      const [key, label] = by === 'account' ? [e.accountId || 'none', accountName(e.accountId) || 'No account'] : [e.ym, monthName(e.ym)];
       const t = map.get(key) ?? { key, label, income: 0, savings: 0, expense: 0 };
       addTo(t, category, convert(e.amount, g.currency));
       map.set(key, t);
@@ -189,14 +170,14 @@ export const monthlyTargets = (
  * one account in one month, so nothing is lost to a total.
  */
 export const monthlyTargetGroups = (
-  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 12,
+  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 12, overrides?: RecurringTransactionOverride[],
 ): TargetGroup[] => {
   const cells = new Map<string, { account: string; accountLabel: string; ym: string; target: MonthlyTarget }>();
   for (const g of targetGoals(goals, activeIds)) {
     const category = goalCategoryOf(g);
-    const account = g.paymentAccountId || 'none';
-    const accountLabel = accountName(g.paymentAccountId) || 'No account';
-    for (const e of goalEntries(g, today, months)) {
+    for (const e of goalEntries(g, today, months, overrides)) {
+      const account = e.accountId || 'none';
+      const accountLabel = accountName(e.accountId) || 'No account';
       const id = `${account}|${e.ym}`;
       const cell = cells.get(id) ?? { account, accountLabel, ym: e.ym, target: { key: id, label: '', income: 0, savings: 0, expense: 0 } };
       addTo(cell.target, category, convert(e.amount, g.currency));

@@ -168,7 +168,7 @@ test('an account that cannot cover its savings goals is flagged', () => {
 test('monthly targets by month and by account', () => {
   const goals = [goal({ id: 'g', date: '2026-12-15', paymentAccountId: 'chk' }), goal({ id: 'h', type: 'recurring', monthlyContribution: 100, frequency: 'weekly', paymentAccountId: 'sav', amount: 5000 })];
   const byMonth = monthlyTargets(goals, ['g', 'h'], id => (id === 'chk' ? 'Checking' : 'Savings'), TODAY, eur, 'month');
-  assert.equal(byMonth.find(t => t.key === '2026-12')?.savings, 1200 + 433.33);
+  assert.equal(byMonth.find(t => t.key === '2026-12')?.savings, 1200 + 500);
   const byAccount = monthlyTargets(goals, ['g', 'h'], id => (id === 'chk' ? 'Checking' : 'Savings'), TODAY, eur, 'account');
   assert.equal(byAccount.find(t => t.label === 'Checking')?.savings, 1200);
 });
@@ -180,10 +180,10 @@ test('monthly targets go one level deeper: each account by month, and each month
   assert.deepEqual(byAccount.map(group => group.label), ['Checking', 'Savings']);
   assert.deepEqual(byAccount[0].items.map(item => [item.label, item.savings]), [['December 2026', 1200]]);
   assert.ok(byAccount[1].items.length > 1);
-  assert.equal(byAccount[1].items[0].savings, 433.33);
+  assert.equal(byAccount[1].items[0].savings, 100); // Only October 29 remains in October.
   const byMonth = monthlyTargetGroups(goals, ['g', 'h'], name, TODAY, eur, 'month');
   const december = byMonth.find(group => group.key === '2026-12')!;
-  assert.deepEqual(december.items.map(item => [item.label, item.savings]), [['Checking', 1200], ['Savings', 433.33]]);
+  assert.deepEqual(december.items.map(item => [item.label, item.savings]), [['Checking', 1200], ['Savings', 500]]);
   assert.deepEqual(byMonth.map(group => group.key), [...byMonth.map(group => group.key)].sort());
 });
 
