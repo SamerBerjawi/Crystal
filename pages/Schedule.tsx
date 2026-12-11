@@ -1,3 +1,5 @@
+import CalendarFeedDialog from '../components/CalendarFeedDialog';
+import { calendarFeedDates } from '../utils/calendarFeed';
 import { changeInvoiceTermPayment, invoiceOccurrenceId, invoicePaymentIds, invoiceTermPaymentIds } from '../utils/invoicesModel';
 import React, { useMemo, useRef, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
@@ -97,6 +99,7 @@ const SchedulePage: React.FC = () => {
   const today = useLocalDate();
   const todayStr = iso(today);
   const [tab, setTab] = useState<Tab>('calendar');
+  const [showCalendarFeed, setShowCalendarFeed] = useState(false);
   const [month, setMonth] = useState({ year: today.getFullYear(), month: today.getMonth() });
   const [selected, setSelected] = useState(todayStr);
   const [search, setSearch] = useState('');
@@ -625,6 +628,7 @@ const SchedulePage: React.FC = () => {
             onChange={setScopeIds}
             placeholder="Choose accounts"
           />
+          <Button className="mt-7 max-sm:mt-0" variant="secondary" onPress={() => setShowCalendarFeed(true)}>Private calendar feed</Button>
           <Switch className="mt-7 max-sm:mt-0" isSelected={showActuals} onChange={setShowActuals}>Booked and pending</Switch>
           </div>
           {yearDays.length > 0 && <DayBars days={yearDays.slice(0, 30)} yearDays={yearDays} onSelect={date => { setSelected(date); const d = parseLocalDate(date); setMonth({ year: d.getFullYear(), month: d.getMonth() }); }} />}
@@ -1117,6 +1121,12 @@ const SchedulePage: React.FC = () => {
           onEditSeries={() => { setEditingSeries(editChoice.series ?? null); setFormMode('recurring'); setEditChoice(null); }}
         />
       )}
+
+      {showCalendarFeed && <CalendarFeedDialog
+        dates={calendarFeedDates(projection.events, todayStr, iso(addDays(today, HORIZON_DAYS - 1)))}
+        accountNames={forecastAccounts.map(account => account.name)}
+        onClose={() => setShowCalendarFeed(false)}
+      />}
 
       {reviewDialog}
 

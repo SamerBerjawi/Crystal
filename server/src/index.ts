@@ -1,3 +1,4 @@
+import { calendarFeed, calendarFeedManagement } from './calendarFeed';
 import express from 'express';
 import lockRouter from './lock';
 import cors from 'cors';
@@ -190,6 +191,8 @@ const startServer = async () => {
         app.use('/api/benchmarks', benchmarksRouter);
         app.use('/api/alerts', alertsRouter);
         app.use('/api/tokens', tokensRouter);
+        app.use('/api/planning-calendar.ics', calendarFeed);
+        app.use('/api/planning-calendar', calendarFeedManagement);
         app.use('/api/v1', publicApiRouter);
         app.use('/api/mcp', mcpRouter);
         app.use('/api/tax-docs', taxDocsRouter);
