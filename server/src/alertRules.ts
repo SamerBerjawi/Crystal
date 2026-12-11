@@ -1,3 +1,5 @@
+import { invoiceDateKey, invoiceScheduleRows } from './invoiceSchedule';
+import { collectReversedTransactionIds } from './ledgerReversals';
 import { closureScanPadding, moveOffClosedDays } from './businessDays';
 import { warrantBillMatches } from './warrantBillMatches';
 /*
@@ -609,11 +611,16 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
     );
     const bills = [...savedBills, ...derivedWarrantBills];
     const billClaims = new Set([...storedBills, ...derivedWarrantBills].flatMap(billPaymentLinkIds));
-    const invoiceClaims = new Set<string>();
-    for (const invoice of list(data.invoices)) {
-        if (typeof invoice.linkedTransactionId === 'string') invoiceClaims.add(invoice.linkedTransactionId);
-        for (const term of list(invoice.paymentTerms)) {
-            for (const id of billPaymentLinkIds(term)) invoiceClaims.add(id);
+    const invoices = list(data.invoices).filter(invoice => typeof invoice.id === 'string');
+    const invoiceById = new Map(invoices.map(invoice => [String(invoice.id), invoice]));
+    const invoiceClaims = new Map<string, Set<string>>();
+    for (const invoice of invoiceById.values()) {
+        const ids = list(invoice.paymentTerms).flatMap(billPaymentLinkIds);
+        if (typeof invoice.linkedTransactionId === 'string') ids.push(invoice.linkedTransactionId);
+        for (const id of ids) {
+            const owners = invoiceClaims.get(id) ?? new Set<string>();
+            owners.add(String(invoice.id));
+            invoiceClaims.set(id, owners);
         }
     }
 
@@ -628,6 +635,41 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
         if (!tx.transferId) continue;
         const tid = String(tx.transferId);
         txByTransferId.set(tid, [...(txByTransferId.get(tid) ?? []), tx]);
+    }
+
+    const invoiceMoves: { accountId?: string; date: string; amount: number }[] = [];
+    if (invoiceById.size) {
+        const ledgerRows = allTxs.flatMap<Json & { id: string; accountId: string; date: string; currency: string; amount: number }>(tx => {
+            const amount = num(tx.amount);
+            if (amount === null || typeof tx.id !== 'string' || typeof tx.accountId !== 'string'
+                || typeof tx.date !== 'string' || typeof tx.currency !== 'string') return [];
+            return [{ ...tx, id: tx.id, accountId: tx.accountId, date: tx.date, currency: tx.currency, amount }];
+        });
+        const reversed = collectReversedTransactionIds(ledgerRows);
+        const paymentsByInvoice = new Map<string, typeof ledgerRows>();
+        for (const tx of ledgerRows) {
+            const owners = invoiceClaims.get(tx.id);
+            const owner = tx.linkedInvoiceId ?? (owners?.size === 1 ? owners.values().next().value : undefined);
+            if (typeof owner !== 'string' || billClaims.has(tx.id) || tx.recurringSourceId || tx.transferId
+                || reversed.has(tx.id) || isRestated(tx) || tx.currency !== invoiceById.get(owner)?.currency) continue;
+            const payments = paymentsByInvoice.get(owner) ?? [];
+            payments.push(tx);
+            paymentsByInvoice.set(owner, payments);
+        }
+        for (const [id, invoice] of invoiceById) {
+            if (typeof invoice.currency !== 'string' || typeof invoice.total !== 'number') continue;
+            const eligible = new Set(accounts.filter(a => a.status !== 'closed' && a.currency === invoice.currency
+                && (a.type === 'Checking' || a.type === 'Savings')).map(a => String(a.id)));
+            const payments = paymentsByInvoice.get(id) ?? [];
+            const rows = invoiceScheduleRows({ ...invoice, id, type: invoice.type, status: invoice.status,
+                total: invoice.total, currency: invoice.currency }, payments, eligible,
+                sourceId => overrideMap.get(`${sourceId}:${invoiceDateKey}`),
+                { round2, safeAdd: (a, b) => a + b, safeSubtract: (a, b) => a - b });
+            for (const row of rows) {
+                if (!row.datedCash || row.amount <= 0.005 || row.override?.suppressed || row.override?.isSkipped || row.override?.manualResolution) continue;
+                invoiceMoves.push({ accountId: row.accountId, date: row.date, amount: row.amount });
+            }
+        }
     }
 
     return accounts.flatMap(account => {
@@ -821,6 +863,12 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             });
             if (rem > 0.005) addDue(due, sign * rem);
         });
+
+        for (const invoice of invoiceMoves) {
+            if (invoice.accountId !== account.id) continue;
+            const date = dateOf(invoice.date);
+            if (date) addDue(date, invoice.amount);
+        }
 
         moves.sort((a, b) => a.day.getTime() - b.day.getTime());
         let running = balance;

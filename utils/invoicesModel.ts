@@ -1,3 +1,4 @@
+import invoiceSchedule from '../server/src/invoiceSchedule';
 import { v4 as uuidv4 } from 'uuid';
 import type { Account, Currency, Invoice, InvoiceItem, InvoiceStatus, InvoiceType, PaymentTerm, Transaction } from '../types';
 import { parseLocalDate, round2, safeAdd } from '../utils';
@@ -10,8 +11,7 @@ export const invoiceCashAccounts = (accounts: Account[], currency: Currency): Ac
   accounts.filter(account => account.currency === currency && account.status !== 'closed' &&
     (account.type === 'Checking' || account.type === 'Savings'));
 
-export const invoiceOccurrenceId = (id: string, termId?: string): string =>
-  termId === undefined ? `invoice:${id}` : `invoice:${id}:term:${encodeURIComponent(termId)}`;
+export const invoiceOccurrenceId = invoiceSchedule.invoiceOccurrenceId;
 
 export function invoiceInstallmentError(terms: Pick<PaymentTerm, 'label' | 'amount'>[], total: number): string | undefined {
   if (terms.some(term => !term.label.trim())) return 'Give each installment a name.';

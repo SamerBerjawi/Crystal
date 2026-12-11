@@ -1,6 +1,7 @@
+import invoiceSchedule from '../server/src/invoiceSchedule';
 import businessDays from '../server/src/businessDays';
 import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
-import { invoiceCashAccounts, invoiceOccurrenceId, invoicePaymentIds, invoiceTermPaymentIds, isIssuedReceivable } from './invoicesModel';
+import { invoiceCashAccounts, invoicePaymentIds } from './invoicesModel';
 import Big from 'big.js';
 import type {
   ScheduledPayment,
@@ -978,7 +979,7 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   });
 
   // An invoice is a single obligation. Its override key survives edits to both document dates.
-  const invoiceDateKey = '1970-01-01';
+  const { invoiceDateKey } = invoiceSchedule;
   const invoices = input.invoices ?? [];
   if (invoices.length) {
     const splitParents = collectSplitParentIds(transactions);
@@ -996,88 +997,23 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     }
 
     for (const invoice of invoiceById.values()) {
-      if (!isIssuedReceivable(invoice) || !Number.isFinite(invoice.total) || invoice.total <= 0) continue;
-      const eligibleAccounts = invoiceCashAccounts(accounts, invoice.currency);
-      const root = invoiceOccurrenceId(invoice.id);
-      const rootOverride = overrideMap.get(`${root}|${invoiceDateKey}`);
-      const terms = invoice.paymentTerms ?? [];
-      const scheduled = round2(terms.reduce((sum, term) => safeAdd(sum, term.amount), 0));
-      const validSchedule = terms.length > 0 && scheduled <= round2(invoice.total) &&
-        new Set(terms.map(term => term.id)).size === terms.length &&
-        terms.every(term => term.id && Number.isFinite(term.amount) && term.amount > 0 && (!term.currency || term.currency === invoice.currency));
-      // A pre-existing whole-invoice override stays in force until reset.
-      const usingTerms = validSchedule && !rootOverride;
-      const termRows = usingTerms ? [...terms].sort((a, b) =>
-        (isCommitmentDate(a.dueDate) ? a.dueDate : '~').localeCompare(isCommitmentDate(b.dueDate) ? b.dueDate : '~') ||
-        a.id.localeCompare(b.id)) : [];
-      const terminal = new Set(['expired', 'withheld', 'waived', 'cancelled']);
-      const payments = invoicePayments.get(invoice.id) ?? [];
-      let available = round2(Math.max(0, payments.reduce((net, tx) => safeAdd(net, tx.amount), 0)));
-      const explicit = new Map<string, { amount: number; tx: Transaction }>();
-      const termClaims = new Map<string, number>();
-      for (const term of termRows) {
-        for (const id of invoiceTermPaymentIds(term)) termClaims.set(id, (termClaims.get(id) ?? 0) + 1);
-      }
-      const paymentById = new Map(payments.map(tx => [tx.id, tx]));
-      for (const term of termRows) {
-        if (terminal.has(term.status)) continue;
-        for (const id of invoiceTermPaymentIds(term)) {
-          if (termClaims.get(id) !== 1) continue;
-          const tx = paymentById.get(id);
-          if (!tx || tx.amount <= 0) continue;
-          const prior = explicit.get(term.id)?.amount ?? 0;
-          const amount = Math.min(available, Math.max(0, round2(safeSubtract(term.amount, prior))), round2(tx.amount));
-          if (amount <= 0) continue;
-          explicit.set(term.id, { amount: round2(safeAdd(prior, amount)), tx });
-          available = round2(safeSubtract(available, amount));
-        }
-      }
-
-      const rows: { sourceId: string; label: string; amount: number; date: string; accountId?: string; term?: PaymentTerm }[] = termRows.map(term => ({
-        sourceId: invoiceOccurrenceId(invoice.id, term.id),
-        label: term.label, amount: round2(term.amount), date: term.dueDate,
-        accountId: term.accountId ?? invoice.paymentAccountId, term,
-      }));
-      const remainder = usingTerms ? round2(safeSubtract(invoice.total, scheduled)) : round2(invoice.total);
-      if (remainder > 0) rows.push({
-        sourceId: usingTerms ? `${root}:balance` : root,
-        label: usingTerms ? 'Unscheduled balance' : '',
-        amount: remainder,
-        date: usingTerms || (terms.length > 0 && !validSchedule && !rootOverride) ? '' : invoice.dueDate ?? '',
-        accountId: invoice.paymentAccountId, term: undefined,
-      });
-
-      for (const row of rows) {
-        if (row.term && terminal.has(row.term.status)) continue;
+      const eligibleAccounts = new Set(invoiceCashAccounts(accounts, invoice.currency).map(account => account.id));
+      for (const row of invoiceSchedule.invoiceScheduleRows(invoice, invoicePayments.get(invoice.id) ?? [], eligibleAccounts,
+        sourceId => overrideMap.get(`${sourceId}|${invoiceDateKey}`), { round2, safeAdd, safeSubtract })) {
+        const { date, datedCash, amount, accountId, sourceValues, gross, paid, override: ov } = row;
         const key = `${row.sourceId}|${invoiceDateKey}`;
-        const ov = overrideMap.get(key);
-        const sourceDate = isCommitmentDate(row.date) ? row.date : '';
-        const date = ov?.date ?? sourceDate;
-        const accountId = eligibleAccounts.some(account => account.id === ov?.accountId) ? ov?.accountId : row.accountId;
-        const sourceValues: SourceValues = { amount: row.amount, date: sourceDate, accountId: row.accountId };
-        const gross = ov?.amount ?? row.amount;
-        const targeted = row.term ? explicit.get(row.term.id) : undefined;
-        const targetedAmount = targeted?.amount ?? 0;
-        const general = Math.min(available, Math.max(0, round2(safeSubtract(row.amount, targetedAmount))));
-        available = round2(safeSubtract(available, general));
-        const isLinked = row.term && invoiceTermPaymentIds(row.term).length > 0;
-        const recorded = !isLinked && row.term?.status === 'paid' ? row.amount :
-          !isLinked && row.term?.status === 'partial' ? row.term.paidAmount ?? 0 : 0;
-        const paid = Math.min(gross, Math.max(0, recorded, round2(safeAdd(targetedAmount, general))));
-        const amount = round2(Math.max(0, safeSubtract(gross, paid)));
-        const datedCash = isCommitmentDate(date) && eligibleAccounts.some(account => account.id === accountId);
         if (datedCash ? date > toStr && !input.includeDistantCommitments : !input.includeUndatedReceivables) continue;
         const suppressed = !!ov?.suppressed;
         const status = suppressed || ov?.isSkipped ? 'skipped' : amount <= 0.005 || ov?.manualResolution ? 'paid' :
           isCommitmentDate(date) ? statusFor(date, todayStr) : 'upcoming';
         if (status === 'paid' && date < rangeFrom) continue;
         kept.push({
-          key, source: 'bill', sourceId: row.sourceId, invoiceId: invoice.id, invoiceTermId: row.term?.id, originalDate: invoiceDateKey,
+          key, source: 'bill', sourceId: row.sourceId, invoiceId: invoice.id, invoiceTermId: row.termId, originalDate: invoiceDateKey,
           date: datedCash ? date : '', amount, currency: invoice.currency, flow: 'in', type: 'deposit',
           description: [invoice.number, invoice.entityName, row.label].filter(Boolean).join(' · '),
           accountId, status, isReadOnly: true, isOverride: !!ov, sourceValues,
           originalAmount: gross, allocatedAmount: paid,
-          matchedTransactionId: targeted?.tx.id ?? (!usingTerms && general > 0 ? payments.at(-1)?.id : undefined),
+          matchedTransactionId: row.matchedTransactionId,
           suppressed, manualResolution: ov?.manualResolution, override: ov,
           conflicts: ov ? overrideConflicts(ov, sourceValues) : undefined,
         });
