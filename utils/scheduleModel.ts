@@ -289,6 +289,7 @@ export interface OccurrenceAllocation {
 export interface MatchPaidDetailedResult {
   /** Occurrences fully settled (`remainingAmount <= 0.01`): maps occurrence key -> primary transaction id. */
   paid: Map<string, string>;
+  usedTxIds: ReadonlySet<string>;
   /** Full or partial allocations keyed by occurrence key. */
   allocations: Map<string, OccurrenceAllocation>;
   /** Explicit links that failed domain validation (account, currency, direction, classification, reversal, transfer). */
@@ -388,13 +389,13 @@ export const matchPaidDetailed = (
     .filter(o => o.status !== 'skipped' && o.status !== 'paid')
     .sort((a, b) => a.originalDate.localeCompare(b.originalDate) || a.date.localeCompare(b.date) || a.key.localeCompare(b.key));
   if (activeOccurrences.length === 0 || transactions.length === 0) {
-    return { paid, allocations, invalidExplicitLinks };
+    return { paid, allocations, invalidExplicitLinks, usedTxIds };
   }
 
   const sortedTxs = [...transactions]
     .filter(tx => !tx.isPending && !tx.isReversed)
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
-  if (sortedTxs.length === 0) return { paid, allocations, invalidExplicitLinks };
+  if (sortedTxs.length === 0) return { paid, allocations, invalidExplicitLinks, usedTxIds };
 
   const reversedTxIds = collectReversedTransactionIds(transactions);
   const txById = new Map(sortedTxs.map(t => [t.id, t]));
@@ -488,7 +489,7 @@ export const matchPaidDetailed = (
     }
   }
 
-  if (options.explicitBillsOnly) return { paid, allocations, invalidExplicitLinks };
+  if (options.explicitBillsOnly) return { paid, allocations, invalidExplicitLinks, usedTxIds };
 
   // Group recurring-linked transactions and occurrences by series.
   const bySeries = new Map<string, Transaction[]>();
@@ -547,7 +548,7 @@ export const matchPaidDetailed = (
 
   // Compute tight date bounding box for unlinked matching.
   const remaining = activeOccurrences.filter(o => !paid.has(o.key) && !isDomainReconciledSynthetic(o));
-  if (remaining.length === 0) return { paid, allocations, invalidExplicitLinks };
+  if (remaining.length === 0) return { paid, allocations, invalidExplicitLinks, usedTxIds };
 
   let minOccDate = remaining[0].date < remaining[0].originalDate ? remaining[0].date : remaining[0].originalDate;
   let maxOccDate = remaining[0].date > remaining[0].originalDate ? remaining[0].date : remaining[0].originalDate;
@@ -695,7 +696,7 @@ export const matchPaidDetailed = (
     if (bucket) bucket.push(item);
     else unlinkedByAccount.set(tx.accountId, [item]);
   }
-  if (allUnlinkedInWindow.length === 0) return { paid, allocations, invalidExplicitLinks };
+  if (allUnlinkedInWindow.length === 0) return { paid, allocations, invalidExplicitLinks, usedTxIds };
 
   interface UnlinkedEdge { occ: MatchableOccurrence; tx: Transaction; distance: number; amountDiff: number; labelExact: boolean }
   const unlinkedEdges: UnlinkedEdge[] = [];
@@ -776,7 +777,7 @@ export const matchPaidDetailed = (
     applyAllocation(e.occ, e.tx, Math.abs(e.tx.amount), false);
   }
 
-  return { paid, allocations, invalidExplicitLinks };
+  return { paid, allocations, invalidExplicitLinks, usedTxIds };
 };
 
 /**
@@ -811,7 +812,7 @@ export const syntheticSeries = (
 export const OVERDUE_DAYS = 7;
 
 /** Every occurrence in the range, plus recurring ones still unpaid from the last `overdueDays` days. */
-export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
+export const buildOccurrencesWithClaims = (input: OccurrenceInput) => {
   const { recurring, overrides, bills, accounts, transactions, from, to, today, overdueDays = 31, includeSynthetic = true } = input;
   const todayStr = iso(today);
   const settlementThrough = input.settlementThrough ?? todayStr;
@@ -937,7 +938,7 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
   const invoiceOwnedIds = settlementTransactions
     .filter(tx => !billClaims.has(tx.id) && !tx.recurringSourceId && (tx.linkedInvoiceId || invoiceClaims.has(tx.id)))
     .map(tx => tx.id);
-  const { allocations } = matchPaidDetailed(out, settlementTransactions, seriesById, {
+  const { allocations, usedTxIds } = matchPaidDetailed(out, settlementTransactions, seriesById, {
     preAllocatedTxIds: new Set([...preAllocatedTxIds, ...invoiceOwnedIds]),
     preAllocatedTransferIds,
     domainReconciledSynthetic: includeSynthetic,
@@ -1029,8 +1030,10 @@ export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => {
     }
   }
 
-  return kept.sort(compareOccurrences);
+  return { occurrences: kept.sort(compareOccurrences), usedTxIds };
 };
+
+export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => buildOccurrencesWithClaims(input).occurrences;
 
 /** By date, then money in before money out, larger first (as the classic timeline). */
 export const compareOccurrences = (a: Occurrence, b: Occurrence) => {

@@ -1,8 +1,10 @@
+import GoalContributionDialog from '../components/GoalContributionDialog';
+import { availableGoalReceipts, goalContributionLedger, reconcileGoalProgress } from '../utils/goalContributions';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import { withOverride } from '../utils/occurrenceOverrides';
 import type { Occurrence } from '../utils/scheduleModel';
 import { toast } from 'sonner';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
@@ -16,7 +18,6 @@ import GoalScenarioModal from '../components/GoalScenarioModal';
 import GoalTable from '../components/GoalTable';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import { Button, IconButton } from '../components/ui/Actions';
-import { AmountInput } from '../components/ui/Fields';
 import { Amount } from '../components/ui/Money';
 import { ConfirmDialog, Dialog } from '../components/ui/Overlays';
 import { Select, type PickerOption } from '../components/ui/Pickers';
@@ -31,7 +32,7 @@ import { buildEffectiveMerchantLogoOverrides, getAccountBrandfetchUrl, getMercha
 import { goalViews } from '../utils/budgetModel';
 import { RingChart, Ring, RingCenter, RingGrid, RingLabels } from '../src/components/charts';
 import { defaultForecastAccounts, forecastFromData, goalCategoryOf, horizonEnd, mergeWarrantTaxBills, nextGoalEvent, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
-import { parseAmountInput } from '../utils/scheduleModel';
+import { iso } from '../utils/scheduleModel';
 import { accountCoverage, completionChanges, goalTree, isGoalDone, monthlyNeed, monthlyTargetGroups, moveGoal, summaryRings, type GoalNode } from '../utils/goalsModel';
 
 const VIEWS = [{ id: 'cards', label: 'Cards' }, { id: 'table', label: 'Table' }];
@@ -75,8 +76,8 @@ const Goals: React.FC = () => {
   const [isFormOpen, setFormOpen] = useState(!!editingGoal);
   const [parentForNew, setParentForNew] = useState<string | undefined>();
   const [deletingGoal, setDeletingGoal] = useState<FinancialGoal | null>(null);
-  const [contributingGoal, setContributingGoal] = useState<FinancialGoal | null>(null);
-  const [contributionAmount, setContributionAmount] = useState('');
+  const [contributingGoalId, setContributingGoalId] = useState<string | null>(null);
+  const contributingGoal = financialGoals.find(goal => goal.id === contributingGoalId);
   const [view, setView] = useState('cards');
   const [schedule, setSchedule] = useState<'account' | 'month'>('account');
   const [accountFilter, setAccountFilter] = useState(ALL);
@@ -85,9 +86,27 @@ const Goals: React.FC = () => {
   const today = useLocalDate();
   const sensors = useSensors(useSensor(PointerSensor), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
 
+  const projectGoals = useCallback((overrides = recurringTransactionOverrides) => {
+    const selected = defaultForecastAccounts(accounts);
+    return forecastFromData(
+      { accounts, transactions, recurring: recurringTransactions, overrides,
+        invoices, bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
+      selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain,
+    );
+  }, [accounts, transactions, recurringTransactions, recurringTransactionOverrides, invoices, billsAndPayments, warrants, loanPaymentOverrides, financialGoals, activeGoalIds, today]);
+  const contributionLedger = useMemo(() => (contributingGoalId || financialGoals.some(goal => goal.bookedContributions?.length))
+    ? goalContributionLedger(accounts, transactions, [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices, projectGoals().goalReceiptClaims)
+    : null, [accounts, transactions, billsAndPayments, warrants, invoices, financialGoals, contributingGoalId, projectGoals]);
+  const progress = useMemo(() => contributionLedger ? reconcileGoalProgress(financialGoals, contributionLedger, iso(today)) : null,
+    [contributionLedger, financialGoals, today]);
+  const displayGoals = useMemo(() => progress ? financialGoals.map(goal => goal.bookedContributions?.length
+    ? { ...goal, currentAmount: progress.get(goal.id)!.total } : goal) : financialGoals, [progress, financialGoals]);
+  const candidates = useMemo(() => contributingGoal && contributionLedger
+    ? availableGoalReceipts(contributingGoal, financialGoals, contributionLedger, iso(today)) : [],
+    [contributingGoal, financialGoals, contributionLedger, today]);
   const visibleGoals = useMemo(
-    () => financialGoals.filter(goal => accountFilter === ALL || !goal.paymentAccountId || goal.paymentAccountId === accountFilter),
-    [financialGoals, accountFilter]
+    () => displayGoals.filter(goal => accountFilter === ALL || !goal.paymentAccountId || goal.paymentAccountId === accountFilter),
+    [displayGoals, accountFilter]
   );
   const tree = useMemo(() => goalTree(visibleGoals, goalOrder || []), [visibleGoals, goalOrder]);
   const rings = useMemo(() => summaryRings(visibleGoals, convertToMain), [visibleGoals]);
@@ -100,8 +119,8 @@ const Goals: React.FC = () => {
   }, [visibleGoals, accounts]);
   const targets = useMemo(() => {
     const nameOf = (id?: string) => accounts.find(account => account.id === id)?.name ?? '';
-    return monthlyTargetGroups(visibleGoals, activeGoalIds, nameOf, today, convertToMain, schedule, 12, recurringTransactionOverrides);
-  }, [visibleGoals, activeGoalIds, accounts, today, schedule, recurringTransactionOverrides]);
+    return monthlyTargetGroups(displayGoals, activeGoalIds, nameOf, today, convertToMain, schedule, 12, recurringTransactionOverrides, accountFilter === ALL ? undefined : accountFilter);
+  }, [displayGoals, activeGoalIds, accounts, today, schedule, recurringTransactionOverrides, accountFilter]);
 
   const shares = useMemo(() => {
     const leaves = (node: GoalNode) => (node.goal.isBucket ? node.children : [node.goal]);
@@ -149,7 +168,7 @@ const Goals: React.FC = () => {
   const allIncluded = visibleGoals.length > 0 && visibleGoals.every(goal => activeGoalIds.includes(goal.id));
 
   const toggleIncluded = (goal: FinancialGoal) => {
-    const related = [goal, ...(goal.isBucket ? financialGoals.filter(item => item.parentId === goal.id) : [])];
+    const related = financialGoals.filter(item => item.id === goal.id || (goal.isBucket && item.parentId === goal.id));
     const disabled = isIncluded(goal);
     related.forEach(item => saveFinancialGoal({ ...item, disabled }));
     const ids = related.map(item => item.id);
@@ -161,16 +180,13 @@ const Goals: React.FC = () => {
     setActiveGoalIds(prev => (allIncluded ? prev.filter(id => !ids.includes(id)) : [...new Set([...prev, ...ids])]));
   };
 
-  const toggleComplete = (goal: FinancialGoal) => completionChanges(goal, financialGoals).forEach(saveFinancialGoal);
-
-  const projectGoals = (overrides = recurringTransactionOverrides) => {
-    const selected = defaultForecastAccounts(accounts);
-    return forecastFromData(
-      { accounts, transactions, recurring: recurringTransactions, overrides,
-        invoices, bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
-      selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain,
-    );
+  const toggleComplete = (goal: FinancialGoal) => {
+    completionChanges(goal, displayGoals).forEach(change => {
+      const source = financialGoals.find(item => item.id === change.id);
+      if (source) saveFinancialGoal({ ...source, completed: change.completed });
+    });
   };
+
   const showGoalForecast = (goal: FinancialGoal) => {
     const projection = projectGoals();
     const event = nextGoalEvent(projection.overdueGoals ?? [], goal.id) ?? nextGoalEvent(projection.events, goal.id)
@@ -180,13 +196,15 @@ const Goals: React.FC = () => {
   };
 
   const openForm = (goal?: FinancialGoal, parentId?: string) => {
-    setEditingGoal(goal ?? null);
+    setEditingGoal(goal ? financialGoals.find(item => item.id === goal.id) ?? null : null);
     setParentForNew(parentId);
     setFormOpen(true);
   };
 
   const duplicate = (goal: FinancialGoal) => {
-    const { id: _id, ...rest } = goal;
+    const source = financialGoals.find(item => item.id === goal.id);
+    if (!source) return;
+    const { id: _id, bookedContributions: _links, ...rest } = source;
     saveFinancialGoal({ ...rest, name: `${goal.name} (Copy)` });
   };
 
@@ -286,7 +304,7 @@ const Goals: React.FC = () => {
           </div>
 
           {view === 'table' ? (
-            <GoalTable goals={visibleGoals} accounts={accounts} today={today} onEdit={openForm} onShowForecast={showGoalForecast} onDelete={setDeletingGoal} onToggleComplete={toggleComplete} />
+            <GoalTable goals={visibleGoals} accounts={accounts} today={today} onEdit={openForm} onShowForecast={showGoalForecast} onContribute={goal => setContributingGoalId(goal.id)} onDelete={setDeletingGoal} onToggleComplete={toggleComplete} />
           ) : tree.length > 0 ? (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
               <SortableContext items={tree.map(node => node.goal.id)} strategy={rectSortingStrategy}>
@@ -314,10 +332,7 @@ const Goals: React.FC = () => {
                           onToggleComplete={toggleComplete}
                           onEdit={openForm}
                           onShowForecast={showGoalForecast}
-                          onContribute={goal => {
-                            setContributingGoal(goal);
-                            setContributionAmount(goal.monthlyContribution ? String(goal.monthlyContribution) : '');
-                          }}
+                          onContribute={goal => setContributingGoalId(goal.id)}
                           onDuplicate={duplicate}
                           onDelete={setDeletingGoal}
                           onAddItem={id => openForm(undefined, id)}
@@ -498,41 +513,10 @@ const Goals: React.FC = () => {
         isDestructive
       />
 
-      <Dialog
-        isOpen={!!contributingGoal}
-        onClose={() => setContributingGoal(null)}
-        title={contributingGoal ? `Add to ${contributingGoal.name}` : 'Record contribution'}
-        footer={close => (
-          <div className="flex flex-col-reverse gap-2 md:flex-row md:justify-end">
-            <Button variant="ghost" onPress={close}>Cancel</Button>
-            <Button
-              onPress={() => {
-                const add = parseAmountInput(contributionAmount);
-                if (!contributingGoal || !Number.isFinite(add) || add <= 0) return;
-                const nextSaved = (contributingGoal.currentAmount ?? 0) + add;
-                saveFinancialGoal({
-                  ...contributingGoal,
-                  currentAmount: nextSaved,
-                  completed: nextSaved >= contributingGoal.amount ? true : contributingGoal.completed,
-                });
-                setContributingGoal(null);
-              }}
-            >
-              Add contribution
-            </Button>
-          </div>
-        )}
-      >
-        <div className="space-y-3">
-          <AmountInput
-            label="Contribution amount"
-            currency={contributingGoal?.currency || getMainCurrency()}
-            value={contributionAmount}
-            onChange={setContributionAmount}
-            autoFocus
-          />
-        </div>
-      </Dialog>
+      {contributingGoal && progress?.has(contributingGoal.id) && (
+        <GoalContributionDialog key={contributingGoal.id} goal={contributingGoal} progress={progress.get(contributingGoal.id)!}
+          candidates={candidates} onSave={saveFinancialGoal} onClose={() => setContributingGoalId(null)} />
+      )}
     </div>
   );
 };

@@ -102,7 +102,7 @@ const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({ onClose, onSave, 
             <Select label="Goal type" options={CATEGORIES} value={category} onChange={id => update({ category: id as GoalCategory })} />
             <div className="grid grid-cols-2 gap-3">
               <AmountInput label={labels.target} currency={getMainCurrency()} value={draft.amount} onChange={amount => update({ amount })} />
-              <AmountInput label={labels.current} currency={getMainCurrency()} value={draft.saved} onChange={saved => update({ saved })} />
+              <AmountInput label={goalToEdit?.bookedContributions?.length ? 'Manual progress before booked contributions' : labels.current} currency={draft.currency} value={draft.saved} onChange={saved => update({ saved })} />
             </div>
 
             {isOngoing ? (

@@ -1,3 +1,4 @@
+import { goalsWithBookedProgress } from './goalContributions';
 import type { Invoice } from '../types';
 import {
   Account,
@@ -303,6 +304,8 @@ export const computeDashboardForecast = (params: {
   };
 
   return {
+    goalProgress: goalsWithBookedProgress(financialGoals, accounts, transactions,
+      [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices ?? [], todayIso, projection.goalReceiptClaims),
     forecastChartData: chartData,
     lowestBalanceForecasts: coverage ? [] : horizonTiles(projection.days, today),
     next30Raw,

@@ -1,3 +1,4 @@
+import { goalsWithBookedProgress } from './goalContributions';
 import { overrideConflicts } from './occurrenceOverrides';
 import { goalCategoryOf, goalMovements, isActiveGoal } from './goalSchedule';
 import businessDays from '../server/src/businessDays';
@@ -7,7 +8,7 @@ import warrantMatching from '../server/src/warrantBillMatches';
 import type { Account, BillPayment, BillPaymentStatus, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurringTransaction, Transaction, Warrant } from '../types';
 import { collectAllocatedLoanTransactions, convertCurrency, getMainCurrency, missingRates, parseLocalDate, round2, safeAdd } from '../utils';
 import { asOfAccountBalance, collectReversedTransactionIds, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
-import { addDays, billLinkIds, buildOccurrences, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, scheduledIncomeDetails, type Converter, type ForecastRateBasis, type Occurrence, type OccurrenceInput } from './scheduleModel';
+import { addDays, billLinkIds, buildOccurrencesWithClaims, iso, isOpen, makeConverter, matchPaidDetailed, owningAccountId, OVERDUE_DAYS, scheduledIncomeDetails, type Converter, type ForecastRateBasis, type Occurrence, type OccurrenceInput } from './scheduleModel';
 
 /*
  * Forecast model. Projects the selected accounts'
@@ -134,6 +135,8 @@ export interface Projection {
   pendingLedger?: Transaction[];
   /** Overdue goal targets retain their due date outside the cash balance walk. */
   overdueGoals?: ForecastEvent[];
+  /** Booked receipt IDs already allocated by the schedule during this projection. */
+  goalReceiptClaims?: ReadonlySet<string>;
   excludedGoals?: ForecastEvent[];
   /** Account references missing from the source data for otherwise eligible commitments. */
   missingCommitmentAccountIds?: string[];
@@ -1091,13 +1094,14 @@ export const forecastFromData = (
     if (bill.linkedTransactionId && bill.dueDate > matchEnd) matchEnd = bill.dueDate;
   }
   const overdueDays = options?.overduePolicy === 'all' ? 3650 : (options?.overdueLookbackDays ?? OVERDUE_DAYS);
+  const schedule = buildOccurrencesWithClaims({ ...data, from: today, to: parseLocalDate(matchEnd), today, overdueDays, settlementThrough });
   const projection = projectBalances({
     accounts: selected,
     knownAccountIds: new Set(data.accounts.map(account => account.id)),
     startBalances,
-    occurrences: buildOccurrences({ ...data, from: today, to: parseLocalDate(matchEnd), today, overdueDays, settlementThrough }),
+    occurrences: schedule.occurrences,
     futureTransactions,
-    goals,
+    goals: goalsWithBookedProgress(goals, data.accounts, allTransactions, data.bills, data.invoices ?? [], todayStr, schedule.usedTxIds),
     activeGoalIds,
     goalOverrides: data.overrides,
     today,
@@ -1107,6 +1111,7 @@ export const forecastFromData = (
     overduePolicy: options?.overduePolicy,
     overdueLookbackDays: options?.overdueLookbackDays,
   });
+  projection.goalReceiptClaims = schedule.usedTxIds;
   const selectedIds = new Set(selected.map(account => account.id));
   const pending = allTransactions.filter(tx => tx.isPending && selectedIds.has(tx.accountId)
     && tx.date.slice(0, 10) <= (projection.truncatedAt ?? endStr)

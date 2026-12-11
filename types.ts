@@ -531,6 +531,12 @@ export interface GoalProjection {
   status: GoalProjectionStatus;
 }
 
+export interface GoalContributionLink {
+  transactionId: string;
+  /** Part of the saved manual baseline explicitly attributed to this receipt. */
+  manualOverlap: number;
+}
+
 export interface FinancialGoal {
   id: string;
   name: string;
@@ -538,7 +544,8 @@ export interface FinancialGoal {
   goalCategory?: GoalCategory;
   transactionType: 'income' | 'expense';
   amount: number; // This is the TARGET amount
-  currentAmount: number; // This is the current saved amount
+  currentAmount: number; // Manual progress baseline, before explicit booked contribution reconciliation.
+  bookedContributions?: GoalContributionLink[];
   currency: Currency;
   parentId?: string;
   isBucket?: boolean;

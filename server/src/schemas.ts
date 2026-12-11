@@ -79,6 +79,10 @@ export const financialGoalSchema = z.object({
     amount: finiteNumberSchema,
     currency: z.string(),
     type: z.string().optional(),
+    bookedContributions: z.array(z.object({
+        transactionId: nonEmptyId,
+        manualOverlap: finiteNumberSchema.refine(amount => amount >= 0),
+    })).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
 }).passthrough();
 
 export const recurringTransactionSchema = z.object({

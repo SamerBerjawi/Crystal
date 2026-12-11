@@ -170,12 +170,13 @@ export const monthlyTargets = (
  * one account in one month, so nothing is lost to a total.
  */
 export const monthlyTargetGroups = (
-  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 12, overrides?: RecurringTransactionOverride[],
+  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 12, overrides?: RecurringTransactionOverride[], accountFilter?: string,
 ): TargetGroup[] => {
   const cells = new Map<string, { account: string; accountLabel: string; ym: string; target: MonthlyTarget }>();
   for (const g of targetGoals(goals, activeIds)) {
     const category = goalCategoryOf(g);
     for (const e of goalEntries(g, today, months, overrides)) {
+      if (accountFilter && e.accountId && e.accountId !== accountFilter) continue;
       const account = e.accountId || 'none';
       const accountLabel = accountName(e.accountId) || 'No account';
       const id = `${account}|${e.ym}`;
@@ -247,6 +248,7 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
   const name = draft.name.trim();
   if (!name) return { ok: false, error: 'Add a name' };
   if (draft.category === 'bucket') {
+    if (existing?.bookedContributions?.length) return { ok: false, error: 'Unlink booked contributions before converting this goal to a bucket.' };
     return {
       ok: true,
       goal: {
@@ -260,6 +262,9 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
   if (!(amount > 0)) return { ok: false, error: 'Enter a target amount' };
   const saved = draft.saved.trim() ? round2(parseAmountInput(draft.saved)) : 0;
   if (Number.isNaN(saved) || saved < 0) return { ok: false, error: 'Saved so far must be zero or more' };
+  const attributed = (existing?.bookedContributions ?? []).reduce((total, link) => safeAdd(total, link.manualOverlap), 0);
+  if (saved < attributed) return { ok: false, error: 'Unlink the attributed contributions before reducing manual progress below their total.' };
+
   const contribution = draft.contribution.trim() ? round2(parseAmountInput(draft.contribution)) : undefined;
   if (contribution !== undefined && (Number.isNaN(contribution) || contribution < 0)) return { ok: false, error: 'Check the contribution' };
   const ongoing = draft.timing === 'ongoing';

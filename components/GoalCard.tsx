@@ -70,7 +70,7 @@ interface GoalCardProps {
 
 const goalMenu = (goal: FinancialGoal, view: GoalCardView, props: GoalCardProps): MenuAction[] => [
   ...(!goal.isBucket && !view.done && props.onShowForecast ? [{ id: 'forecast', label: 'Next forecast movement', icon: 'chart-evaluation', onAction: () => props.onShowForecast!(goal) }] : []),
-  ...(!goal.isBucket && !view.done && props.onContribute ? [{ id: 'contribute', label: 'Record contribution', icon: 'add-01', onAction: () => props.onContribute!(goal) }] : []),
+  ...(!goal.isBucket && props.onContribute ? [{ id: 'contribute', label: 'Contributions', icon: 'add-01', onAction: () => props.onContribute!(goal) }] : []),
   { id: 'complete', label: view.done ? 'Mark as not reached' : 'Mark as reached', icon: 'checkmark-circle-02', onAction: () => props.onToggleComplete(goal) },
   ...(goal.isBucket ? [{ id: 'add', label: 'Add an item', icon: 'add-01', onAction: () => props.onAddItem(goal.id) }] : []),
   { id: 'duplicate', label: 'Duplicate', icon: 'copy-01', onAction: () => props.onDuplicate(goal) },
@@ -169,8 +169,8 @@ const GoalCard: React.FC<GoalCardProps> = props => {
       <footer className="mt-auto flex items-center justify-between gap-2">
         <Switch isSelected={isIncluded} onChange={() => onToggleIncluded(goal)} className="min-w-0 flex-1">In forecast</Switch>
         <div className="flex shrink-0 items-center gap-1">
-          {!goal.isBucket && !view.done && props.onContribute && (
-            <Button variant="ghost" size="sm" onPress={() => props.onContribute!(goal)}>+ Save</Button>
+          {!goal.isBucket && props.onContribute && (
+            <Button variant="ghost" size="sm" onPress={() => props.onContribute!(goal)}>Contributions</Button>
           )}
           <Button variant="secondary" size="sm" onPress={() => onEdit(goal)}>Edit</Button>
           <Menu title={goal.name} trigger={<IconButton icon="more-horizontal" label={`Actions for ${goal.name}`} tooltipPlacement="left" />} items={goalMenu(goal, view, props)} />
