@@ -20,6 +20,7 @@ import { Amount } from './ui/Money';
 import { ConfirmDialog, Dialog } from './ui/Overlays';
 import SegmentedControl from './ui/SegmentedControl';
 import { EmptyState } from './ui/States';
+import { currentApprovalItems } from '../utils/reviewApproval';
 import { cn } from '../lib/utils';
 
 export interface PendingMatchesModalProps {
@@ -29,16 +30,18 @@ export interface PendingMatchesModalProps {
   onOpenFullQueue?: () => void;
   /** Open straight on the "Approve likely" preview (the Dashboard's quick approve goes through it too). */
   previewLikely?: boolean;
+  approvalOnly?: { title: string; items: MatchItem[] };
+  onApproved?: () => void;
 }
 
-type MatchItem =
+export type MatchItem =
   | { kind: 'transfer'; id: string; score: number; match: Suggestion }
   | { kind: 'bill'; id: string; score: number; match: SyncedBillMatchSuggestion };
 
 const day = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** What bulk "Approve likely" takes: likely, and never a payment that fits two planned items (P2-03). */
-const isBulkLikely = (item: MatchItem) => item.score >= 80 && !(item.kind === 'bill' && item.match.alternatives?.length);
+export const isBulkLikely = (item: MatchItem) => item.score >= 80 && !(item.kind === 'bill' && item.match.alternatives?.length);
 
 const PREVIEW_ROWS = 8;
 
@@ -99,6 +102,8 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   initialFilter = 'all',
   onOpenFullQueue,
   previewLikely = false,
+  approvalOnly,
+  onApproved,
 }) => {
   const review = useReview();
   const { accounts } = useAccountsContext();
@@ -197,16 +202,28 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   // Bulk approval always goes through a preview of exactly what will be applied (P2-03).
   const [bulk, setBulk] = useState<{ title: string; items: MatchItem[]; clearSelection: boolean } | null>(null);
   const likelyItems = allItems.filter(isBulkLikely);
+  const approval = approvalOnly ?? bulk;
+  const closeApproval = () => {
+    if (approvalOnly) onClose();
+    else setBulk(null);
+  };
   const applyBulk = () => {
-    if (!bulk) return;
+    if (!approval) return;
+    const items = currentApprovalItems(approval.items, allItems);
+    if (!items) {
+      toast.info('These suggestions changed. Review them again before approving.');
+      closeApproval();
+      return;
+    }
     const undo = review.confirmMatches(
-      bulk.items.flatMap(item => (item.kind === 'transfer' ? [item.match] : [])),
-      bulk.items.flatMap(item => (item.kind === 'bill' ? [item.match] : [])),
+      items.flatMap(item => (item.kind === 'transfer' ? [item.match] : [])),
+      items.flatMap(item => (item.kind === 'bill' ? [item.match] : [])),
     );
-    const n = bulk.items.length;
+    const n = items.length;
     toast.success(`Approved ${n} ${n === 1 ? 'match' : 'matches'}`, { action: { label: 'Undo', onClick: undo } });
-    if (bulk.clearSelection) setSelected(new Set());
-    setBulk(null);
+    if (bulk?.clearSelection) setSelected(new Set());
+    onApproved?.();
+    closeApproval();
   };
   const openLikelyPreview = () => setBulk({ title: `Approve ${likelyItems.length} likely ${likelyItems.length === 1 ? 'match' : 'matches'}?`, items: likelyItems, clearSelection: false });
   useEffect(() => {
@@ -220,6 +237,45 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
     review.dismissMatches(selectedTransfers, selectedBills);
     setSelected(new Set());
   };
+
+  const approvalDialog = (
+      <ConfirmDialog
+        isOpen={isOpen && !!approval}
+        onClose={closeApproval}
+        onConfirm={applyBulk}
+        title={approval?.title ?? ''}
+        confirmLabel="Approve"
+        message={approval && (
+          <div className="flex flex-col gap-3" aria-label="Matches to approve">
+            <p className="type-body text-muted">
+              {[
+                approval.items.some(item => item.kind === 'bill') && 'Bank payments are linked to planned items. Partially covered items can remain open.',
+                approval.items.some(item => item.kind === 'transfer') && 'Transfer pairs are joined into one transfer.',
+              ].filter(Boolean).join(' ')}
+            </p>
+            <ul className="divide-y divide-line">
+              {approval.items.filter((item, index) => index < PREVIEW_ROWS || item.kind === 'bill').map(item => {
+                const line = previewLine(item);
+                return (
+                  <li key={line.key} className="flex items-start justify-between gap-3 py-1.5">
+                    <div className="min-w-0">
+                      <span className="type-body block break-words text-ink">{day(line.date)} · {line.label}</span>
+                      {line.note && <span className="type-caption block text-attention-text">Also fits another planned item</span>}
+                      {item.kind === 'bill' && <BillMatchEvidence match={item.match} account={accountMap.get(item.match.transaction.accountId)} impact={impacts.get(item.match.id)} />}
+                    </div>
+                    <span className="shrink-0 whitespace-nowrap"><Amount value={line.amount} currency={line.currency} /></span>
+                  </li>
+                );
+              })}
+            </ul>
+            {approval.items.slice(PREVIEW_ROWS).some(item => item.kind === 'transfer') && <p className="type-caption text-muted">and {approval.items.slice(PREVIEW_ROWS).filter(item => item.kind === 'transfer').length} more transfers.</p>}
+          </div>
+        )}
+      />
+
+  );
+
+  if (approvalOnly) return approvalDialog;
 
   return (
     <Dialog
@@ -444,39 +500,7 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
         )}
       </div>
 
-      <ConfirmDialog
-        isOpen={!!bulk}
-        onClose={() => setBulk(null)}
-        onConfirm={applyBulk}
-        title={bulk?.title ?? ''}
-        confirmLabel="Approve"
-        message={bulk && (
-          <div className="flex flex-col gap-3" aria-label="Matches to approve">
-            <p className="type-body text-muted">
-              {[
-                bulk.items.some(item => item.kind === 'bill') && 'Bank payments are linked to planned items. Partially covered items can remain open.',
-                bulk.items.some(item => item.kind === 'transfer') && 'Transfer pairs are joined into one transfer.',
-              ].filter(Boolean).join(' ')}
-            </p>
-            <ul className="divide-y divide-line">
-              {bulk.items.filter((item, index) => index < PREVIEW_ROWS || item.kind === 'bill').map(item => {
-                const line = previewLine(item);
-                return (
-                  <li key={line.key} className="flex items-start justify-between gap-3 py-1.5">
-                    <div className="min-w-0">
-                      <span className="type-body block break-words text-ink">{day(line.date)} · {line.label}</span>
-                      {line.note && <span className="type-caption block text-attention-text">Also fits another planned item</span>}
-                      {item.kind === 'bill' && <BillMatchEvidence match={item.match} account={accountMap.get(item.match.transaction.accountId)} impact={impacts.get(item.match.id)} />}
-                    </div>
-                    <span className="shrink-0 whitespace-nowrap"><Amount value={line.amount} currency={line.currency} /></span>
-                  </li>
-                );
-              })}
-            </ul>
-            {bulk.items.slice(PREVIEW_ROWS).some(item => item.kind === 'transfer') && <p className="type-caption text-muted">and {bulk.items.slice(PREVIEW_ROWS).filter(item => item.kind === 'transfer').length} more transfers.</p>}
-          </div>
-        )}
-      />
+      {approvalDialog}
 
       <Dialog isOpen={isSettingsOpen} onClose={() => setSettingsOpen(false)} title="Matching settings">
         <MatcherConfigPanel

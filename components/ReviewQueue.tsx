@@ -15,6 +15,7 @@ import BulkCategorizeModal from './BulkCategorizeModal';
 import AddTransactionModal from './AddTransactionModal';
 import CategoryPicker from './CategoryPicker';
 import { MatcherConfigPanel } from './MatcherConfigPanel';
+import PendingMatchesModal, { isBulkLikely, type MatchItem } from './PendingMatchesModal';
 import PageHeader from './PageHeader';
 import TidyUps from './TidyUps';
 import { MerchantLogo } from './EntityIcon';
@@ -38,6 +39,11 @@ type QueueItem =
   | { kind: 'synced'; id: string; tx: Transaction }
   | { kind: 'transfer'; id: string; match: Suggestion }
   | { kind: 'bill'; id: string; match: SyncedBillMatchSuggestion };
+
+const approvalItem = (item: Extract<QueueItem, { kind: 'bill' | 'transfer' }>): MatchItem =>
+  item.kind === 'bill'
+    ? { ...item, id: `bill-${item.id}`, score: item.match.matchScore }
+    : { ...item, id: `transfer-${item.id}`, score: item.match.matchScore };
 
 type SortOption = 'date-desc' | 'date-asc' | 'amount-desc' | 'amount-asc' | 'merchant-asc';
 
@@ -96,6 +102,7 @@ const QueueRowItem = React.memo<{
       )}
     >
       <Checkbox
+        className="shrink-0 max-md:w-11 max-md:justify-center"
         isSelected={isSelected}
         onChange={isOn => onToggle(item.id, isOn)}
         aria-label={`Select ${itemTitle(item)}`}
@@ -190,6 +197,7 @@ const ReviewQueue: React.FC = () => {
   const [alwaysFile, setAlwaysFile] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const [approval, setApproval] = useState<{ title: string; items: MatchItem[] } | null>(null);
   const [isBulkOpen, setBulkOpen] = useState(false);
   const [detailModalTx, setDetailModalTx] = useState<Transaction | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
@@ -402,9 +410,7 @@ const ReviewQueue: React.FC = () => {
   };
 
   const handleConfirmBill = (match: SyncedBillMatchSuggestion) => {
-    selectNextAfterRemoval(match.id);
-    review.confirmBill(match);
-    toast.success(`Marked bill "${match.matchedName}" as paid`);
+    setApproval({ title: 'Approve bill match?', items: [approvalItem({ kind: 'bill', id: match.id, match })] });
   };
 
   const handleDismissBill = (match: SyncedBillMatchSuggestion) => {
@@ -686,7 +692,7 @@ const ReviewQueue: React.FC = () => {
               </Badge>
             </div>
             <p className="type-caption mt-1.5 text-muted">
-              This bank transaction matches your scheduled payment “{active.match.matchedName}”. Confirming will mark it as paid for this cycle and update your cashflow forecast.
+              This bank transaction matches your scheduled payment “{active.match.matchedName}”. Review its forecast impact before approving. A partial payment can leave the balance open.
             </p>
           </div>
 
@@ -727,7 +733,7 @@ const ReviewQueue: React.FC = () => {
               Not this bill
             </Button>
             <Button onPress={() => handleConfirmBill(active.match)} icon="tick-02">
-              Mark as paid
+              Review match
             </Button>
           </div>
         </div>
@@ -817,7 +823,10 @@ const ReviewQueue: React.FC = () => {
               </Button>
             )}
             {review.likelyCount > 0 && (
-              <Button variant="primary" icon="magic-wand-01" onPress={review.confirmLikely}>
+              <Button variant="primary" icon="magic-wand-01" onPress={() => setApproval({
+                title: `Approve ${review.likelyCount} likely matches?`,
+                items: allItems.flatMap(item => item.kind === 'bill' || item.kind === 'transfer' ? [approvalItem(item)] : []).filter(isBulkLikely),
+              })}>
                 Approve {review.likelyCount} likely
               </Button>
             )}
@@ -935,11 +944,10 @@ const ReviewQueue: React.FC = () => {
               <Button
                 size="sm"
                 variant="ghost"
-                onPress={() => {
-                  review.confirmMatches(selectedTransfers, selectedBills);
-                  setSelected(new Set());
-                  toast.success(`Confirmed ${selectedTransfers.length + selectedBills.length} matches`);
-                }}
+                onPress={() => setApproval({
+                  title: 'Approve selected matches?',
+                  items: selectedItems.flatMap(item => item.kind === 'bill' || item.kind === 'transfer' ? [approvalItem(item)] : []),
+                })}
               >
                 Confirm matches
               </Button>
@@ -1003,6 +1011,15 @@ const ReviewQueue: React.FC = () => {
             setDetailModalTx(null);
             toast.success(`Filed as ${cat}`);
           }}
+        />
+      )}
+
+      {approval && (
+        <PendingMatchesModal
+          isOpen
+          approvalOnly={approval}
+          onApproved={() => setSelected(new Set())}
+          onClose={() => setApproval(null)}
         />
       )}
 
