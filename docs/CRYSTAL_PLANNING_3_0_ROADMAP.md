@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 DONE (P1-02 closed 2026-12-14); 2 DONE (P2-01..P2-07 verified from `6b91fa30`); 3 IN PROGRESS; 4 IN PROGRESS (P4-02 DONE); 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 DONE (P1-02 closed 2026-12-14); 2 DONE (P2-01..P2-07 verified from `6b91fa30`); 3 DONE (P3-01..P3-06 verified 2026-12-14); 4 IN PROGRESS (P4-02 DONE); 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -1052,3 +1052,12 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - Added interactive analytics-only **"Simulate budget change"** card in `pages/Budgeting.tsx` (`Monthly` view, powered by `simulateBudgetAdjustment`) showing hypothetical deltas and `Review allowance update` / `Review & create allowance` prefill triggers into `SpendingAllowanceModal` without changing saved budgets or Forecast (A84).
 - Changed files: `utils/spendingAllowances.ts`, `components/AllowanceReconciliationPreview.tsx`, `pages/Budgeting.tsx`, `tests/unit/planning3SpendingPreview.test.ts`, `docs/CRYSTAL_PLANNING_3_0_ROADMAP.md`. No migration.
 - Tests: `npm run lint` pass; `npx tsx --test tests/unit/planning3SpendingPreview.test.ts tests/unit/planning3SpendingAllowances.test.ts tests/unit/planning3AllowanceReconciliation.test.ts` (12 tests, 12 pass, 0 fail).
+
+### Phase 3 — Verification gate and Playwright browser proof (2026-12-14)
+- **Typecheck & unit suite:** `npm run lint` (`tsc --noEmit && tsc -p tsconfig.strict.json`) passed cleanly; full `npm test` ran 1,014 unit tests (1,010 pass, 0 fail, 4 pre-existing `todo`s for `PLN-12` and `PLN-18..20`, plus 0 `✕` across all standalone `*.test.ts` scripts including `utils.test.ts` and `server/src/*.test.ts`).
+- **Production builds:** `npm run build` (`vite build`, 9,216 modules transformed; `git checkout -- package.json version.ts` restored the automatic version bump) and `cd server && npm run build` (`tsc`) both succeeded.
+- **Playwright synthetic-backend browser verification (`CRYSTAL_MOCK_API=1 PORT=5186`):**
+  - Desktop (`1440×900`), tablet (`768×1024`), and mobile (`390×844`) tested across light and dark themes with 0 console errors, 0 uncaught page errors, 0 `/api/*` failures, and 0 horizontal overflow (`scrollWidth <= clientWidth + 1`).
+  - Verified Forecast baseline (`Balance today`, `Lowest point`, `End of forecast`) and A87 allowance coverage notice in `Buffer & health` stayed identical after Budget CRUD (with `Essential` classification + `Roll over last month`), `Annual` view, and interactive `Simulate budget change` (A01, A02, A84).
+  - Verified `Allowances` workflow: `Weekly spending suggestions` (`Dismiss` + `Reset dismissed`), `Review & create allowance` with keystroke decimal entry (`125.50`), saved `spendingAllowance` in `/api/data` with zero fabricated ledger transactions (A03, A04, A08, A83), and `Spending coverage preview` toggles (`This week`/`This month`, `By account`/`By category`).
+- **Screenshots (`docs/screenshots/planning-3-0/phase3/`):** `forecast-desktop-light.png`, `forecast-desktop-dark.png`, `forecast-tablet-light.png`, `forecast-mobile-light.png`, `budget-monthly-desktop-light.png`, `budget-monthly-desktop-dark.png`, `budget-annual-desktop-light.png`, `budget-mobile-light.png`, `allowances-desktop-light.png`, `allowances-desktop-dark.png`, `allowances-tablet-light.png`, `allowances-tablet-dark.png`, `allowances-mobile-light.png`, `allowances-mobile-dark.png`.
