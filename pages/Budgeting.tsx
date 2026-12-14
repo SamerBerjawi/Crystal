@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Button as AriaButton } from 'react-aria-components';
 import { toast } from 'sonner';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { Budget, Category, Transaction, Account, AppPreferences } from '../types';
 import { LIQUID_ACCOUNT_TYPES, QUICK_CREATE_BUDGET_OPTIONS } from '../constants';
 import { formatCurrency, convertToMain, getMainCurrency } from '../utils';
@@ -76,7 +77,8 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const accounts = propsAccounts || contextAccounts.accounts;
   const preferences = propsPreferences || contextPreferences.preferences;
 
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const today = useLocalDate();
+  const [currentDate, setCurrentDate] = useState(today);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBudget, setEditingBudget] = useState<Budget | null>(null);
   const [categoryNameToCreate, setCategoryNameToCreate] = useState<string | undefined>();
@@ -181,7 +183,6 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const overallProgress = totalBudgeted > 0 ? (totalSpent / totalBudgeted) * 100 : 0;
   const monthName = currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
 
-  const today = new Date();
   const pace = monthPace(currentMonth, today);
   const dailySafeSpend = dailyAllowance(totalRemaining, pace);
   const projectedMonthEnd = useMemo(() => forecastMonthEnd(totalSpent, pace), [totalSpent, pace]);
@@ -199,7 +200,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
       convert: convertToMain,
     });
     return budgetSuggestions(avg3m, budgets, (amount, currency) => convertToMain(amount, currency || getMainCurrency())).slice(0, 4);
-  }, [transactions, accountIds, expenseCategories, budgets]);
+  }, [transactions, accountIds, expenseCategories, budgets, today]);
   const categoryOf = (name: string) => expenseCategories.find(category => category.name === name);
 
   const shownLines = useMemo(() => {
@@ -227,7 +228,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
 
   const monthPickerItems = useMemo<MenuAction[]>(() => {
     const items: MenuAction[] = [];
-    const now = new Date();
+    const now = today;
     const currentYearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const selectedYearMonth = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
 
@@ -254,7 +255,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
       });
     }
     return items;
-  }, [currentDate]);
+  }, [currentDate, today]);
 
   const openForm = (budget?: Budget, categoryName?: string) => {
     setEditingBudget(budget || null);
@@ -311,9 +312,17 @@ const Budgeting: React.FC<BudgetingProps> = ({
             items={monthPickerItems}
           />
           <IconButton icon="arrow-right-01" label="Next month" onPress={() => handleMonthChange(1)} />
-          {pace.when !== 'current' && <Button variant="ghost" onPress={() => setCurrentDate(new Date())}>This month</Button>}
+          {pace.when !== 'current' && <Button variant="ghost" onPress={() => setCurrentDate(today)}>This month</Button>}
         </div>
         <Switch isSelected={rolloverEnabled} onChange={setRolloverEnabled}>Roll over last month</Switch>
+      </div>
+
+      <div role="note" aria-label="Budget forecast independence" className="flex items-start gap-2.5 rounded-[var(--radius-lg)] border border-line bg-inset/60 px-4 py-3 text-ink">
+        <Icon name="info" size={18} className="mt-0.5 shrink-0 text-muted" />
+        <p className="type-caption text-muted">
+          <strong className="font-semibold text-ink">Budgets do not affect cash-flow forecasts.</strong>{' '}
+          Budgets track spending limits across your accounts. Month-end pace and suggestions are analytics only, not projected bank debits.
+        </p>
       </div>
 
       <section aria-label="Month summary" className="surface-card flex items-center gap-6 rounded-[var(--radius-xl)] p-6 max-sm:flex-col max-sm:items-start max-md:p-5">

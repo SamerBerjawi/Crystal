@@ -1,6 +1,7 @@
 import type { Account, Budget, Category, Currency, FinancialGoal, GoalProjectionStatus, Transaction } from '../types';
+import { collectReversedTransactionIds } from './balanceEngine';
 import { parseAmount as parseTypedAmount } from './parseAmount';
-import { safeAdd } from '../utils';
+import { round2, safeAdd, safeSubtract } from '../utils';
 
 /*
  * Budget logic. Pure and strict-typed, so it is unit tested
@@ -112,14 +113,15 @@ export const parentCategoryName = (name: string, categories: Category[]): string
   return undefined;
 };
 
-export const budgetAccountIds = (accounts: Pick<Account, 'id' | 'type'>[]) =>
-  new Set(accounts.filter(a => BUDGET_ACCOUNT_TYPES.includes(a.type)).map(a => a.id));
+export const budgetAccountIds = (accounts: Pick<Account, 'id' | 'type' | 'includeInAnalytics'>[]) =>
+  new Set(accounts.filter(a => BUDGET_ACCOUNT_TYPES.includes(a.type) && a.includeInAnalytics !== false).map(a => a.id));
 
 /**
  * Expense spending per top-level category in `[from, to]`, in the display currency. Transfers, balance
- * adjustments, transactions marked `excludeFromBudget` and other accounts are left out. A refund (income booked in an expense category) is netted
- * against that category, never below 0. A split counts through its parts (each has its own category); a
- * combined transaction counts once through its parent. Spending in no known category is `Uncategorized`.
+ * adjustments, pending authorizations, reversed rows, market adjustments, transactions marked `excludeFromBudget`,
+ * and other accounts are left out. A refund (income booked in an expense category) is netted against that category,
+ * never below 0. A split counts through its parts (each has its own category); a combined transaction counts once
+ * through its parent. Spending in no known category is `Uncategorized`.
  */
 export const spendByCategory = (
   transactions: Transaction[],
@@ -127,26 +129,88 @@ export const spendByCategory = (
   options: { accountIds: Set<string>; categories: Category[]; convert: Convert },
 ): Map<string, number> => {
   const splitParents = new Set(transactions.filter(t => t.isSplitParent).map(t => t.id));
+  const reversedIds = collectReversedTransactionIds(transactions);
   const spend = new Map<string, number>();
   const refunds = new Map<string, number>();
   for (const t of transactions) {
     const day = t.date.slice(0, 10);
     if (day < range.from || day > range.to) continue;
-    if (t.transferId || t.isBalanceAdjustment || t.isSplitParent || t.excludeFromBudget) continue;
+    if (
+      t.transferId ||
+      t.isBalanceAdjustment ||
+      t.isMarketAdjustment ||
+      t.isSplitParent ||
+      t.excludeFromBudget ||
+      t.isPending ||
+      t.isReversed ||
+      reversedIds.has(t.id)
+    ) continue;
     if (t.parentTransactionId && !splitParents.has(t.parentTransactionId)) continue;
     if (!options.accountIds.has(t.accountId)) continue;
     const parent = parentCategoryName(t.category, options.categories);
     const amount = Math.abs(options.convert(t.amount, t.currency));
     if (t.type === 'expense') {
       const key = parent ?? UNCATEGORIZED;
-      spend.set(key, safeAdd(spend.get(key) ?? 0, amount));
+      spend.set(key, round2(safeAdd(spend.get(key) ?? 0, amount)));
     } else if (t.type === 'income' && parent) {
-      refunds.set(parent, safeAdd(refunds.get(parent) ?? 0, amount));
+      refunds.set(parent, round2(safeAdd(refunds.get(parent) ?? 0, amount)));
     }
   }
   for (const [name, refunded] of refunds) {
     const spent = spend.get(name);
-    if (spent !== undefined) spend.set(name, Math.max(0, spent - refunded));
+    if (spent !== undefined) spend.set(name, round2(Math.max(0, safeSubtract(spent, refunded))));
+  }
+  return spend;
+};
+
+/**
+ * Expense spending grouped by top-level category and accountId using the exact same eligibility rules as `spendByCategory`.
+ * Refunds are netted per category and account (floored at 0) so multi-account breakdowns stay consistent.
+ */
+export const spendByCategoryAndAccount = (
+  transactions: Transaction[],
+  range: { from: string; to: string },
+  options: { accountIds: Set<string>; categories: Category[]; convert: Convert },
+): Map<string, Map<string, number>> => {
+  const splitParents = new Set(transactions.filter(t => t.isSplitParent).map(t => t.id));
+  const reversedIds = collectReversedTransactionIds(transactions);
+  const spend = new Map<string, Map<string, number>>();
+  const refunds = new Map<string, Map<string, number>>();
+  for (const t of transactions) {
+    const day = t.date.slice(0, 10);
+    if (day < range.from || day > range.to) continue;
+    if (
+      t.transferId ||
+      t.isBalanceAdjustment ||
+      t.isMarketAdjustment ||
+      t.isSplitParent ||
+      t.excludeFromBudget ||
+      t.isPending ||
+      t.isReversed ||
+      reversedIds.has(t.id)
+    ) continue;
+    if (t.parentTransactionId && !splitParents.has(t.parentTransactionId)) continue;
+    if (!options.accountIds.has(t.accountId)) continue;
+    const parent = parentCategoryName(t.category, options.categories);
+    const amount = Math.abs(options.convert(t.amount, t.currency));
+    if (t.type === 'expense') {
+      const key = parent ?? UNCATEGORIZED;
+      const byAcct = spend.get(key) ?? new Map<string, number>();
+      byAcct.set(t.accountId, round2(safeAdd(byAcct.get(t.accountId) ?? 0, amount)));
+      spend.set(key, byAcct);
+    } else if (t.type === 'income' && parent) {
+      const byAcct = refunds.get(parent) ?? new Map<string, number>();
+      byAcct.set(t.accountId, round2(safeAdd(byAcct.get(t.accountId) ?? 0, amount)));
+      refunds.set(parent, byAcct);
+    }
+  }
+  for (const [name, refundedByAcct] of refunds) {
+    const byAcct = spend.get(name);
+    if (!byAcct) continue;
+    for (const [acctId, refunded] of refundedByAcct) {
+      const spent = byAcct.get(acctId);
+      if (spent !== undefined) byAcct.set(acctId, round2(Math.max(0, safeSubtract(spent, refunded))));
+    }
   }
   return spend;
 };
@@ -193,10 +257,10 @@ export const statusOf = (pct: number, pace: Pace): BudgetStatus => {
 
 export const budgetLines = (budgets: Budget[], spend: Map<string, number>, convert: Convert, pace: Pace): BudgetLine[] =>
   budgets.map(budget => {
-    const limit = convert(budget.amount, budget.currency);
-    const spent = spend.get(budget.categoryName) ?? 0;
+    const limit = round2(convert(budget.amount, budget.currency));
+    const spent = round2(spend.get(budget.categoryName) ?? 0);
     const pct = limit > 0 ? (spent / limit) * 100 : spent > 0 ? 101 : 0;
-    return { budget, name: budget.categoryName, limit, spent, remaining: limit - spent, pct, status: statusOf(pct, pace) };
+    return { budget, name: budget.categoryName, limit, spent, remaining: round2(safeSubtract(limit, spent)), pct, status: statusOf(pct, pace) };
   });
 
 export type LineSort = 'used' | 'left' | 'limit' | 'name';
@@ -231,14 +295,14 @@ export interface BudgetSummary {
 }
 
 export const summarize = (lines: BudgetLine[], spend: Map<string, number>): BudgetSummary => {
-  const budgeted = lines.reduce((s, l) => safeAdd(s, l.limit), 0);
-  const spent = lines.reduce((s, l) => safeAdd(s, l.spent), 0);
+  const budgeted = round2(lines.reduce((s, l) => safeAdd(s, l.limit), 0));
+  const spent = round2(lines.reduce((s, l) => safeAdd(s, l.spent), 0));
   const named = new Set(lines.map(l => l.name));
   let outside = 0;
-  for (const [name, value] of spend) if (!named.has(name)) outside += value;
+  for (const [name, value] of spend) if (!named.has(name)) outside = round2(safeAdd(outside, value));
   const counts: Record<BudgetStatus, number> = { over: 0, near: 0, ahead: 0, ok: 0 };
   for (const l of lines) counts[l.status] += 1;
-  return { budgeted, spent, remaining: budgeted - spent, pct: budgeted > 0 ? (spent / budgeted) * 100 : 0, outside, counts };
+  return { budgeted, spent, remaining: round2(safeSubtract(budgeted, spent)), pct: budgeted > 0 ? (spent / budgeted) * 100 : 0, outside, counts };
 };
 
 /** Categories with spending this month but no budget, largest first. */

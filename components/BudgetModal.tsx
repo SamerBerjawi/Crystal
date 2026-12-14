@@ -35,6 +35,7 @@ const BudgetModal: React.FC<BudgetModalProps> = ({ onClose, onSave, budgetToEdit
     .filter(category => category.name === startCategory || !existingBudgets.some(budget => budget.categoryName === category.name))
     .map(category => ({ id: category.name, label: category.name, icon: category.icon })), [expenseCategories, existingBudgets, startCategory]);
 
+  const currency = budgetToEdit?.currency || getMainCurrency();
   const cap = parseAmount(amount);
   const isValid = !isNaN(cap) && cap > 0;
 
@@ -54,7 +55,7 @@ const BudgetModal: React.FC<BudgetModalProps> = ({ onClose, onSave, budgetToEdit
       categoryName,
       amount: cap,
       period: 'monthly',
-      currency: getMainCurrency(),
+      currency,
     });
     onClose();
   };
@@ -81,10 +82,10 @@ const BudgetModal: React.FC<BudgetModalProps> = ({ onClose, onSave, budgetToEdit
         <Combobox label="Category" options={options} value={categoryName || null} onChange={id => setCategoryName(id ?? '')} placeholder="Search categories" />
         <AmountInput
           label="Monthly budget"
-          currency={getMainCurrency()}
+          currency={currency}
           value={amount}
           onChange={setAmount}
-          help={isValid ? (isPrivate ? 'About ••• a day, or ••• a week.' : `About ${formatCurrency(cap / DAYS_IN_MONTH, getMainCurrency())} a day, or ${formatCurrency(cap / WEEKS_IN_MONTH, getMainCurrency())} a week.`) : undefined}
+          help={isValid ? (isPrivate ? 'About ••• a day, or ••• a week.' : `About ${formatCurrency(cap / DAYS_IN_MONTH, currency)} a day, or ${formatCurrency(cap / WEEKS_IN_MONTH, currency)} a week.`) : undefined}
         />
         {categoryName && historyByCategory?.get(categoryName) && (
           <div className="rounded-[var(--radius-md)] border border-line bg-inset p-3">
