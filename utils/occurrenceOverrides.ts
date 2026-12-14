@@ -9,13 +9,14 @@ import { round2 } from '../utils';
 /** What the source says before any override: shown beside the effective value and used for conflicts. */
 export interface SourceValues { amount: number; date: string; accountId?: string }
 
-export type OverrideField = 'amount' | 'date' | 'accountId' | 'skip' | 'suppress' | 'resolve';
+export type OverrideField = 'amount' | 'date' | 'accountId' | 'skip' | 'suppress' | 'resolve' | 'close';
 
 export type OccurrenceAction =
   | { type: 'edit'; amount?: number; date?: string; accountId?: string; reason?: string }
   | { type: 'skip'; reason?: string }
   | { type: 'suppress'; reason?: string }
   | { type: 'resolve'; reason?: string }
+  | { type: 'close'; reason?: string }
   /** Back to automatic for the given fields, or all of them. */
   | { type: 'reset'; fields?: OverrideField[] };
 
@@ -24,11 +25,11 @@ export type ActionResult =
   | { ok: false; conflict: string; current?: RecurringTransactionOverride };
 
 const FIELD_KEYS: Record<OverrideField, (keyof RecurringTransactionOverride)[]> = {
-  amount: ['amount'], date: ['date'], accountId: ['accountId'], skip: ['isSkipped'], suppress: ['suppressed'], resolve: ['manualResolution'],
+  amount: ['amount'], date: ['date'], accountId: ['accountId'], skip: ['isSkipped'], suppress: ['suppressed'], resolve: ['manualResolution'], close: ['closedPeriod'],
 };
 
 const hasEffect = (o: RecurringTransactionOverride) =>
-  o.amount !== undefined || !!o.date || !!o.accountId || !!o.description || !!o.isSkipped || !!o.suppressed || !!o.manualResolution;
+  o.amount !== undefined || !!o.date || !!o.accountId || !!o.description || !!o.isSkipped || !!o.suppressed || !!o.manualResolution || !!o.closedPeriod;
 
 /**
  * Applies one user action to the override of one occurrence. Returns the full next override (`null` = delete it,
@@ -65,6 +66,7 @@ export const applyOccurrenceAction = (
     case 'skip': base.isSkipped = true; base.reason = action.reason ?? base.reason; break;
     case 'suppress': base.suppressed = true; base.reason = action.reason ?? base.reason; break;
     case 'resolve': base.manualResolution = true; base.reason = action.reason ?? base.reason; break;
+    case 'close': base.closedPeriod = true; base.reason = action.reason ?? base.reason; break;
     case 'reset': {
       const fields = action.fields ?? (Object.keys(FIELD_KEYS) as OverrideField[]);
       for (const f of fields) for (const k of FIELD_KEYS[f]) (base as unknown as Record<string, unknown>)[k] = undefined;

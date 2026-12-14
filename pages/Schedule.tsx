@@ -20,6 +20,9 @@ import { explicitBillLinks, linkBillPayment, linkSeriesPayment, paymentCandidate
 import ForecastChangesList from '../components/ForecastChangesList';
 import { applyOccurrenceAction, withOverride } from '../utils/occurrenceOverrides';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
+import SpendingAllowanceModal from '../components/SpendingAllowanceModal';
+import SpendingAllowancePanel from '../components/SpendingAllowancePanel';
+import { isSpendingAllowance } from '../utils/spendingAllowances';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Badge, DayGroup } from '../components/ui/Display';
 import { TextInput, Switch } from '../components/ui/Fields';
@@ -121,6 +124,9 @@ const SchedulePage: React.FC = () => {
   const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
   const [posting, setPosting] = useState<Occurrence | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [showAllowances, setShowAllowances] = useState(false);
+  const [allowanceModalOpen, setAllowanceModalOpen] = useState(false);
+  const [editingAllowance, setEditingAllowance] = useState<RecurringTransaction | null>(null);
 
   const accountName = (id?: string) => accounts.find(account => account.id === id)?.name;
   const transactionDates = useMemo(() => new Map(transactions.map(tx => [tx.id, tx.date])), [transactions]);
@@ -149,9 +155,9 @@ const SchedulePage: React.FC = () => {
   );
 
   const occurrences = useMemo(() => buildOccurrences({
-    recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides,
+    recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides,
     from: rangeStart, to: rangeEnd, today, overdueDays: OVERDUE_DAYS,
-  }), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, rangeStart, rangeEnd, today]);
+  }), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, rangeStart, rangeEnd, today]);
 
   const commitments = useMemo(() => tab === 'commitments' ? buildCommitmentsRegister({
     recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts,
@@ -215,9 +221,9 @@ const SchedulePage: React.FC = () => {
   const forecastAccounts = useMemo(() => forecastScopeAccounts(accounts, accountScope), [accounts, accountScope]);
   const scopeIds = useMemo(() => forecastAccounts.map(account => account.id), [forecastAccounts]);
   const projection = useMemo(() => forecastFromData(
-    { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
+    { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
     forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
-  ), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert]);
+  ), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert]);
   const yearDays = useMemo(() => forecastAccounts.length ? projectedCashDays(projection, HORIZON_DAYS) : [], [projection, forecastAccounts]);
   const goalDays = useMemo(() => goalEventDays(projection), [projection]);
   const selectedProjection = useMemo(() => projectedDay(projection, selected), [projection, selected]);
@@ -482,8 +488,40 @@ const SchedulePage: React.FC = () => {
     saveSeriesEdit(resumeService(rt, today), null, () => toast.success(`${rt.merchant || rt.description} is back on`));
   };
 
+  const toggleAllowanceExclusion = (series: RecurringTransaction, txId: string) => {
+    const current = series.spendingAllowance?.excludedTransactionIds ?? [];
+    const exists = current.includes(txId);
+    const nextIds = exists ? current.filter(id => id !== txId) : [...current, txId];
+    saveRecurringTransaction({
+      ...series,
+      spendingAllowance: {
+        ...(series.spendingAllowance ?? { kind: 'allowance', mode: 'manual' }),
+        excludedTransactionIds: nextIds.length ? nextIds : undefined,
+      },
+    });
+    toast.success(exists ? 'Transaction included in allowance' : 'Transaction excluded from allowance');
+  };
+
+  const closeAllowancePeriod = (o: Occurrence) => {
+    const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === o.sourceId && item.originalDate === o.originalDate);
+    const source = o.sourceValues ?? { amount: o.originalAmount ?? o.amount, date: o.date, accountId: o.accountId };
+    const result = applyOccurrenceAction(existing, { sourceId: o.sourceId, originalDate: o.originalDate, source }, { type: 'close' }, new Date(), existing?.revision ?? 0);
+    if (result.ok === false) { toast.error(result.conflict); return; }
+    if (result.override) saveRecurringOverride(result.override);
+    else deleteRecurringOverride(o.sourceId, o.originalDate);
+    toast.success('Allowance period closed');
+  };
+
   const seriesMenu = (row: SeriesRow) => [
-    { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => { setEditingSeries(row.series); setFormMode('recurring'); } },
+    { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => {
+      if (isSpendingAllowance(row.series)) {
+        setEditingAllowance(row.series);
+        setAllowanceModalOpen(true);
+      } else {
+        setEditingSeries(row.series);
+        setFormMode('recurring');
+      }
+    } },
     row.series.pausedAt
       ? { id: 'resume', label: 'Resume', icon: 'play', onAction: () => resumeSeries(row.series) }
       : { id: 'pause', label: 'Pause', icon: 'pause', onAction: () => pauseSeries(row.series) },
@@ -567,16 +605,39 @@ const SchedulePage: React.FC = () => {
         title="Calendar"
         stats={pageStats}
         actions={
-          <Menu
-            title="Add"
-            trigger={<Button icon="add-01">Add</Button>}
-            items={[
-              { id: 'recurring', label: 'Recurring item', icon: 'repeat-one-01', onAction: () => openForm('recurring') },
-              { id: 'one-time', label: 'One-time bill', icon: 'receipt', onAction: () => openForm('one-time') },
-            ]}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" icon="wallet-02" onPress={() => setShowAllowances(prev => !prev)}>
+              {showAllowances ? 'Hide allowances' : 'Spending allowances'}
+            </Button>
+            <Menu
+              title="Add"
+              trigger={<Button icon="add-01">Add</Button>}
+              items={[
+                { id: 'recurring', label: 'Recurring item', icon: 'repeat-one-01', onAction: () => openForm('recurring') },
+                { id: 'one-time', label: 'One-time bill', icon: 'receipt', onAction: () => openForm('one-time') },
+                { id: 'allowance', label: 'Spending allowance', icon: 'wallet-02', onAction: () => { setEditingAllowance(null); setAllowanceModalOpen(true); } },
+              ]}
+            />
+          </div>
         }
       />
+
+      {showAllowances && (
+        <SpendingAllowancePanel
+          accounts={accounts}
+          transactions={transactions}
+          expenseCategories={expenseCategories}
+          recurringTransactions={recurringTransactions}
+          recurringTransactionOverrides={recurringTransactionOverrides}
+          billsAndPayments={allBills}
+          invoices={invoices}
+          loanPaymentOverrides={loanPaymentOverrides}
+          onSaveSeries={saveRecurringTransaction}
+          onDeleteSeries={deleteRecurringTransaction}
+          onSaveOverride={saveRecurringOverride}
+          onDeleteOverride={deleteRecurringOverride}
+        />
+      )}
 
       {overdue.length > 0 && (
         <section
@@ -1132,7 +1193,16 @@ const SchedulePage: React.FC = () => {
           onEditSingle={() => { setOverrideItem(editChoice); setEditChoice(null); }}
           onEditFuture={editFuture}
           counts={recurrenceScopeCounts(projection.events, editChoice)}
-          onEditSeries={() => { setEditingSeries(editChoice.series ?? null); setFormMode('recurring'); setEditChoice(null); }}
+          onEditSeries={() => {
+            if (editChoice.series && isSpendingAllowance(editChoice.series)) {
+              setEditingAllowance(editChoice.series);
+              setAllowanceModalOpen(true);
+            } else {
+              setEditingSeries(editChoice.series ?? null);
+              setFormMode('recurring');
+            }
+            setEditChoice(null);
+          }}
         />
       )}
 
@@ -1153,11 +1223,22 @@ const SchedulePage: React.FC = () => {
           transactionDate={transactionDate}
           balanceAfter={detailProjectionEvent?.balanceAfter}
           fx={detailProjectionEvent?.fx}
+          transactions={transactions}
           onClose={() => setDetailItem(null)}
           onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
-          onEditSource={o => { setDetailItem(null); actions.onEdit(o); }}
+          onEditSource={o => {
+            setDetailItem(null);
+            if (o.series && isSpendingAllowance(o.series)) {
+              setEditingAllowance(o.series);
+              setAllowanceModalOpen(true);
+            } else {
+              actions.onEdit(o);
+            }
+          }}
           onPost={occurrences.some(item => item.key === detailItem.key) ? o => { setDetailItem(null); setPosting(o); } : undefined}
           payments={invoiceTermPayments ?? detailPayments}
+          onToggleAllowanceExclusion={toggleAllowanceExclusion}
+          onCloseAllowancePeriod={o => { setDetailItem(null); closeAllowancePeriod(o); }}
         />
       )}
 
@@ -1170,9 +1251,20 @@ const SchedulePage: React.FC = () => {
           onSave={saveRecurringOverride}
           onDelete={deleteRecurringOverride}
           preview={draft => projectionImpact(projection, forecastFromData(
-            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
+            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
             forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
           ))}
+        />
+      )}
+
+      {allowanceModalOpen && (
+        <SpendingAllowanceModal
+          onClose={() => { setAllowanceModalOpen(false); setEditingAllowance(null); }}
+          onSave={saveRecurringTransaction}
+          accounts={accounts}
+          expenseCategories={expenseCategories}
+          overrides={recurringTransactionOverrides}
+          allowanceToEdit={editingAllowance}
         />
       )}
 

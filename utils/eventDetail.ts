@@ -2,6 +2,8 @@ import type { ForecastEvent } from './forecastModel';
 import type { BillPayment, ScheduledIncomeKind } from '../types';
 import { billLinkIds, occurrenceDates, owningAccountId, scheduledIncomeDetails, type Occurrence, type OccurrenceDates } from './scheduleModel';
 
+import { isSpendingAllowance, type AllowanceOccurrenceState } from './spendingAllowances';
+
 /**
  * What the shared event sheet shows for one planned payment (Planning 3.0 P2-02): where it comes from, how certain
  * it is, its status, its amounts and dates side by side, and what the user changed in the forecast. Pure, so every
@@ -9,10 +11,11 @@ import { billLinkIds, occurrenceDates, owningAccountId, scheduledIncomeDetails, 
  */
 export interface EventDetail {
   sourceLabel: string;
-  /** contractual: loan, card, property, tax term. scheduled: user series or bill. */
-  certainty: 'contractual' | 'scheduled' | 'conditional';
+  /** contractual: loan, card, property, tax term. scheduled: user series or bill. estimated: explicit spending allowance. */
+  certainty: 'contractual' | 'scheduled' | 'conditional' | 'estimated';
   incomeKind?: ScheduledIncomeKind;
-  status: 'open' | 'overdue' | 'part paid' | 'paid' | 'skipped' | 'left out' | 'resolved without transaction';
+  status: 'open' | 'overdue' | 'part paid' | 'paid' | 'skipped' | 'left out' | 'resolved without transaction' | 'closed period';
+  allowance?: AllowanceOccurrenceState;
   dates: OccurrenceDates;
   /** From the source record, before any forecast change. */
   sourceAmount: number;
@@ -64,18 +67,21 @@ export const describeOccurrence = (o: Occurrence, transactionDate?: (id: string)
   const ov = o.override;
   const reopeningReason = o.reopeningReason ?? o.bill?.reopeningReason;
   const income = scheduledIncomeDetails(o);
+  const isAllowance = isSpendingAllowance(o.series);
   const status: EventDetail['status'] =
     o.status === 'skipped' ? (o.suppressed ? 'left out' : 'skipped')
-      : o.manualResolution ? 'resolved without transaction'
-        : o.status === 'paid' ? 'paid'
-          : dates.partial ? 'part paid'
-            : o.status === 'overdue' ? 'overdue'
-              : 'open';
+      : o.allowanceState?.closedPeriod ? 'closed period'
+        : o.manualResolution ? 'resolved without transaction'
+          : o.status === 'paid' ? 'paid'
+            : dates.partial ? 'part paid'
+              : o.status === 'overdue' ? 'overdue'
+                : 'open';
   return {
-    sourceLabel: o.invoiceId ? 'Issued invoice' : o.bill?.tripId ? 'Trip payment' : isTax(o) ? 'Tax payment term' : SOURCE_LABEL[o.source],
+    sourceLabel: o.invoiceId ? 'Issued invoice' : o.bill?.tripId ? 'Trip payment' : isTax(o) ? 'Tax payment term' : isAllowance ? 'Spending allowance' : SOURCE_LABEL[o.source],
     incomeKind: income?.kind,
-    certainty: income?.conditional ? 'conditional' : isTax(o) || o.invoiceId || o.source === 'loan' || o.source === 'card' || o.source === 'property' ? 'contractual' : 'scheduled',
+    certainty: income?.conditional ? 'conditional' : isAllowance ? 'estimated' : isTax(o) || o.invoiceId || o.source === 'loan' || o.source === 'card' || o.source === 'property' ? 'contractual' : 'scheduled',
     status,
+    allowance: o.allowanceState,
     dates,
     sourceAmount: o.sourceValues?.amount ?? o.originalAmount ?? o.amount,
     expectedAmount: o.amount,

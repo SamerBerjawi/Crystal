@@ -8,6 +8,7 @@ import { formatCurrency, convertToMain, getMainCurrency, round2 } from '../utils
 import BudgetModal from '../components/BudgetModal';
 import BudgetRow from '../components/BudgetRow';
 import QuickBudgetPreviewModal from '../components/QuickBudgetPreviewModal';
+import SpendingAllowancePanel from '../components/SpendingAllowancePanel';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import { EntityGlyph } from '../components/EntityIcon';
 import { Button, IconButton } from '../components/ui/Actions';
@@ -20,7 +21,7 @@ import { ConfirmDialog } from '../components/ui/Overlays';
 import { MultiSelect, type PickerOption } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
-import { useAccountsContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
+import { useAccountsContext, useInvoicesContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { buildOccurrences, makeConverter } from '../utils/scheduleModel';
 import {
@@ -57,9 +58,9 @@ interface BudgetingProps {
 }
 
 type Filter = 'all' | 'attention' | 'none';
-type BudgetView = 'monthly' | 'annual';
+type BudgetView = 'monthly' | 'annual' | 'allowances';
 
-const VIEWS = [{ id: 'monthly', label: 'Monthly' }, { id: 'annual', label: 'Annual' }];
+const VIEWS = [{ id: 'monthly', label: 'Monthly' }, { id: 'annual', label: 'Annual' }, { id: 'allowances', label: 'Allowances' }];
 const FILTERS = [{ id: 'all', label: 'All' }, { id: 'attention', label: 'Near or over' }, { id: 'none', label: 'No cap' }];
 const SORTS = [{ id: 'used', label: '% used' }, { id: 'left', label: 'Left' }, { id: 'name', label: 'A–Z' }];
 
@@ -78,6 +79,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const contextAccounts = useAccountsContext();
   const contextPreferences = usePreferencesContext();
   const contextSchedule = useScheduleContext();
+  const { invoices } = useInvoicesContext();
 
   const budgets = propsBudgets || contextBudgets.budgets;
   const transactions = propsTransactions || contextTransactions.transactions;
@@ -430,17 +432,17 @@ const Budgeting: React.FC<BudgetingProps> = ({
               <IconButton icon="arrow-right-01" label="Next month" onPress={() => handleMonthChange(1)} />
               {pace.when !== 'current' && <Button variant="ghost" onPress={() => setCurrentDate(today)}>This month</Button>}
             </div>
-          ) : (
+          ) : view === 'annual' ? (
             <div className="flex items-center gap-1">
               <IconButton icon="arrow-left-01" label="Previous year" onPress={() => setSelectedYear(y => y - 1)} />
               <h2 className="type-card-title px-2 text-ink" aria-live="polite">{selectedYear}</h2>
               <IconButton icon="arrow-right-01" label="Next year" onPress={() => setSelectedYear(y => y + 1)} />
               {selectedYear !== today.getFullYear() && <Button variant="ghost" onPress={() => setSelectedYear(today.getFullYear())}>This year</Button>}
             </div>
-          )}
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {accountOptions.length > 1 && (
+          {view !== 'allowances' && accountOptions.length > 1 && (
             <div className="w-52 max-sm:w-full">
               <MultiSelect
                 label="Accounts (analytics)"
@@ -465,7 +467,22 @@ const Budgeting: React.FC<BudgetingProps> = ({
         </p>
       </div>
 
-      {view === 'annual' ? (
+      {view === 'allowances' ? (
+        <SpendingAllowancePanel
+          accounts={accounts}
+          transactions={transactions}
+          expenseCategories={expenseCategories}
+          recurringTransactions={contextSchedule.recurringTransactions}
+          recurringTransactionOverrides={contextSchedule.recurringTransactionOverrides}
+          billsAndPayments={contextSchedule.billsAndPayments}
+          invoices={invoices}
+          loanPaymentOverrides={contextSchedule.loanPaymentOverrides}
+          onSaveSeries={contextSchedule.saveRecurringTransaction}
+          onDeleteSeries={contextSchedule.deleteRecurringTransaction}
+          onSaveOverride={contextSchedule.saveRecurringOverride}
+          onDeleteOverride={contextSchedule.deleteRecurringOverride}
+        />
+      ) : view === 'annual' ? (
         <div className="space-y-6">
           <section aria-label="Annual budget summary" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

@@ -5,7 +5,7 @@ import { invoiceCashAccounts, invoicePaymentIds } from './invoicesModel';
 import Big from 'big.js';
 import type {
   ScheduledPayment,
-  Account, BillPayment, Currency, Invoice, LoanPaymentOverrides, PaymentTerm, RecurrenceFrequency, RecurringTransaction,
+  Account, BillPayment, Category, Currency, Invoice, LoanPaymentOverrides, PaymentTerm, RecurrenceFrequency, RecurringTransaction,
   RecurringTransactionOverride, ScheduledIncomeDetails, ScheduledItem, Transaction, WeekendAdjustment,
 } from '../types';
 import {
@@ -15,6 +15,12 @@ import {
 import { collectCreditCardAllocations } from './creditCardModel';
 import { ASSET_TYPES } from '../constants';
 import { overrideConflicts, type SourceValues } from './occurrenceOverrides';
+import {
+  effectiveAllowanceAmount,
+  isSpendingAllowance,
+  reconcileSpendingAllowances,
+  type AllowanceOccurrenceState,
+} from './spendingAllowances';
 
 /*
  * Schedule model. One occurrence engine for recurring
@@ -74,6 +80,8 @@ export interface Occurrence {
   suppressed?: boolean;
   /** Resolved by hand without ledger evidence: closed, but no cash moved. */
   manualResolution?: boolean;
+  /** Explicit spending allowance reconciliation state for this interval (P3-03, P3-04). */
+  allowanceState?: AllowanceOccurrenceState;
 }
 
 export interface OccurrenceInput {
@@ -81,6 +89,7 @@ export interface OccurrenceInput {
   overrides: RecurringTransactionOverride[];
   bills: BillPayment[];
   invoices?: Invoice[];
+  categories?: Category[];
   includeUndatedReceivables?: boolean;
   includeDistantCommitments?: boolean;
   accounts: Account[];
@@ -170,7 +179,7 @@ export const monthlyEquivalent = (rt: Pick<RecurringTransaction, 'amount' | 'fre
   return round2((Math.abs(rt.amount) * perYear) / 12 / step);
 };
 
-interface RawOccurrence { originalDate: string; date: string; amount: number; description: string; isOverride: boolean; isSkipped: boolean; override?: RecurringTransactionOverride; scheduledDate: string }
+interface RawOccurrence { originalDate: string; date: string; amount: number; baseAmount: number; description: string; isOverride: boolean; isSkipped: boolean; override?: RecurringTransactionOverride; scheduledDate: string }
 
 /** Every occurrence of one series between `fromStr` and `toStr` by effective date, skipped ones included. */
 const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, overrides: Map<string, RecurringTransactionOverride>): RawOccurrence[] => {
@@ -191,11 +200,13 @@ const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, 
     const override = overrides.get(`${rt.id}|${raw}`);
     const scheduledDate = adjustDateForWeekend(raw, rt.weekendAdjustment, rt.nonBusinessDates);
     const date = override?.date || scheduledDate;
+    const baseAmount = isSpendingAllowance(rt) ? effectiveAllowanceAmount(rt, raw) : Math.abs(rt.amount);
     if (date >= fromStr && date <= toStr) {
       result.push({
         originalDate: raw,
         date,
-        amount: Math.abs(override?.amount ?? rt.amount),
+        amount: override?.amount !== undefined ? Math.abs(override.amount) : baseAmount,
+        baseAmount,
         description: override?.description || rt.description,
         isOverride: !!override,
         isSkipped: !!override?.isSkipped,
@@ -705,7 +716,7 @@ export const matchPaidDetailed = (
     // If an occurrence had a partially allocated explicit link, do not blindly full-match an unrelated heuristic tx unless exact remaining amount.
     const rt = series.get(o.sourceId);
     const effType = o.type ?? rt?.type;
-    return effType !== 'transfer';
+    return effType !== 'transfer' && !isSpendingAllowance(rt);
   });
 
   for (const o of remainingNonTransfer) {
@@ -838,7 +849,7 @@ export const buildOccurrencesWithClaims = (input: OccurrenceInput) => {
       if (raw.date < rangeFrom && raw.date >= todayStr) continue;
       const ov = raw.override;
       const sourceAccount = rt.accountId === 'external' ? undefined : rt.accountId;
-      const sourceValues: SourceValues = { amount: Math.abs(rt.amount), date: raw.scheduledDate, accountId: sourceAccount };
+      const sourceValues: SourceValues = { amount: raw.baseAmount, date: raw.scheduledDate, accountId: sourceAccount };
       out.push({
         key: `${rt.id}|${raw.originalDate}`,
         source,
@@ -854,9 +865,9 @@ export const buildOccurrencesWithClaims = (input: OccurrenceInput) => {
         category: rt.category,
         accountId: ov?.accountId || sourceAccount,
         toAccountId: rt.toAccountId,
-        status: raw.isSkipped || ov?.suppressed ? 'skipped' : ov?.manualResolution ? 'paid' : statusFor(raw.date, todayStr, rt.overdueGraceDays),
+        status: raw.isSkipped || ov?.suppressed ? 'skipped' : (ov?.manualResolution || ov?.closedPeriod) ? 'paid' : statusFor(raw.date, todayStr, rt.overdueGraceDays),
         isOverride: raw.isOverride,
-        ...(ov ? { override: ov, sourceValues, conflicts: overrideConflicts(ov, sourceValues), suppressed: !!ov.suppressed, manualResolution: !!ov.manualResolution } : {}),
+        ...(ov ? { override: ov, sourceValues, conflicts: overrideConflicts(ov, sourceValues), suppressed: !!ov.suppressed, manualResolution: !!(ov.manualResolution || ov.closedPeriod) } : {}),
         isReadOnly: source !== 'recurring',
         principalAmount: rt.principalAmount,
         interestAmount: rt.interestAmount,
@@ -977,7 +988,20 @@ export const buildOccurrencesWithClaims = (input: OccurrenceInput) => {
     }
   }
 
-  // Paid occurrences before the range are history, not schedule.
+  reconcileSpendingAllowances(
+    out,
+    transactions,
+    accounts,
+    input.categories ?? [],
+    new Set([...preAllocatedTxIds, ...invoiceOwnedIds, ...usedTxIds]),
+    todayStr,
+  );
+  const allClaimedTxIds = new Set(usedTxIds);
+  for (const o of out) {
+    if (o.allowanceState?.mode === 'auto') {
+      for (const txId of o.allowanceState.evidenceTxIds) allClaimedTxIds.add(txId);
+    }
+  }
   // A late payment still inside its grace period is `today`, not `overdue`, but it must stay listed.
   // Unpaid one-time bills are always listed (unless matched as paid before rangeFrom).
   const kept = out.filter(o => {
@@ -1030,7 +1054,7 @@ export const buildOccurrencesWithClaims = (input: OccurrenceInput) => {
     }
   }
 
-  return { occurrences: kept.sort(compareOccurrences), usedTxIds };
+  return { occurrences: kept.sort(compareOccurrences), usedTxIds: allClaimedTxIds };
 };
 
 export const buildOccurrences = (input: OccurrenceInput): Occurrence[] => buildOccurrencesWithClaims(input).occurrences;

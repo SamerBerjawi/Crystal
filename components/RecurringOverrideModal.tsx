@@ -6,6 +6,7 @@ import type { Account, RecurringTransactionOverride } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
 import { parseAmountInput } from '../utils/scheduleModel';
 import { applyOccurrenceAction, type OccurrenceAction } from '../utils/occurrenceOverrides';
+import { isSpendingAllowance } from '../utils/spendingAllowances';
 import { useAccountPickerOptions } from '../hooks/useAccountPickerOptions';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
@@ -90,6 +91,8 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
   const isSkipped = !!existing?.isSkipped;
   const isSuppressed = !!existing?.suppressed;
   const isResolved = !!existing?.manualResolution;
+  const isClosedPeriod = !!existing?.closedPeriod;
+  const isAllowance = isSpendingAllowance(o.series);
 
   return (
     <Dialog
@@ -103,6 +106,9 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
           <div className="flex flex-wrap gap-1">
             {(o.source === 'recurring' || o.goalId) && (
               <Button variant="ghost" onPress={() => run(isSkipped ? { type: 'reset', fields: ['skip'] } : { type: 'skip', reason })}>{isSkipped ? 'Include it' : 'Skip it'}</Button>
+            )}
+            {isAllowance && (
+              <Button variant="ghost" onPress={() => run(isClosedPeriod ? { type: 'reset', fields: ['close'] } : { type: 'close', reason })}>{isClosedPeriod ? 'Reopen period' : 'Close period'}</Button>
             )}
             <Button variant="ghost" onPress={() => run(isSuppressed ? { type: 'reset', fields: ['suppress'] } : { type: 'suppress', reason })}>{isSuppressed ? 'Restore to forecast' : 'Leave out of forecast'}</Button>
             <Button variant="ghost" onPress={() => run(isResolved ? { type: 'reset', fields: ['resolve'] } : { type: 'resolve', reason })}>{isResolved ? 'Reopen' : 'Resolved, no transaction'}</Button>
@@ -124,6 +130,7 @@ const RecurringOverrideModal: React.FC<RecurringOverrideModalProps> = ({ occurre
             {!o.invoiceId && !o.goalId && source.date && source.date !== o.originalDate && <span>(moved from {longDay(o.originalDate)} by the {o.series?.nonBusinessDates?.length ? 'business-day' : 'weekend'} rule)</span>}
             {existing && <Badge tone="neutral">Changed{existing.updatedAt ? `, ${new Date(existing.updatedAt).toLocaleDateString()}` : ''}</Badge>}
             {isSuppressed && <Badge tone="neutral">Left out</Badge>}
+            {isClosedPeriod && <Badge tone="neutral">Closed period</Badge>}
             {isResolved && <Badge tone="neutral">Resolved without transaction</Badge>}
           </p>
           {!!o.conflicts?.length && (

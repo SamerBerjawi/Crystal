@@ -180,7 +180,7 @@ const priceHikeAlerts = (data: Json, now: Date): AlertCandidate[] => {
         if (!current || String(tx.date) > String(current.date)) latest.set(String(tx.recurringSourceId), tx);
     });
     return list(data.recurringTransactions).flatMap(series => {
-        if (series.type !== 'expense' || series.pausedAt || series.isSkipped || series.isSynthetic) return [];
+        if (series.type !== 'expense' || series.pausedAt || series.isSkipped || series.isSynthetic || series.spendingAllowance?.kind === 'allowance') return [];
         if (typeof series.endDate === 'string' && series.endDate.slice(0, 10) < todayIso) return [];
         const charge = latest.get(String(series.id));
         const expected = num(series.amount), charged = charge ? Math.abs(num(charge.amount) ?? 0) : 0;
@@ -816,8 +816,10 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
 
         // 1. Recurring transactions (with overrides & reconciliation)
         series.forEach(s => {
+            const allocs: { accountId?: unknown; amount?: unknown }[] = Array.isArray(s.spendingAllowance?.accountAllocations) ? s.spendingAllowance.accountAllocations : [];
+            const allocForAccount = allocs.find(a => String(a.accountId) === String(account.id));
             if (s.accountId !== account.id && !(s.type === 'transfer' && s.toAccountId === account.id)
-                && !overrideAccountsBySeries.get(String(s.id))?.has(String(account.id))) return;
+                && !allocForAccount && !overrideAccountsBySeries.get(String(s.id))?.has(String(account.id))) return;
             const amount = num(s.amount);
             if (amount === null || String(s.currency || currency) !== currency) return;
             const closedDates: string[] = Array.isArray(s.nonBusinessDates) ? s.nonBusinessDates.filter((date: unknown) => typeof date === 'string') : [];
@@ -826,8 +828,8 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
             occurrencesBetween(s, addDays(searchFrom, -padding), addDays(horizon, padding)).forEach(origDay => {
                 const origIso = isoOf(origDay);
                 const ov = s.id ? overrideMap.get(`${String(s.id)}:${origIso}`) : undefined;
-                if (ov?.isSkipped || ov?.suppressed || ov?.manualResolution) return;
-                const fromId = ov?.accountId || s.accountId;
+                if (ov?.isSkipped || ov?.suppressed || ov?.manualResolution || ov?.closedPeriod) return;
+                const fromId = ov?.accountId || (allocForAccount ? account.id : s.accountId);
                 const sign: 1 | -1 | 0 = s.type === 'income' && fromId === account.id ? 1
                     : (s.type === 'expense' || s.type === 'transfer') && fromId === account.id ? -1
                     : s.type === 'transfer' && s.toAccountId === account.id ? 1 : 0;
@@ -836,7 +838,12 @@ const lowBalanceAlerts = (data: Json, now: Date, rules: AlertRules): AlertCandid
                     ? dateOf(moveOffClosedDays(origIso, String(s.weekendAdjustment), closedDates)) : origDay;
                 if (!effectiveDay || effectiveDay < windowStart || effectiveDay > horizon) return;
                 const ovAmt = ov ? num(ov.amount) : null;
-                const mag = ovAmt !== null ? Math.abs(ovAmt) : Math.abs(amount);
+                const allocAmt = !ov?.accountId && allocForAccount ? num(allocForAccount.amount) : null;
+                const mag = ovAmt !== null
+                    ? (allocForAccount && !ov?.accountId && Math.abs(amount) > 0 && allocAmt !== null
+                        ? round2(Math.abs(ovAmt) * (Math.abs(allocAmt) / Math.abs(amount)))
+                        : Math.abs(ovAmt))
+                    : (allocAmt !== null ? Math.abs(allocAmt) : Math.abs(amount));
                 const rem = consumeMatch({
                     sourceId: s.id ? String(s.id) : undefined,
                     origIso,

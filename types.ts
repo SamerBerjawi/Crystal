@@ -268,6 +268,34 @@ export type EnableBankingLinkPayload =
   | { linkedAccountId: string; syncStartDate: string }
   | { newAccount: Omit<Account, 'id'>; syncStartDate: string };
 
+export type SpendingAllowanceMode = 'manual' | 'auto';
+export type AllowanceCarryPolicy = 'none' | 'carry-unused';
+
+export interface AllowanceAccountAllocation {
+  accountId: string;
+  amount: number;
+}
+
+export interface AllowanceSeasonalAmount {
+  id: string;
+  fromDate: string;
+  toDate: string;
+  amount: number;
+  label?: string;
+}
+
+export interface SpendingAllowanceConfig {
+  kind: 'allowance';
+  mode: SpendingAllowanceMode;
+  accountAllocations?: AllowanceAccountAllocation[];
+  eligibleAccountIds?: string[];
+  eligibleCategories?: string[];
+  excludedTransactionIds?: string[];
+  carryPolicy?: AllowanceCarryPolicy;
+  seasonalAmounts?: AllowanceSeasonalAmount[];
+  originBudgetCategory?: string;
+}
+
 export type ScheduledIncomeKind = 'salary' | 'bonus' | 'holiday-pay' | 'additional-salary' | 'benefit' | 'reimbursement' | 'rent' | 'refund' | 'dividend' | 'sale-proceeds' | 'credited-interest';
 export interface ScheduledIncomeDetails {
   kind?: ScheduledIncomeKind;
@@ -282,6 +310,8 @@ export interface RecurringTransaction {
   /** Keep this scheduled payment out of automatic date suggestions. */
   fixedPaymentDate?: boolean;
   incomeDetails?: ScheduledIncomeDetails;
+  /** Optional explicit spending allowance semantics (P3-03 / P3-04). */
+  spendingAllowance?: SpendingAllowanceConfig;
   id: string;
   accountId: string; // from account for transfers
   toAccountId?: string; // to account for transfers
@@ -339,6 +369,8 @@ export interface RecurringTransactionOverride {
   suppressed?: boolean;
   /** Marked resolved by hand, without a ledger transaction. No cash movement is created. */
   manualResolution?: boolean;
+  /** Manually closed spending-allowance period without carry-forward debt (P3-03/P3-04). */
+  closedPeriod?: boolean;
   reason?: string;
   /** Increases on every write; a stale write or undo with an older revision is a conflict. */
   revision?: number;
@@ -791,6 +823,8 @@ export interface AppPreferences {
   dismissedBillNotifications?: string[];
   /** Insight card ids you dismissed on the Overview (utils/insightsModel.ts). */
   dismissedInsights?: string[];
+  /** Dismissed historical spending-allowance suggestions (P3-05). */
+  dismissedAllowanceSuggestions?: string[];
   matcherConfig?: import('./utils/matcherConfig').MatcherConfig;
   /** Goals counted in the forecast. Unset until the first time goals are known. */
   activeGoalIds?: string[];

@@ -1,8 +1,8 @@
 import type { ForecastEvent } from '../utils/forecastModel';
 import { INCOME_LABELS } from './ScheduledIncomeFields';
 import React from 'react';
-import { getMainCurrency, parseLocalDate } from '../utils';
-import type { Transaction } from '../types';
+import { formatCurrency, getMainCurrency, parseLocalDate } from '../utils';
+import type { RecurringTransaction, Transaction } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
 import { describeGoalEvent, describeOccurrence, goalSourceHref, invoiceSourceHref, tripSourceHref } from '../utils/eventDetail';
 import { Button } from './ui/Actions';
@@ -26,6 +26,10 @@ interface EventDetailSheetProps {
   onPost?: (o: Occurrence) => void;
   /** Bills only: payments linked to it and booked ones that could be, with match and unlink (P2-03). */
   payments?: { linked: Transaction[]; candidates: Transaction[]; onMatch: (txId: string) => void; onUnmatch: (txId: string) => void };
+  /** Spending allowances (P3-04): transactions for evidence inspection, manual exclude/include toggle, and period close. */
+  transactions?: readonly Transaction[];
+  onToggleAllowanceExclusion?: (series: RecurringTransaction, txId: string) => void;
+  onCloseAllowancePeriod?: (o: Occurrence) => void;
 }
 
 const shortDay = (date: string) => parseLocalDate(date.slice(0, 10)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
@@ -55,27 +59,35 @@ const ForecastRateRows = ({ fx }: { fx?: ForecastEvent['fx'] }) => (
  * One planned payment, the same on every page (Planning 3.0 P2-02): where it comes from, its status, due and expected
  * and paid dates, source and forecast amounts side by side, what was changed, and the actions that fit it.
  */
-const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, fx, onClose, onAdjust, onEditSource, onPost, payments }) => {
+const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, fx, onClose, onAdjust, onEditSource, onPost, payments, transactions, onToggleAllowanceExclusion, onCloseAllowancePeriod }) => {
   const d = describeOccurrence(o, transactionDate);
   const invoiceHref = invoiceSourceHref(o);
   const tripHref = tripSourceHref(o.bill?.tripId);
   const sign = o.flow === 'in' ? 1 : -1;
-  const isClosed = d.status === 'paid' || d.status === 'skipped' || d.status === 'left out' || d.status === 'resolved without transaction';
+  const isClosed = d.status === 'paid' || d.status === 'skipped' || d.status === 'left out' || d.status === 'resolved without transaction' || d.status === 'closed period';
+  const splitAllocs = o.series?.spendingAllowance?.accountAllocations;
   const account = o.flow === 'move'
     ? `${accountName(o.accountId) ?? 'External'} to ${accountName(o.toAccountId) ?? 'External'}`
-    : accountName(o.accountId) ?? 'No account';
+    : !d.changed.includes('account') && splitAllocs && splitAllocs.length > 1
+      ? splitAllocs.map(a => `${accountName(a.accountId) ?? a.accountId} (${formatCurrency(a.amount, o.currency)})`).join(' + ')
+      : accountName(o.accountId) ?? 'No account';
+  const txById = React.useMemo(
+    () => (transactions ? new Map(transactions.map(t => [t.id, t])) : undefined),
+    [transactions],
+  );
 
   return (
     <SidePanel
       isOpen
       onClose={onClose}
       title={o.merchant || o.description}
-      description={o.invoiceId ? d.sourceLabel : `${d.sourceLabel}, ${d.certainty === 'contractual' ? 'set by the contract or account' : 'planned by you'}`}
+      description={o.invoiceId ? d.sourceLabel : d.certainty === 'estimated' ? `${d.sourceLabel}, estimated by you` : `${d.sourceLabel}, ${d.certainty === 'contractual' ? 'set by the contract or account' : 'planned by you'}`}
       footer={
         <div className="flex flex-wrap gap-2">
-          {onPost && !isClosed && !o.isReadOnly && <Button onPress={() => onPost(o)}>Post payment</Button>}
-          <Button variant="secondary" onPress={() => onAdjust(o)}>Adjust in forecast</Button>
-          {onEditSource && !o.isReadOnly && <Button variant="ghost" onPress={() => onEditSource(o)}>{o.source === 'recurring' ? 'Edit series' : 'Edit bill'}</Button>}
+          {onPost && !isClosed && !o.isReadOnly && !d.allowance && <Button onPress={() => onPost(o)}>Post payment</Button>}
+          {d.allowance && !isClosed && onCloseAllowancePeriod && <Button variant="secondary" onPress={() => onCloseAllowancePeriod(o)}>Close period</Button>}
+          <Button variant={d.allowance ? 'primary' : 'secondary'} onPress={() => onAdjust(o)}>Adjust in forecast</Button>
+          {onEditSource && !o.isReadOnly && <Button variant="ghost" onPress={() => onEditSource(o)}>{d.allowance ? 'Edit allowance' : o.source === 'recurring' ? 'Edit series' : 'Edit bill'}</Button>}
           {invoiceHref && <Button variant="ghost" onPress={() => { onClose(); openSource(invoiceHref); }}>Open invoice</Button>}
           {tripHref && <Button variant="ghost" onPress={() => { onClose(); openSource(tripHref); }}>Open trip</Button>}
           {d.sourceAccountId && <Button variant="ghost" onPress={() => { onClose(); openSource(`/accounts/${encodeURIComponent(d.sourceAccountId!)}`); }}>Open account</Button>}
@@ -84,6 +96,12 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
     >
       <div className="mb-3 flex flex-wrap gap-1.5">
         <Badge tone={d.status === 'overdue' ? 'attention' : d.status === 'paid' ? 'positive' : 'neutral'}>{d.status[0].toUpperCase() + d.status.slice(1)}</Badge>
+        {d.allowance && <Badge tone="neutral">{d.allowance.mode === 'auto' ? 'Auto-reconciled' : 'Manual estimate'}</Badge>}
+        {d.allowance && d.allowance.overrun > 0 && <Badge tone="negative">Over by <Amount value={d.allowance.overrun} currency={o.currency} /></Badge>}
+        {d.allowance?.overlapWarning && <Badge tone="attention">Actual spend overlap</Badge>}
+        {d.allowance?.lockConflict && <Badge tone="attention">Lock differs from actuals</Badge>}
+        {(d.allowance?.collisionAllowanceIds.length ?? 0) > 0 && <Badge tone="attention">Shared category overlap</Badge>}
+        {d.allowance?.cardFundedWarning && <Badge tone="attention">Card spend separate</Badge>}
         {d.certainty === 'conditional' && <Badge tone="attention">Conditional income</Badge>}
         {(o.bill?.fixedPaymentDate || o.series?.fixedPaymentDate) && <Badge tone="neutral">Fixed date for suggestions</Badge>}
         {d.changed.length > 0 && <Badge tone="neutral">Changed in forecast</Badge>}
@@ -92,9 +110,18 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
 
       <dl className="divide-y divide-line">
         {d.incomeKind && <Row label="Income type">{INCOME_LABELS[d.incomeKind]}</Row>}
-        <Row label={d.changed.includes('amount') ? 'Expected (your change)' : 'Expected'}><Amount value={sign * d.expectedAmount} currency={o.currency} /></Row>
+        {d.allowance && (
+          <Row label="Allowance period">{shortDay(d.allowance.periodStart)} – {shortDay(d.allowance.periodEnd)}</Row>
+        )}
+        <Row label={d.changed.includes('amount') ? 'Expected (your change)' : d.allowance ? 'Remaining estimate' : 'Expected'}><Amount value={sign * d.expectedAmount} currency={o.currency} /></Row>
         {(d.changed.includes('amount') || d.sourceAmount !== d.expectedAmount) && <Row label="From the source"><Amount value={sign * d.sourceAmount} currency={o.currency} /></Row>}
-        {d.paidAmount > 0 && <Row label="Already paid"><Amount value={d.paidAmount} currency={o.currency} /></Row>}
+        {d.allowance && (
+          <>
+            <Row label="Eligible booked spend"><Amount value={d.allowance.actualSpent} currency={o.currency} /></Row>
+            {d.allowance.pendingAmount > 0 && <Row label="Pending authorizations"><Amount value={d.allowance.pendingAmount} currency={o.currency} /></Row>}
+          </>
+        )}
+        {!d.allowance && d.paidAmount > 0 && <Row label="Already paid"><Amount value={d.paidAmount} currency={o.currency} /></Row>}
         {d.principal !== undefined && d.interest !== undefined && (
           <Row label="Principal / interest"><Amount value={d.principal} currency={o.currency} /> / <Amount value={d.interest} currency={o.currency} /></Row>
         )}
@@ -106,6 +133,97 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
         <ForecastRateRows fx={fx} />
         {balanceAfter !== undefined && !isClosed && <Row label="Balance after (selected accounts)"><Amount value={balanceAfter} currency={getMainCurrency()} /></Row>}
       </dl>
+
+      {d.allowance?.overlapWarning && (
+        <p className="type-caption mt-3 text-attention-text">
+          Eligible spending occurred in this period. Manual mode preserves your full estimate; reduce the amount or close the period if this spending replaces the rest.
+        </p>
+      )}
+      {d.allowance?.lockConflict && (
+        <p className="type-caption mt-2 text-attention-text">
+          Your manual override (<Amount value={d.allowance.remainingEstimate} currency={o.currency} />) differs from the auto-reconciled remainder (<Amount value={d.allowance.autoSuggestedRemaining} currency={o.currency} />). Reset under Adjust in forecast to use the automatic remainder.
+        </p>
+      )}
+      {(d.allowance?.collisionAllowanceIds.length ?? 0) > 0 && (
+        <p className="type-caption mt-2 text-attention-text">
+          Another spending allowance shares eligible categories or accounts. Each transaction is counted once so spending is never double-counted.
+        </p>
+      )}
+      {d.allowance?.cardFundedWarning && (
+        <p className="type-caption mt-2 text-muted">
+          Credit card spending in this category is tracked separately and does not offset this cash-funded allowance.
+        </p>
+      )}
+      {d.allowance && d.allowance.currencyMismatchCount > 0 && (
+        <p className="type-caption mt-2 text-muted">
+          {d.allowance.currencyMismatchCount} transaction(s) in another currency were excluded from this {o.currency} allowance.
+        </p>
+      )}
+      {d.allowance && txById && (d.allowance.evidenceTxIds.length > 0 || d.allowance.excludedTxIds.length > 0 || d.allowance.pendingTxIds.length > 0) && (
+        <section className="mt-4" aria-label="Allowance spending evidence">
+          {d.allowance.evidenceTxIds.length > 0 && (
+            <>
+              <h3 className="type-caption text-muted">Eligible booked activity</h3>
+              <ul className="divide-y divide-line">
+                {d.allowance.evidenceTxIds.map(id => {
+                  const tx = txById.get(id);
+                  if (!tx) return null;
+                  return (
+                    <li key={id} className="flex items-center justify-between gap-3 py-2">
+                      <span className="type-body min-w-0 truncate text-ink">{shortDay(tx.date)} · {tx.merchant || tx.description}</span>
+                      <span className="flex items-center gap-2">
+                        <Amount value={tx.amount} currency={tx.currency} />
+                        {onToggleAllowanceExclusion && o.series && (
+                          <Button size="sm" variant="ghost" onPress={() => onToggleAllowanceExclusion(o.series!, id)}>Exclude</Button>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+          {d.allowance.excludedTxIds.length > 0 && (
+            <>
+              <h3 className="type-caption mt-3 text-muted">Excluded from allowance</h3>
+              <ul className="divide-y divide-line">
+                {d.allowance.excludedTxIds.map(id => {
+                  const tx = txById.get(id);
+                  if (!tx) return null;
+                  return (
+                    <li key={id} className="flex items-center justify-between gap-3 py-2">
+                      <span className="type-body min-w-0 truncate text-muted">{shortDay(tx.date)} · {tx.merchant || tx.description}</span>
+                      <span className="flex items-center gap-2">
+                        <Amount value={tx.amount} currency={tx.currency} />
+                        {onToggleAllowanceExclusion && o.series && (
+                          <Button size="sm" variant="secondary" onPress={() => onToggleAllowanceExclusion(o.series!, id)}>Include</Button>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+          {d.allowance.pendingTxIds.length > 0 && (
+            <>
+              <h3 className="type-caption mt-3 text-muted">Pending authorizations (evidence only)</h3>
+              <ul className="divide-y divide-line">
+                {d.allowance.pendingTxIds.map(id => {
+                  const tx = txById.get(id);
+                  if (!tx) return null;
+                  return (
+                    <li key={id} className="flex items-center justify-between gap-3 py-2">
+                      <span className="type-body min-w-0 truncate text-muted">{shortDay(tx.date)} · {tx.merchant || tx.description}</span>
+                      <Amount value={tx.amount} currency={tx.currency} />
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+        </section>
+      )}
 
       {!isClosed && d.reopeningReason && <p className="type-caption mt-3 text-muted">{d.reopeningReason}</p>}
       {d.missingPaymentCount > 0 && (

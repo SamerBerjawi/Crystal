@@ -91,6 +91,26 @@ export const recurringTransactionSchema = z.object({
     amount: finiteNumberSchema,
     frequency: z.string(),
     startDate: dateString,
+    spendingAllowance: z.object({
+        kind: z.literal('allowance'),
+        mode: z.enum(['manual', 'auto']),
+        accountAllocations: z.array(z.object({
+            accountId: nonEmptyId,
+            amount: finiteNumberSchema.refine(val => val >= 0, { message: 'allocation amount must be non-negative' }),
+        })).optional(),
+        eligibleAccountIds: z.array(z.string()).optional(),
+        eligibleCategories: z.array(z.string()).optional(),
+        excludedTransactionIds: z.array(z.string()).optional(),
+        carryPolicy: z.enum(['none', 'carry-unused']).optional(),
+        seasonalAmounts: z.array(z.object({
+            id: nonEmptyId,
+            fromDate: dateString,
+            toDate: dateString,
+            amount: finiteNumberSchema.refine(val => val >= 0, { message: 'seasonal amount must be non-negative' }),
+            label: z.string().optional(),
+        })).optional(),
+        originBudgetCategory: z.string().optional(),
+    }).passthrough().optional(),
 }).passthrough();
 
 const entityRecordSchema = z.record(z.string(), z.any());
@@ -123,6 +143,7 @@ export const preferencesSchema = z.object({
     ignoredTransferMatches: z.array(z.string()).optional(),
     dismissedBillNotifications: z.array(z.string()).optional(),
     dismissedInsights: z.array(z.string()).optional(),
+    dismissedAllowanceSuggestions: z.array(z.string()).optional(),
     activeGoalIds: z.array(z.string()).optional(),
     knownGoalIds: z.array(z.string()).optional(),
     hiddenMerchants: z.array(z.string()).optional(),

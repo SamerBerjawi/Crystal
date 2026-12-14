@@ -14,9 +14,12 @@ import ForecastList from '../components/ForecastList';
 import GoalScenarioModal from '../components/GoalScenarioModal';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import EventDetailSheet, { GoalEventDetailSheet } from '../components/EventDetailSheet';
-import { withOverride } from '../utils/occurrenceOverrides';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
+import SpendingAllowanceModal from '../components/SpendingAllowanceModal';
+import SpendingAllowancePanel from '../components/SpendingAllowancePanel';
+import { applyOccurrenceAction, withOverride } from '../utils/occurrenceOverrides';
+import { isSpendingAllowance } from '../utils/spendingAllowances';
 import { Button, IconButton } from '../components/ui/Actions';
 import { AmountInput, Switch } from '../components/ui/Fields';
 import Icon from '../components/ui/Icon';
@@ -65,7 +68,7 @@ const Forecasting: React.FC = () => {
     [preferences.currency, preferences.conversionRates]);
   const {
     recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides,
-    saveRecurringTransaction, saveRecurringOverride, deleteRecurringOverride, saveBillPayment, deleteBillPayment,
+    saveRecurringTransaction, deleteRecurringTransaction, saveRecurringOverride, deleteRecurringOverride, saveBillPayment, deleteBillPayment,
   } = useScheduleContext();
   const isPhone = useIsMobile();
 
@@ -92,6 +95,9 @@ const Forecasting: React.FC = () => {
   const [formDate, setFormDate] = useState<string | undefined>();
   const [editingGoal, setEditingGoal] = useState<FinancialGoal | null>(null);
   const [assumptions, setAssumptions] = useState<Assumptions>(NO_ASSUMPTIONS);
+  const [showAllowances, setShowAllowances] = useState(false);
+  const [editingAllowance, setEditingAllowance] = useState<RecurringTransaction | null>(null);
+  const [allowanceModalOpen, setAllowanceModalOpen] = useState(false);
 
   useEffect(() => setRange(rangeFromDuration(preferences.defaultForecastPeriod)), [preferences.defaultForecastPeriod]);
 
@@ -111,10 +117,10 @@ const Forecasting: React.FC = () => {
 
   const projection = useMemo(() => {
     return forecastFromData(
-      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
+      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
       selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
     );
-  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions, convert]);
+  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions, convert]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
   const isWeekly = projection.days.length > WEEKLY_AFTER_DAYS;
@@ -288,7 +294,7 @@ const Forecasting: React.FC = () => {
     if (!pendingMove || !occurrence || !series) return undefined;
     const { toDate } = pendingMove;
     const run = (recurring: RecurringTransaction[], overrides = recurringTransactionOverrides) => projectionImpact(projection, forecastFromData(
-      { recurring, overrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
+      { recurring, overrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
       selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
     ));
     const others = recurringTransactions.filter(rt => rt.id !== series.id);
@@ -361,10 +367,40 @@ const Forecasting: React.FC = () => {
 
   const editSeries = () => {
     if (editChoice) {
-      setEditingRecurring(seriesOf(editChoice) ?? null);
-      setFormMode('recurring');
+      const target = seriesOf(editChoice) ?? null;
+      if (target && isSpendingAllowance(target)) {
+        setEditingAllowance(target);
+        setAllowanceModalOpen(true);
+      } else {
+        setEditingRecurring(target);
+        setFormMode('recurring');
+      }
     }
     setEditChoice(null);
+  };
+
+  const toggleAllowanceExclusion = (series: RecurringTransaction, txId: string) => {
+    const current = series.spendingAllowance?.excludedTransactionIds ?? [];
+    const exists = current.includes(txId);
+    const nextIds = exists ? current.filter(id => id !== txId) : [...current, txId];
+    saveRecurringTransaction({
+      ...series,
+      spendingAllowance: {
+        ...(series.spendingAllowance ?? { kind: 'allowance', mode: 'manual' }),
+        excludedTransactionIds: nextIds.length ? nextIds : undefined,
+      },
+    });
+    toast.success(exists ? 'Transaction included in allowance' : 'Transaction excluded from allowance');
+  };
+
+  const closeAllowancePeriod = (o: Occurrence) => {
+    const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === o.sourceId && item.originalDate === o.originalDate);
+    const source = o.sourceValues ?? { amount: o.originalAmount ?? o.amount, date: o.date, accountId: o.accountId };
+    const result = applyOccurrenceAction(existing, { sourceId: o.sourceId, originalDate: o.originalDate, source }, { type: 'close' }, new Date(), existing?.revision ?? 0);
+    if (result.ok === false) { toast.error(result.conflict); return; }
+    if (result.override) saveRecurringOverride(result.override);
+    else deleteRecurringOverride(o.sourceId, o.originalDate);
+    toast.success('Allowance period closed');
   };
 
   const editFuture = () => {
@@ -570,8 +606,32 @@ const Forecasting: React.FC = () => {
       <PageHeader
         title="Forecast"
         stats={pageStats}
-        actions={<Button icon="add-01" onPress={() => { setFormDate(undefined); setFormMode('one-time'); }}>Plan item</Button>}
+        actions={
+          <>
+            <Button variant="secondary" icon="wallet-02" onPress={() => setShowAllowances(prev => !prev)}>
+              {showAllowances ? 'Hide allowances' : 'Spending allowances'}
+            </Button>
+            <Button icon="add-01" onPress={() => { setFormDate(undefined); setFormMode('one-time'); }}>Plan item</Button>
+          </>
+        }
       />
+
+      {showAllowances && (
+        <SpendingAllowancePanel
+          accounts={accounts}
+          transactions={transactions}
+          expenseCategories={expenseCategories}
+          recurringTransactions={recurringTransactions}
+          recurringTransactionOverrides={recurringTransactionOverrides}
+          billsAndPayments={allBills}
+          invoices={invoices}
+          loanPaymentOverrides={loanPaymentOverrides}
+          onSaveSeries={saveRecurringTransaction}
+          onDeleteSeries={deleteRecurringTransaction}
+          onSaveOverride={saveRecurringOverride}
+          onDeleteOverride={deleteRecurringOverride}
+        />
+      )}
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap items-end gap-2 max-sm:w-full">
@@ -919,9 +979,12 @@ const Forecasting: React.FC = () => {
           transactionDate={id => transactionDates.get(id)}
           balanceAfter={detailEvent.balanceAfter}
           fx={detailEvent.fx}
+          transactions={transactions}
           onClose={() => setDetailEvent(null)}
           onAdjust={o => { setDetailEvent(null); setOverrideItem(o); }}
           onEditSource={() => { const event = detailEvent; setDetailEvent(null); editEvent(event); }}
+          onToggleAllowanceExclusion={toggleAllowanceExclusion}
+          onCloseAllowancePeriod={o => { setDetailEvent(null); closeAllowancePeriod(o); }}
         />
       )}
 
@@ -967,7 +1030,7 @@ const Forecasting: React.FC = () => {
           onSave={saveRecurringOverride}
           onDelete={deleteRecurringOverride}
           preview={draft => projectionImpact(projection, forecastFromData(
-            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
+            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
             selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
           ))}
         />
@@ -995,10 +1058,21 @@ const Forecasting: React.FC = () => {
           initialDate={formDate}
           previewSeries={editingRecurring && selectedAccounts.length ? draft => previewSeriesEdit(
             recurringTransactions, draft, pendingEndedRecurring, projection, recurring => forecastFromData(
-              { recurring, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
+              { recurring, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
               selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
             ),
           ) : undefined}
+        />
+      )}
+
+      {allowanceModalOpen && (
+        <SpendingAllowanceModal
+          onClose={() => { setAllowanceModalOpen(false); setEditingAllowance(null); }}
+          onSave={saveRecurringTransaction}
+          accounts={accounts}
+          expenseCategories={expenseCategories}
+          overrides={recurringTransactionOverrides}
+          allowanceToEdit={editingAllowance}
         />
       )}
 
