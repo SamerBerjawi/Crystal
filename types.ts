@@ -581,6 +581,12 @@ export interface Budget {
   amount: number;
   period: 'monthly'; // For now, only monthly
   currency: Currency;
+  /** Optional month-specific target overrides keyed by month number '1'..'12' (P3-02). */
+  seasonalAmounts?: Record<string, number>;
+  /** Optional analytics tag distinguishing essential vs discretionary spending limits (P3-02). */
+  classification?: 'essential' | 'discretionary';
+  /** Optional per-budget rollover of unused/overspent delta from previous month (P3-02). */
+  rollover?: boolean;
 }
 
 export interface BudgetSuggestion {

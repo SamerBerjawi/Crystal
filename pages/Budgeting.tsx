@@ -3,8 +3,8 @@ import { Button as AriaButton } from 'react-aria-components';
 import { toast } from 'sonner';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { Budget, Category, Transaction, Account, AppPreferences } from '../types';
-import { LIQUID_ACCOUNT_TYPES, QUICK_CREATE_BUDGET_OPTIONS } from '../constants';
-import { formatCurrency, convertToMain, getMainCurrency } from '../utils';
+import { QUICK_CREATE_BUDGET_OPTIONS } from '../constants';
+import { formatCurrency, convertToMain, getMainCurrency, round2 } from '../utils';
 import BudgetModal from '../components/BudgetModal';
 import BudgetRow from '../components/BudgetRow';
 import QuickBudgetPreviewModal from '../components/QuickBudgetPreviewModal';
@@ -17,24 +17,31 @@ import { Menu, type MenuAction } from '../components/ui/Menu';
 import Icon from '../components/ui/Icon';
 import { Amount } from '../components/ui/Money';
 import { ConfirmDialog } from '../components/ui/Overlays';
+import { MultiSelect, type PickerOption } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { useAccountsContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
-import { useBudgetsContext, useCategoryContext } from '../contexts/FinancialDataContext';
+import { useBudgetsContext, useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { buildOccurrences, makeConverter } from '../utils/scheduleModel';
 import {
   allocation,
-  autofillPlan,
+  annualBudgetPlan,
+  applyBudgetRollover,
   averageMonthlySpend,
   budgetAccountIds,
   budgetLines,
   budgetSuggestions,
   dailyAllowance,
+  FORECAST_MIN_DAYS,
   forecastMonthEnd,
   monthBounds,
   monthOf,
   monthPace,
+  scheduledCategoryContext,
   sortLines,
   spendByCategory,
+  spendByCategoryAndAccount,
+  summarize,
   unbudgeted,
   type LineSort,
 } from '../utils/budgetModel';
@@ -50,7 +57,9 @@ interface BudgetingProps {
 }
 
 type Filter = 'all' | 'attention' | 'none';
+type BudgetView = 'monthly' | 'annual';
 
+const VIEWS = [{ id: 'monthly', label: 'Monthly' }, { id: 'annual', label: 'Annual' }];
 const FILTERS = [{ id: 'all', label: 'All' }, { id: 'attention', label: 'Near or over' }, { id: 'none', label: 'No cap' }];
 const SORTS = [{ id: 'used', label: '% used' }, { id: 'left', label: 'Left' }, { id: 'name', label: 'A–Z' }];
 
@@ -68,6 +77,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const contextTransactions = useTransactionsContext();
   const contextAccounts = useAccountsContext();
   const contextPreferences = usePreferencesContext();
+  const contextSchedule = useScheduleContext();
 
   const budgets = propsBudgets || contextBudgets.budgets;
   const transactions = propsTransactions || contextTransactions.transactions;
@@ -78,7 +88,10 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const preferences = propsPreferences || contextPreferences.preferences;
 
   const today = useLocalDate();
+  const [view, setView] = useState<BudgetView>('monthly');
   const [currentDate, setCurrentDate] = useState(today);
+  const [selectedYear, setSelectedYear] = useState(today.getFullYear());
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBudget, setEditingBudget] = useState<Budget | null>(null);
   const [categoryNameToCreate, setCategoryNameToCreate] = useState<string | undefined>();
@@ -97,8 +110,26 @@ const Budgeting: React.FC<BudgetingProps> = ({
     });
   };
 
-  const accountIds = useMemo(() => budgetAccountIds(accounts), [accounts]);
+  const allBudgetAccountIds = useMemo(() => budgetAccountIds(accounts), [accounts]);
+  const eligibleBudgetAccounts = useMemo(
+    () => accounts.filter(a => allBudgetAccountIds.has(a.id)),
+    [accounts, allBudgetAccountIds],
+  );
+  const accountOptions = useMemo<PickerOption[]>(
+    () => eligibleBudgetAccounts.map(a => ({ id: a.id, label: a.name, description: a.type })),
+    [eligibleBudgetAccounts],
+  );
+  const accountIds = useMemo(
+    () => (selectedAccountIds.length > 0 ? new Set(selectedAccountIds.filter(id => allBudgetAccountIds.has(id))) : allBudgetAccountIds),
+    [selectedAccountIds, allBudgetAccountIds],
+  );
+  const accountNameById = useMemo(() => new Map(accounts.map(a => [a.id, a.name])), [accounts]);
   const currentMonth = useMemo(() => monthOf(currentDate), [currentDate]);
+  const mainCurrency = getMainCurrency();
+  const convert = useMemo(
+    () => makeConverter(mainCurrency, preferences.conversionRates),
+    [mainCurrency, preferences.conversionRates],
+  );
 
   const handleApplyBatchBudgets = (drafts: (Omit<Budget, 'id'> & { id?: string })[]) => {
     drafts.forEach(draft => saveBudget(draft));
@@ -110,24 +141,37 @@ const Budgeting: React.FC<BudgetingProps> = ({
     return [...QUICK_CREATE_BUDGET_OPTIONS].sort((a, b) => Number(b.value === preferred) - Number(a.value === preferred));
   }, [preferences.defaultQuickCreatePeriod]);
 
+  const currentBounds = useMemo(() => monthBounds(currentMonth), [currentMonth]);
   const spendMap = useMemo(
     () =>
-      spendByCategory(transactions, monthBounds(currentMonth), {
+      spendByCategory(transactions, currentBounds, {
         accountIds,
         categories: expenseCategories,
         convert: convertToMain,
       }),
-    [transactions, currentMonth, accountIds, expenseCategories]
+    [transactions, currentBounds, accountIds, expenseCategories]
+  );
+  const spendByAcctMap = useMemo(
+    () =>
+      spendByCategoryAndAccount(transactions, currentBounds, {
+        accountIds,
+        categories: expenseCategories,
+        convert: convertToMain,
+      }),
+    [transactions, currentBounds, accountIds, expenseCategories]
   );
 
   // What each category usually comes to in a month, over up to the six months before this one. It needs a month and a half of history to mean anything.
-  const usualMap = useMemo(() => {
-    if (transactions.length === 0) return new Map<string, number>();
+  const hasSufficientHistory = useMemo(() => {
+    if (transactions.length === 0) return false;
     const earliest = transactions.reduce((min, tx) => (tx.date < min ? tx.date : min), transactions[0].date).slice(0, 10);
-    const monthStart = monthBounds(currentMonth).from;
-    if ((new Date(monthStart).getTime() - new Date(earliest).getTime()) / 86400000 < 45) return new Map<string, number>();
+    return (new Date(currentBounds.from).getTime() - new Date(earliest).getTime()) / 86400000 >= 45;
+  }, [transactions, currentBounds.from]);
+
+  const usualMap = useMemo(() => {
+    if (!hasSufficientHistory) return new Map<string, number>();
     return averageMonthlySpend(transactions, currentMonth, 6, { accountIds, categories: expenseCategories, convert: convertToMain });
-  }, [transactions, currentMonth, accountIds, expenseCategories]);
+  }, [hasSufficientHistory, transactions, currentMonth, accountIds, expenseCategories]);
 
   const prevMonthSpendMap = useMemo(() => {
     const prevDate = new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1);
@@ -159,39 +203,102 @@ const Budgeting: React.FC<BudgetingProps> = ({
     return result;
   }, [transactions, currentDate, accountIds, expenseCategories]);
 
-  const effectiveBudgets = useMemo(() => {
-    if (!rolloverEnabled) return budgets;
-    return budgets.map(b => {
-      const baseLimit = convertToMain(b.amount, b.currency || getMainCurrency());
-      const prevSpent = prevMonthSpendMap.get(b.categoryName) ?? 0;
-      const rolloverDelta = baseLimit - prevSpent;
-      const rolledAmount = Math.max(0, baseLimit + rolloverDelta);
-      return { ...b, amount: rolledAmount, currency: getMainCurrency() };
-    });
-  }, [budgets, rolloverEnabled, prevMonthSpendMap]);
+  const rolloverResults = useMemo(
+    () =>
+      applyBudgetRollover(
+        budgets,
+        prevMonthSpendMap,
+        currentMonth,
+        (amount, currency) => convertToMain(amount, currency || mainCurrency),
+        rolloverEnabled,
+        mainCurrency,
+      ),
+    [budgets, prevMonthSpendMap, currentMonth, rolloverEnabled, mainCurrency],
+  );
+  const rolloverByBudgetId = useMemo(
+    () => new Map(rolloverResults.map(r => [r.budget.id, r])),
+    [rolloverResults],
+  );
+  const effectiveBudgets = useMemo(() => rolloverResults.map(r => r.budget), [rolloverResults]);
 
-  const { totalBudgeted, totalSpent } = useMemo(() => {
-    let spent = 0;
-    for (const amount of spendMap.values()) spent += amount;
-    return {
-      totalBudgeted: effectiveBudgets.reduce((sum, b) => sum + convertToMain(b.amount, b.currency || getMainCurrency()), 0),
-      totalSpent: spent,
-    };
-  }, [spendMap, effectiveBudgets]);
-
-  const totalRemaining = totalBudgeted - totalSpent;
-  const overallProgress = totalBudgeted > 0 ? (totalSpent / totalBudgeted) * 100 : 0;
   const monthName = currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
-
   const pace = monthPace(currentMonth, today);
-  const dailySafeSpend = dailyAllowance(totalRemaining, pace);
-  const projectedMonthEnd = useMemo(() => forecastMonthEnd(totalSpent, pace), [totalSpent, pace]);
 
   const lines = useMemo(
-    () => budgetLines(effectiveBudgets, spendMap, (amount, currency) => convertToMain(amount, currency || getMainCurrency()), pace),
-    [effectiveBudgets, spendMap, pace.when, pace.elapsedPct]
+    () => budgetLines(effectiveBudgets, spendMap, (amount, currency) => convertToMain(amount, currency || mainCurrency), pace),
+    [effectiveBudgets, spendMap, mainCurrency, pace.when, pace.elapsedPct]
   );
-  const counts = useMemo(() => lines.reduce((total, line) => ({ ...total, [line.status]: total[line.status] + 1 }), { over: 0, near: 0, ahead: 0, ok: 0 }), [lines]);
+  const budgetSummary = useMemo(() => summarize(lines, spendMap), [lines, spendMap]);
+  const totalBudgeted = budgetSummary.budgeted;
+  const totalSpent = round2(budgetSummary.spent + budgetSummary.outside);
+  const totalRemaining = budgetSummary.remaining;
+  const overallProgress = budgetSummary.pct;
+  const dailySafeSpend = dailyAllowance(totalRemaining, pace);
+
+  // Read-only scheduled expense context for Budget month-end pace (P3-02): separates fixed recurring bills from variable daily spend.
+  const scheduledContext = useMemo(() => {
+    const from = new Date(currentMonth.year, currentMonth.month, 1);
+    const to = new Date(currentMonth.year, currentMonth.month + 1, 0);
+    const occs = buildOccurrences({
+      recurring: contextSchedule.recurringTransactions,
+      overrides: contextSchedule.recurringTransactionOverrides,
+      bills: contextSchedule.billsAndPayments,
+      accounts,
+      transactions,
+      loanPaymentOverrides: contextSchedule.loanPaymentOverrides,
+      from,
+      to,
+      today,
+      includeSynthetic: false,
+    });
+    const budgetedNames = new Set(budgets.map(b => b.categoryName));
+    return scheduledCategoryContext(occs, currentBounds, expenseCategories, convert, budgetedNames);
+  }, [
+    currentMonth,
+    currentBounds,
+    contextSchedule.recurringTransactions,
+    contextSchedule.recurringTransactionOverrides,
+    contextSchedule.billsAndPayments,
+    contextSchedule.loanPaymentOverrides,
+    accounts,
+    transactions,
+    today,
+    budgets,
+    expenseCategories,
+    convert,
+  ]);
+
+  const projectedMonthEnd = useMemo(
+    () => forecastMonthEnd(budgetSummary.spent, pace, scheduledContext.budgetedTotal),
+    [budgetSummary.spent, pace, scheduledContext.budgetedTotal],
+  );
+
+  const essentialTotals = useMemo(() => {
+    let essential = 0;
+    let discretionary = 0;
+    for (const line of lines) {
+      if (line.budget.classification === 'essential') essential += line.limit;
+      else if (line.budget.classification === 'discretionary') discretionary += line.limit;
+    }
+    return { essential: round2(essential), discretionary: round2(discretionary) };
+  }, [lines]);
+
+  const annualPlan = useMemo(
+    () =>
+      annualBudgetPlan(
+        selectedYear,
+        budgets,
+        transactions,
+        accounts,
+        expenseCategories,
+        convert,
+        today,
+        { accountIds },
+      ),
+    [selectedYear, budgets, transactions, accounts, expenseCategories, convert, today, accountIds],
+  );
+
+  const counts = budgetSummary.counts;
   const shares = useMemo(() => allocation(lines), [lines]);
   const suggestions = useMemo(() => {
     const avg3m = averageMonthlySpend(transactions, monthOf(today), 3, {
@@ -269,11 +376,17 @@ const Budgeting: React.FC<BudgetingProps> = ({
     setCategoryNameToCreate(undefined);
   };
 
-  const pageStats: PageStat[] = [
-    { label: 'Budgeted this month', icon: 'pie-chart-01', value: totalBudgeted, format: 'money' },
-    { label: 'Spent so far', icon: 'money-send-01', value: totalSpent, format: 'money' },
-    { label: 'Left to spend', icon: 'piggy-bank', value: totalRemaining, format: 'money' },
-  ];
+  const pageStats: PageStat[] = view === 'annual'
+    ? [
+        { label: `Planned (${selectedYear})`, icon: 'pie-chart-01', value: annualPlan.totals.planned, format: 'money' },
+        { label: `Actual (${selectedYear})`, icon: 'money-send-01', value: annualPlan.totals.actual, format: 'money' },
+        { label: 'Unbudgeted spend', icon: 'alert-02', value: annualPlan.totals.unbudgeted, format: 'money' },
+      ]
+    : [
+        { label: 'Budgeted this month', icon: 'pie-chart-01', value: totalBudgeted, format: 'money' },
+        { label: 'Spent in budgets', icon: 'money-send-01', value: budgetSummary.spent, format: 'money' },
+        { label: 'Left to spend', icon: 'piggy-bank', value: totalRemaining, format: 'money' },
+      ];
 
   const ringTone = overallProgress > 100 ? 'loss' : overallProgress >= 85 ? 'amber' : 'pine';
 
@@ -295,56 +408,191 @@ const Budgeting: React.FC<BudgetingProps> = ({
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1">
-          <IconButton icon="arrow-left-01" label="Previous month" onPress={() => handleMonthChange(-1)} />
-          <Menu
-            title="Jump to month"
-            placement="bottom start"
-            trigger={
-              <AriaButton
-                className="group flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] px-2.5 py-1 text-left outline-none transition-colors hover:bg-inset focus-visible:outline-2 focus-visible:outline-focus"
-                aria-label="Select month"
-              >
-                <h2 className="type-card-title text-ink" aria-live="polite">{monthName}</h2>
-                <Icon name="arrow-down-01" size={16} className="text-muted transition-transform group-hover:text-ink" />
-              </AriaButton>
-            }
-            items={monthPickerItems}
-          />
-          <IconButton icon="arrow-right-01" label="Next month" onPress={() => handleMonthChange(1)} />
-          {pace.when !== 'current' && <Button variant="ghost" onPress={() => setCurrentDate(today)}>This month</Button>}
+        <div className="flex flex-wrap items-center gap-3">
+          <SegmentedControl items={VIEWS} activeId={view} onChange={id => setView(id as BudgetView)} />
+          {view === 'monthly' ? (
+            <div className="flex items-center gap-1">
+              <IconButton icon="arrow-left-01" label="Previous month" onPress={() => handleMonthChange(-1)} />
+              <Menu
+                title="Jump to month"
+                placement="bottom start"
+                trigger={
+                  <AriaButton
+                    className="group flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] px-2.5 py-1 text-left outline-none transition-colors hover:bg-inset focus-visible:outline-2 focus-visible:outline-focus"
+                    aria-label="Select month"
+                  >
+                    <h2 className="type-card-title text-ink" aria-live="polite">{monthName}</h2>
+                    <Icon name="arrow-down-01" size={16} className="text-muted transition-transform group-hover:text-ink" />
+                  </AriaButton>
+                }
+                items={monthPickerItems}
+              />
+              <IconButton icon="arrow-right-01" label="Next month" onPress={() => handleMonthChange(1)} />
+              {pace.when !== 'current' && <Button variant="ghost" onPress={() => setCurrentDate(today)}>This month</Button>}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1">
+              <IconButton icon="arrow-left-01" label="Previous year" onPress={() => setSelectedYear(y => y - 1)} />
+              <h2 className="type-card-title px-2 text-ink" aria-live="polite">{selectedYear}</h2>
+              <IconButton icon="arrow-right-01" label="Next year" onPress={() => setSelectedYear(y => y + 1)} />
+              {selectedYear !== today.getFullYear() && <Button variant="ghost" onPress={() => setSelectedYear(today.getFullYear())}>This year</Button>}
+            </div>
+          )}
         </div>
-        <Switch isSelected={rolloverEnabled} onChange={setRolloverEnabled}>Roll over last month</Switch>
+        <div className="flex flex-wrap items-center gap-3">
+          {accountOptions.length > 1 && (
+            <div className="w-52 max-sm:w-full">
+              <MultiSelect
+                label="Accounts (analytics)"
+                options={accountOptions}
+                value={selectedAccountIds}
+                onChange={setSelectedAccountIds}
+                placeholder="All budget accounts"
+              />
+            </div>
+          )}
+          {view === 'monthly' && (
+            <Switch isSelected={rolloverEnabled} onChange={setRolloverEnabled}>Roll over last month</Switch>
+          )}
+        </div>
       </div>
 
       <div role="note" aria-label="Budget forecast independence" className="flex items-start gap-2.5 rounded-[var(--radius-lg)] border border-line bg-inset/60 px-4 py-3 text-ink">
         <Icon name="info" size={18} className="mt-0.5 shrink-0 text-muted" />
         <p className="type-caption text-muted">
           <strong className="font-semibold text-ink">Budgets do not affect cash-flow forecasts.</strong>{' '}
-          Budgets track spending limits across your accounts. Month-end pace and suggestions are analytics only, not projected bank debits.
+          Budgets track spending limits across your accounts ({selectedAccountIds.length ? `${selectedAccountIds.length} filtered` : 'personal, joint & card accounts'}). Month-end pace and suggestions are analytics only, not projected bank debits.
         </p>
       </div>
 
+      {view === 'annual' ? (
+        <div className="space-y-6">
+          <section aria-label="Annual budget summary" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <p className="type-caption text-muted">Annual planned limits</p>
+                <p className="type-figure-lg text-ink"><Amount value={annualPlan.totals.planned} currency={mainCurrency} /></p>
+              </div>
+              <div>
+                <p className="type-caption text-muted">Actual budgeted spend</p>
+                <p className="type-figure-lg text-ink"><Amount value={annualPlan.totals.budgetedActual} currency={mainCurrency} /></p>
+              </div>
+              <div>
+                <p className="type-caption text-muted">Essential caps</p>
+                <p className="type-figure-lg text-ink"><Amount value={annualPlan.totals.essentialPlanned} currency={mainCurrency} /></p>
+                <p className="type-caption text-muted">Actual <Amount value={annualPlan.totals.essentialActual} currency={mainCurrency} /></p>
+              </div>
+              <div>
+                <p className="type-caption text-muted">Discretionary caps</p>
+                <p className="type-figure-lg text-ink"><Amount value={annualPlan.totals.discretionaryPlanned} currency={mainCurrency} /></p>
+                <p className="type-caption text-muted">Actual <Amount value={annualPlan.totals.discretionaryActual} currency={mainCurrency} /></p>
+              </div>
+            </div>
+          </section>
+
+          <section aria-label="Monthly breakdown" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
+            <h2 className="type-card-title text-ink">{selectedYear} monthly planner</h2>
+            <p className="type-caption text-muted">Includes seasonal monthly overrides. Select a month to inspect its category breakdown.</p>
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="border-b border-line type-caption text-muted">
+                    <th className="py-2 pr-3 font-medium">Month</th>
+                    <th className="py-2 px-3 text-right font-medium">Planned</th>
+                    <th className="py-2 px-3 text-right font-medium">Budgeted actual</th>
+                    <th className="py-2 px-3 text-right font-medium">Unbudgeted</th>
+                    <th className="py-2 pl-3 text-right font-medium">Variance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {annualPlan.months.map(row => (
+                    <tr
+                      key={row.key}
+                      onClick={() => {
+                        setCurrentDate(new Date(row.month.year, row.month.month, 1));
+                        setView('monthly');
+                      }}
+                      className="cursor-pointer transition-colors hover:bg-inset"
+                    >
+                      <td className="py-2.5 pr-3 type-body-strong text-ink">
+                        <span className="inline-flex items-center gap-2">
+                          {row.label}
+                          {row.isCurrent && <Badge tone="positive">Current</Badge>}
+                          {row.isFuture && <Badge tone="neutral">Future</Badge>}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right type-figure-row text-ink"><Amount value={row.planned} currency={mainCurrency} /></td>
+                      <td className="py-2.5 px-3 text-right type-figure-row text-ink"><Amount value={row.budgetedActual} currency={mainCurrency} /></td>
+                      <td className="py-2.5 px-3 text-right type-figure-row text-muted"><Amount value={row.unbudgeted} currency={mainCurrency} /></td>
+                      <td className={`py-2.5 pl-3 text-right type-figure-row ${row.variance < 0 ? 'text-money-out' : 'text-money-in'}`}>
+                        <Amount value={row.variance} currency={mainCurrency} tone="flow" />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {annualPlan.categories.length > 0 && (
+            <section aria-label="Annual category targets" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
+              <h2 className="type-card-title text-ink">Category annual targets</h2>
+              <ul className="mt-3 divide-y divide-line">
+                {annualPlan.categories.map(row => (
+                  <li key={row.budget.id}>
+                    <button
+                      type="button"
+                      onClick={() => openForm(row.budget)}
+                      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--radius-md)] px-2 py-2.5 text-left transition-colors hover:bg-inset"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="type-body-strong truncate text-ink">{row.categoryName}</span>
+                        {row.classification && <Badge tone="neutral">{row.classification === 'essential' ? 'Essential' : 'Discretionary'}</Badge>}
+                        {row.seasonalMonths > 0 && <Badge tone="neutral">{row.seasonalMonths} seasonal</Badge>}
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <span className="type-figure-row text-ink"><Amount value={row.annualActual} currency={mainCurrency} /></span>
+                        <span className="type-caption text-muted"> / <Amount value={row.annualPlanned} currency={mainCurrency} /></span>
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      ) : (
+        <>
       <section aria-label="Month summary" className="surface-card flex items-center gap-6 rounded-[var(--radius-xl)] p-6 max-sm:flex-col max-sm:items-start max-md:p-5">
         <ProgressRing value={overallProgress} tone={ringTone} label={`${Math.round(overallProgress)}%`} caption="used" />
         <div className="min-w-0">
-          <p className="type-figure-lg text-ink"><Amount value={totalSpent} currency={getMainCurrency()} countUp /> <span className="type-body text-muted">of <Amount value={totalBudgeted} currency={getMainCurrency()} /> budgeted</span></p>
+          <p className="type-figure-lg text-ink">
+            <Amount value={budgetSummary.spent} currency={mainCurrency} countUp />{' '}
+            <span className="type-body text-muted">
+              of <Amount value={totalBudgeted} currency={mainCurrency} /> budgeted
+              {budgetSummary.outside > 0 && <> · <Amount value={budgetSummary.outside} currency={mainCurrency} /> unbudgeted</>}
+            </span>
+          </p>
           <p className="type-body mt-1 text-muted">
             {pace.left > 0
               ? totalRemaining >= 0
-                ? <><Amount value={totalRemaining} currency={getMainCurrency()} /> left for the next {pace.left} {pace.left === 1 ? 'day' : 'days'}, about <Amount value={dailySafeSpend} currency={getMainCurrency()} /> a day.{projectedMonthEnd !== null && <> At this pace, month-end spending will reach <Amount value={projectedMonthEnd} currency={getMainCurrency()} />.</>}</>
-                : <><Amount value={Math.abs(totalRemaining)} currency={getMainCurrency()} /> over budget, with {pace.left} {pace.left === 1 ? 'day' : 'days'} to go.{projectedMonthEnd !== null && <> At this pace, month-end spending will reach <Amount value={projectedMonthEnd} currency={getMainCurrency()} />.</>}</>
+                ? <><Amount value={totalRemaining} currency={mainCurrency} /> left for the next {pace.left} {pace.left === 1 ? 'day' : 'days'}, about <Amount value={dailySafeSpend} currency={mainCurrency} /> a day.{projectedMonthEnd !== null ? <> At this pace (separating fixed scheduled bills), month-end budgeted spend will reach <Amount value={projectedMonthEnd} currency={mainCurrency} />.</> : <> History is incomplete early in the month (under {FORECAST_MIN_DAYS} days elapsed) to project month-end pace.</>}</>
+                : <><Amount value={Math.abs(totalRemaining)} currency={mainCurrency} /> over budget, with {pace.left} {pace.left === 1 ? 'day' : 'days'} to go.{projectedMonthEnd !== null ? <> At this pace (separating fixed scheduled bills), month-end budgeted spend will reach <Amount value={projectedMonthEnd} currency={mainCurrency} />.</> : <> History is incomplete early in the month (under {FORECAST_MIN_DAYS} days elapsed) to project month-end pace.</>}</>
               : totalRemaining >= 0
-                ? <>This month closed with <Amount value={totalRemaining} currency={getMainCurrency()} /> left.</>
-                : <>This month closed <Amount value={Math.abs(totalRemaining)} currency={getMainCurrency()} /> over budget.</>}
+                ? <>This month closed with <Amount value={totalRemaining} currency={mainCurrency} /> left.</>
+                : <>This month closed <Amount value={Math.abs(totalRemaining)} currency={mainCurrency} /> over budget.</>}
           </p>
-          {lines.length > 0 && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {counts.over > 0 && <Badge tone="negative">{counts.over} over</Badge>}
-              {counts.near + counts.ahead > 0 && <Badge tone="attention">{counts.near + counts.ahead} to watch</Badge>}
-              {counts.ok > 0 && <Badge tone="positive">{counts.ok} on track</Badge>}
-            </div>
-          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {counts.over > 0 && <Badge tone="negative">{counts.over} over</Badge>}
+            {counts.near + counts.ahead > 0 && <Badge tone="attention">{counts.near + counts.ahead} to watch</Badge>}
+            {counts.ok > 0 && <Badge tone="positive">{counts.ok} on track</Badge>}
+            {!hasSufficientHistory && <Badge tone="attention">Incomplete spending history (&lt; 45 days)</Badge>}
+            {essentialTotals.essential > 0 && <Badge tone="neutral">Essential: <Amount value={essentialTotals.essential} currency={mainCurrency} /></Badge>}
+            {essentialTotals.discretionary > 0 && <Badge tone="neutral">Discretionary: <Amount value={essentialTotals.discretionary} currency={mainCurrency} /></Badge>}
+            {scheduledContext.budgetedTotal.due > 0 && (
+              <Badge tone="neutral">Scheduled bills left: <Amount value={scheduledContext.budgetedTotal.due} currency={mainCurrency} /></Badge>
+            )}
+          </div>
         </div>
       </section>
 
@@ -402,6 +650,16 @@ const Budgeting: React.FC<BudgetingProps> = ({
             <div className="mt-4 grid gap-x-6 gap-y-1 lg:grid-cols-2">
               {shownLines.map(line => {
                 const category = categoryOf(line.name);
+                const rawBudget = budgets.find(b => b.id === line.budget.id) ?? line.budget;
+                const rolloverInfo = rolloverByBudgetId.get(line.budget.id);
+                const scheduledCat = scheduledContext.byCategory.get(line.name);
+                const expectedEnd = forecastMonthEnd(line.spent, pace, scheduledCat);
+                const acctMap = spendByAcctMap.get(line.name);
+                const accountBreakdown = acctMap && acctMap.size > 1
+                  ? [...acctMap.entries()]
+                    .map(([id, amount]) => ({ name: accountNameById.get(id) ?? id, amount }))
+                    .sort((a, b) => b.amount - a.amount)
+                  : undefined;
                 return (
                   <BudgetRow
                     key={line.budget.id}
@@ -414,13 +672,25 @@ const Budgeting: React.FC<BudgetingProps> = ({
                     status={line.status}
                     pacePct={pace.when === 'current' ? pace.elapsedPct : undefined}
                     usual={usualMap.has(line.name) ? usualMap.get(line.name)! * (pace.when === 'current' ? pace.elapsedPct / 100 : 1) : undefined}
-                    currency={getMainCurrency()}
-                    onPress={() => openForm(line.budget)}
+                    classification={rawBudget.classification}
+                    isSeasonal={rolloverInfo?.hasSeasonalOverride}
+                    rolloverDelta={rolloverInfo?.rolloverApplied ? rolloverInfo.rolloverDelta : undefined}
+                    committedDue={scheduledCat?.due}
+                    expectedMonthEnd={expectedEnd}
+                    accountBreakdown={accountBreakdown}
+                    currency={mainCurrency}
+                    onPress={() => openForm(rawBudget)}
                   />
                 );
               })}
               {uncapped.map(item => {
                 const category = categoryOf(item.name);
+                const acctMap = spendByAcctMap.get(item.name);
+                const accountBreakdown = acctMap && acctMap.size > 1
+                  ? [...acctMap.entries()]
+                    .map(([id, amount]) => ({ name: accountNameById.get(id) ?? id, amount }))
+                    .sort((a, b) => b.amount - a.amount)
+                  : undefined;
                 return (
                   <BudgetRow
                     key={item.name}
@@ -429,7 +699,8 @@ const Budgeting: React.FC<BudgetingProps> = ({
                     color={category?.color}
                     spent={item.spent}
                     usual={usualMap.has(item.name) ? usualMap.get(item.name)! * (pace.when === 'current' ? pace.elapsedPct / 100 : 1) : undefined}
-                    currency={getMainCurrency()}
+                    accountBreakdown={accountBreakdown}
+                    currency={mainCurrency}
                     onPress={() => openForm(undefined, category ? item.name : undefined)}
                   />
                 );
@@ -495,11 +766,12 @@ const Budgeting: React.FC<BudgetingProps> = ({
                           size="sm"
                           onPress={() =>
                             saveBudget({
+                              ...(existing ?? {}),
                               id: existing?.id,
                               categoryId: matchedCat?.id ?? existing?.categoryId,
                               categoryName: suggestion.categoryName,
                               amount: suggestion.suggested,
-                              currency: getMainCurrency(),
+                              currency: mainCurrency,
                               period: 'monthly',
                             })
                           }
@@ -515,6 +787,8 @@ const Budgeting: React.FC<BudgetingProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {isModalOpen && (
         <BudgetModal

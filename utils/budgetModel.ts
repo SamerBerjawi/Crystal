@@ -1,5 +1,6 @@
-import type { Account, Budget, Category, Currency, FinancialGoal, GoalProjectionStatus, Transaction } from '../types';
+import type { Account, Budget, Category, Currency, FinancialGoal, GoalProjectionStatus, RecurringTransaction, Transaction } from '../types';
 import { collectReversedTransactionIds } from './balanceEngine';
+import type { Occurrence } from './scheduleModel';
 import { parseAmount as parseTypedAmount } from './parseAmount';
 import { round2, safeAdd, safeSubtract } from '../utils';
 
@@ -116,22 +117,14 @@ export const parentCategoryName = (name: string, categories: Category[]): string
 export const budgetAccountIds = (accounts: Pick<Account, 'id' | 'type' | 'includeInAnalytics'>[]) =>
   new Set(accounts.filter(a => BUDGET_ACCOUNT_TYPES.includes(a.type) && a.includeInAnalytics !== false).map(a => a.id));
 
-/**
- * Expense spending per top-level category in `[from, to]`, in the display currency. Transfers, balance
- * adjustments, pending authorizations, reversed rows, market adjustments, transactions marked `excludeFromBudget`,
- * and other accounts are left out. A refund (income booked in an expense category) is netted against that category,
- * never below 0. A split counts through its parts (each has its own category); a combined transaction counts once
- * through its parent. Spending in no known category is `Uncategorized`.
- */
-export const spendByCategory = (
+function iterateEligibleCategorySpend(
   transactions: Transaction[],
   range: { from: string; to: string },
   options: { accountIds: Set<string>; categories: Category[]; convert: Convert },
-): Map<string, number> => {
+  onEntry: (kind: 'expense' | 'refund', category: string, accountId: string, amount: number) => void,
+): void {
   const splitParents = new Set(transactions.filter(t => t.isSplitParent).map(t => t.id));
   const reversedIds = collectReversedTransactionIds(transactions);
-  const spend = new Map<string, number>();
-  const refunds = new Map<string, number>();
   for (const t of transactions) {
     const day = t.date.slice(0, 10);
     if (day < range.from || day > range.to) continue;
@@ -150,12 +143,31 @@ export const spendByCategory = (
     const parent = parentCategoryName(t.category, options.categories);
     const amount = Math.abs(options.convert(t.amount, t.currency));
     if (t.type === 'expense') {
-      const key = parent ?? UNCATEGORIZED;
-      spend.set(key, round2(safeAdd(spend.get(key) ?? 0, amount)));
+      onEntry('expense', parent ?? UNCATEGORIZED, t.accountId, amount);
     } else if (t.type === 'income' && parent) {
-      refunds.set(parent, round2(safeAdd(refunds.get(parent) ?? 0, amount)));
+      onEntry('refund', parent, t.accountId, amount);
     }
   }
+}
+
+/**
+ * Expense spending per top-level category in `[from, to]`, in the display currency. Transfers, balance
+ * adjustments, pending authorizations, reversed rows, market adjustments, transactions marked `excludeFromBudget`,
+ * and other accounts are left out. A refund (income booked in an expense category) is netted against that category,
+ * never below 0. A split counts through its parts (each has its own category); a combined transaction counts once
+ * through its parent. Spending in no known category is `Uncategorized`.
+ */
+export const spendByCategory = (
+  transactions: Transaction[],
+  range: { from: string; to: string },
+  options: { accountIds: Set<string>; categories: Category[]; convert: Convert },
+): Map<string, number> => {
+  const spend = new Map<string, number>();
+  const refunds = new Map<string, number>();
+  iterateEligibleCategorySpend(transactions, range, options, (kind, category, _accountId, amount) => {
+    if (kind === 'expense') spend.set(category, round2(safeAdd(spend.get(category) ?? 0, amount)));
+    else refunds.set(category, round2(safeAdd(refunds.get(category) ?? 0, amount)));
+  });
   for (const [name, refunded] of refunds) {
     const spent = spend.get(name);
     if (spent !== undefined) spend.set(name, round2(Math.max(0, safeSubtract(spent, refunded))));
@@ -172,38 +184,14 @@ export const spendByCategoryAndAccount = (
   range: { from: string; to: string },
   options: { accountIds: Set<string>; categories: Category[]; convert: Convert },
 ): Map<string, Map<string, number>> => {
-  const splitParents = new Set(transactions.filter(t => t.isSplitParent).map(t => t.id));
-  const reversedIds = collectReversedTransactionIds(transactions);
   const spend = new Map<string, Map<string, number>>();
   const refunds = new Map<string, Map<string, number>>();
-  for (const t of transactions) {
-    const day = t.date.slice(0, 10);
-    if (day < range.from || day > range.to) continue;
-    if (
-      t.transferId ||
-      t.isBalanceAdjustment ||
-      t.isMarketAdjustment ||
-      t.isSplitParent ||
-      t.excludeFromBudget ||
-      t.isPending ||
-      t.isReversed ||
-      reversedIds.has(t.id)
-    ) continue;
-    if (t.parentTransactionId && !splitParents.has(t.parentTransactionId)) continue;
-    if (!options.accountIds.has(t.accountId)) continue;
-    const parent = parentCategoryName(t.category, options.categories);
-    const amount = Math.abs(options.convert(t.amount, t.currency));
-    if (t.type === 'expense') {
-      const key = parent ?? UNCATEGORIZED;
-      const byAcct = spend.get(key) ?? new Map<string, number>();
-      byAcct.set(t.accountId, round2(safeAdd(byAcct.get(t.accountId) ?? 0, amount)));
-      spend.set(key, byAcct);
-    } else if (t.type === 'income' && parent) {
-      const byAcct = refunds.get(parent) ?? new Map<string, number>();
-      byAcct.set(t.accountId, round2(safeAdd(byAcct.get(t.accountId) ?? 0, amount)));
-      refunds.set(parent, byAcct);
-    }
-  }
+  iterateEligibleCategorySpend(transactions, range, options, (kind, category, accountId, amount) => {
+    const target = kind === 'expense' ? spend : refunds;
+    const byAcct = target.get(category) ?? new Map<string, number>();
+    byAcct.set(accountId, round2(safeAdd(byAcct.get(accountId) ?? 0, amount)));
+    target.set(category, byAcct);
+  });
   for (const [name, refundedByAcct] of refunds) {
     const byAcct = spend.get(name);
     if (!byAcct) continue;
@@ -502,4 +490,368 @@ export const goalViews = (goals: FinancialGoal[], convert: Convert): GoalView[] 
       };
     })
     .sort((a, b) => Number(a.done) - Number(b.done) || b.pct - a.pct);
+};
+
+/* ── Planning 3.0 Budget Experience (P3-02) ─────────────────────────────── */
+
+export const effectiveBudgetAmount = (
+  budget: Pick<Budget, 'amount' | 'seasonalAmounts'>,
+  month: Month,
+): number => {
+  const seasonal = budget.seasonalAmounts?.[String(month.month + 1)];
+  return seasonal !== undefined && Number.isFinite(seasonal) && seasonal >= 0 ? seasonal : budget.amount;
+};
+
+export interface RolloverBudgetResult {
+  budget: Budget;
+  baseLimit: number;
+  rolloverDelta: number;
+  effectiveLimit: number;
+  hasSeasonalOverride: boolean;
+  rolloverApplied: boolean;
+}
+
+/**
+ * Resolves each budget's effective monthly limit in display currency after optional seasonal overrides
+ * and per-budget or global rollover from the previous month. Purely analytics — never affects Forecast.
+ */
+export const applyBudgetRollover = (
+  budgets: Budget[],
+  prevMonthSpend: Map<string, number>,
+  month: Month,
+  convert: Convert,
+  globalRollover = false,
+  displayCurrency?: Currency,
+): RolloverBudgetResult[] => {
+  const prevMonth = shiftMonth(month, -1);
+  const monthKey = String(month.month + 1);
+  return budgets.map(budget => {
+    const seasonal = budget.seasonalAmounts?.[monthKey];
+    const hasSeasonalOverride = seasonal !== undefined && Number.isFinite(seasonal) && seasonal >= 0;
+    const baseLimit = round2(convert(effectiveBudgetAmount(budget, month), budget.currency));
+    const prevLimit = round2(convert(effectiveBudgetAmount(budget, prevMonth), budget.currency));
+    const rolloverApplied = globalRollover || !!budget.rollover;
+    const prevSpent = round2(prevMonthSpend.get(budget.categoryName) ?? 0);
+    const rolloverDelta = rolloverApplied ? round2(safeSubtract(prevLimit, prevSpent)) : 0;
+    const effectiveLimit = round2(Math.max(0, safeAdd(baseLimit, rolloverDelta)));
+    return {
+      budget: {
+        ...budget,
+        amount: effectiveLimit,
+        currency: displayCurrency ?? budget.currency,
+      },
+      baseLimit,
+      rolloverDelta,
+      effectiveLimit,
+      hasSeasonalOverride,
+      rolloverApplied,
+    };
+  });
+};
+
+export interface ScheduledCategoryTotals {
+  paid: number;
+  due: number;
+}
+
+export interface ScheduledCategoryContext {
+  byCategory: Map<string, ScheduledCategoryTotals>;
+  total: ScheduledCategoryTotals;
+  budgetedTotal: ScheduledCategoryTotals;
+}
+
+/**
+ * Read-only scheduled expense context for Budget's month-end pace analytics (P3-02).
+ * Explicitly excludes internal transfers, credit card statement settlements (`source === 'card'` / `cc-pmt-*`),
+ * and loan transfers (`loan-pmt-*`) so category consumption is never summed with card settlements.
+ */
+export const scheduledCategoryContext = (
+  occurrences: readonly Occurrence[],
+  range: { from: string; to: string },
+  categories: Category[],
+  convert: Convert,
+  budgetedCategories?: ReadonlySet<string>,
+): ScheduledCategoryContext => {
+  const byCategory = new Map<string, ScheduledCategoryTotals>();
+  let totalPaid = 0;
+  let totalDue = 0;
+  let budgetedPaid = 0;
+  let budgetedDue = 0;
+
+  for (const o of occurrences) {
+    if (o.date < range.from || o.date > range.to) continue;
+    if (o.status === 'skipped' || o.suppressed) continue;
+    if (
+      o.flow !== 'out' ||
+      o.type === 'transfer' ||
+      o.source === 'card' ||
+      o.sourceId.startsWith('cc-pmt-') ||
+      o.sourceId.startsWith('loan-pmt-')
+    ) continue;
+
+    const category = o.category ? (parentCategoryName(o.category, categories) ?? o.category) : UNCATEGORIZED;
+    const paid = o.status === 'paid'
+      ? round2(convert(o.allocatedAmount ?? o.amount, o.currency))
+      : o.allocatedAmount
+        ? round2(convert(o.allocatedAmount, o.currency))
+        : 0;
+    const due = o.status === 'paid' ? 0 : round2(convert(o.amount, o.currency));
+
+    const cur = byCategory.get(category) ?? { paid: 0, due: 0 };
+    byCategory.set(category, {
+      paid: round2(safeAdd(cur.paid, paid)),
+      due: round2(safeAdd(cur.due, due)),
+    });
+
+    totalPaid = round2(safeAdd(totalPaid, paid));
+    totalDue = round2(safeAdd(totalDue, due));
+    if (!budgetedCategories || budgetedCategories.has(category)) {
+      budgetedPaid = round2(safeAdd(budgetedPaid, paid));
+      budgetedDue = round2(safeAdd(budgetedDue, due));
+    }
+  }
+
+  return {
+    byCategory,
+    total: { paid: totalPaid, due: totalDue },
+    budgetedTotal: { paid: budgetedPaid, due: budgetedDue },
+  };
+};
+
+export interface AnnualBudgetMonthRow {
+  month: Month;
+  key: string;
+  label: string;
+  planned: number;
+  actual: number;
+  budgetedActual: number;
+  unbudgeted: number;
+  variance: number;
+  isFuture: boolean;
+  isCurrent: boolean;
+}
+
+export interface AnnualCategoryRow {
+  budget: Budget;
+  categoryName: string;
+  classification?: 'essential' | 'discretionary';
+  annualPlanned: number;
+  annualActual: number;
+  variance: number;
+  seasonalMonths: number;
+}
+
+export interface AnnualBudgetPlan {
+  year: number;
+  months: AnnualBudgetMonthRow[];
+  categories: AnnualCategoryRow[];
+  totals: {
+    planned: number;
+    actual: number;
+    budgetedActual: number;
+    unbudgeted: number;
+    essentialPlanned: number;
+    essentialActual: number;
+    discretionaryPlanned: number;
+    discretionaryActual: number;
+    unclassifiedPlanned: number;
+    unclassifiedActual: number;
+  };
+}
+
+export const annualBudgetPlan = (
+  year: number,
+  budgets: Budget[],
+  transactions: Transaction[],
+  accounts: Pick<Account, 'id' | 'type' | 'includeInAnalytics'>[],
+  categories: Category[],
+  convert: Convert,
+  today: Date,
+  options?: { accountIds?: Set<string> },
+): AnnualBudgetPlan => {
+  const accountIds = options?.accountIds ?? budgetAccountIds(accounts);
+  const currentMonth = monthOf(today);
+  const months: AnnualBudgetMonthRow[] = [];
+  const catPlanned = new Map<string, number>();
+  const catActual = new Map<string, number>();
+
+  let totalPlanned = 0;
+  let totalActual = 0;
+  let totalBudgetedActual = 0;
+  let totalUnbudgeted = 0;
+
+  for (let m = 0; m < 12; m += 1) {
+    const month: Month = { year, month: m };
+    const bounds = monthBounds(month);
+    const spend = spendByCategory(transactions, bounds, { accountIds, categories, convert });
+    const cmp = compareMonths(month, currentMonth);
+
+    let planned = 0;
+    let budgetedActual = 0;
+    const budgetedNames = new Set<string>();
+    for (const b of budgets) {
+      budgetedNames.add(b.categoryName);
+      const limit = round2(convert(effectiveBudgetAmount(b, month), b.currency));
+      const actual = round2(spend.get(b.categoryName) ?? 0);
+      planned = round2(safeAdd(planned, limit));
+      budgetedActual = round2(safeAdd(budgetedActual, actual));
+      catPlanned.set(b.categoryName, round2(safeAdd(catPlanned.get(b.categoryName) ?? 0, limit)));
+      catActual.set(b.categoryName, round2(safeAdd(catActual.get(b.categoryName) ?? 0, actual)));
+    }
+
+    let unbudgetedSpend = 0;
+    for (const [name, value] of spend) {
+      if (!budgetedNames.has(name)) unbudgetedSpend = round2(safeAdd(unbudgetedSpend, value));
+    }
+    const actual = round2(safeAdd(budgetedActual, unbudgetedSpend));
+    const label = new Date(year, m, 1).toLocaleString('default', { month: 'short' });
+
+    months.push({
+      month,
+      key: `${year}-${pad(m + 1)}`,
+      label,
+      planned,
+      actual,
+      budgetedActual,
+      unbudgeted: unbudgetedSpend,
+      variance: round2(safeSubtract(planned, budgetedActual)),
+      isFuture: cmp > 0,
+      isCurrent: cmp === 0,
+    });
+
+    totalPlanned = round2(safeAdd(totalPlanned, planned));
+    totalActual = round2(safeAdd(totalActual, actual));
+    totalBudgetedActual = round2(safeAdd(totalBudgetedActual, budgetedActual));
+    totalUnbudgeted = round2(safeAdd(totalUnbudgeted, unbudgetedSpend));
+  }
+
+  let essentialPlanned = 0;
+  let essentialActual = 0;
+  let discretionaryPlanned = 0;
+  let discretionaryActual = 0;
+  let unclassifiedPlanned = 0;
+  let unclassifiedActual = 0;
+
+  const categoryRows: AnnualCategoryRow[] = budgets.map(budget => {
+    const annualPlanned = round2(catPlanned.get(budget.categoryName) ?? 0);
+    const annualActual = round2(catActual.get(budget.categoryName) ?? 0);
+    if (budget.classification === 'essential') {
+      essentialPlanned = round2(safeAdd(essentialPlanned, annualPlanned));
+      essentialActual = round2(safeAdd(essentialActual, annualActual));
+    } else if (budget.classification === 'discretionary') {
+      discretionaryPlanned = round2(safeAdd(discretionaryPlanned, annualPlanned));
+      discretionaryActual = round2(safeAdd(discretionaryActual, annualActual));
+    } else {
+      unclassifiedPlanned = round2(safeAdd(unclassifiedPlanned, annualPlanned));
+      unclassifiedActual = round2(safeAdd(unclassifiedActual, annualActual));
+    }
+    const seasonalMonths = Object.values(budget.seasonalAmounts ?? {}).filter(v => Number.isFinite(v) && v >= 0).length;
+    return {
+      budget,
+      categoryName: budget.categoryName,
+      classification: budget.classification,
+      annualPlanned,
+      annualActual,
+      variance: round2(safeSubtract(annualPlanned, annualActual)),
+      seasonalMonths,
+    };
+  }).sort((a, b) => b.annualPlanned - a.annualPlanned);
+
+  return {
+    year,
+    months,
+    categories: categoryRows,
+    totals: {
+      planned: totalPlanned,
+      actual: totalActual,
+      budgetedActual: totalBudgetedActual,
+      unbudgeted: totalUnbudgeted,
+      essentialPlanned,
+      essentialActual,
+      discretionaryPlanned,
+      discretionaryActual,
+      unclassifiedPlanned,
+      unclassifiedActual,
+    },
+  };
+};
+
+export interface AllowanceProposal {
+  categoryName: string;
+  allowanceId?: string;
+  allowanceDescription?: string;
+  currentWeeklyAmount?: number;
+  proposedWeeklyAmount: number;
+  currency: Currency;
+}
+
+export interface BudgetSimulationResult {
+  baselineSummary: BudgetSummary;
+  summary: BudgetSummary;
+  lines: BudgetLine[];
+  deltaBudgeted: number;
+  proposedAllowanceUpdates: AllowanceProposal[];
+}
+
+/**
+ * Pure analytics-only simulation of hypothetical budget limit changes (P3-02, P3-06, A84).
+ * May propose matching allowance updates for review, but never applies them or touches Forecast.
+ */
+export const simulateBudgetAdjustment = (
+  budgets: Budget[],
+  adjustments: Record<string, number>,
+  spend: Map<string, number>,
+  convert: Convert,
+  pace: Pace,
+  allowances: readonly (Pick<RecurringTransaction, 'id' | 'category' | 'description' | 'amount' | 'frequency' | 'frequencyInterval' | 'currency' | 'pausedAt'> & {
+    spendingAllowance?: { kind?: 'allowance'; originBudgetCategory?: string };
+  })[] = [],
+  displayCurrency?: Currency,
+): BudgetSimulationResult => {
+  const baselineLines = budgetLines(budgets, spend, convert, pace);
+  const baselineSummary = summarize(baselineLines, spend);
+
+  const adjustedIds = new Set<string>();
+  const simulatedBudgets = budgets.map(b => {
+    const nextLimit = adjustments[b.id] ?? adjustments[b.categoryName];
+    if (nextLimit === undefined || !Number.isFinite(nextLimit) || nextLimit < 0) return b;
+    adjustedIds.add(b.id);
+    return { ...b, amount: round2(nextLimit), currency: displayCurrency ?? b.currency };
+  });
+
+  const lines = simulatedBudgets.map(budget => {
+    const limit = adjustedIds.has(budget.id) && displayCurrency
+      ? round2(budget.amount)
+      : round2(convert(budget.amount, budget.currency));
+    const spent = round2(spend.get(budget.categoryName) ?? 0);
+    const pct = limit > 0 ? (spent / limit) * 100 : spent > 0 ? 101 : 0;
+    return { budget, name: budget.categoryName, limit, spent, remaining: round2(safeSubtract(limit, spent)), pct, status: statusOf(pct, pace) };
+  });
+  const summary = summarize(lines, spend);
+
+  const proposedAllowanceUpdates: AllowanceProposal[] = [];
+  for (const b of budgets) {
+    const nextMonthly = adjustments[b.id] ?? adjustments[b.categoryName];
+    if (nextMonthly === undefined || !Number.isFinite(nextMonthly) || nextMonthly <= 0) continue;
+    const currentMonthly = round2(convert(b.amount, b.currency));
+    if (Math.abs(nextMonthly - currentMonthly) < 0.01) continue;
+    const match = allowances.find(a => !a.pausedAt && a.spendingAllowance?.kind === 'allowance' && (a.category === b.categoryName || a.spendingAllowance.originBudgetCategory === b.categoryName));
+    const proposedWeeklyAmount = round2((nextMonthly * 12) / 52);
+    proposedAllowanceUpdates.push({
+      categoryName: b.categoryName,
+      allowanceId: match?.id,
+      allowanceDescription: match?.description,
+      currentWeeklyAmount: match ? round2(convert(match.amount, match.currency)) : undefined,
+      proposedWeeklyAmount,
+      currency: displayCurrency ?? b.currency,
+    });
+  }
+
+  return {
+    baselineSummary,
+    summary,
+    lines,
+    deltaBudgeted: round2(safeSubtract(summary.budgeted, baselineSummary.budgeted)),
+    proposedAllowanceUpdates,
+  };
 };
