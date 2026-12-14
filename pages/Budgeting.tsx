@@ -2,12 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { Button as AriaButton } from 'react-aria-components';
 import { toast } from 'sonner';
 import { useLocalDate } from '../hooks/useLocalDay';
-import { Budget, Category, Transaction, Account, AppPreferences } from '../types';
+import { Budget, Category, Transaction, Account, AppPreferences, type RecurringTransaction } from '../types';
 import { QUICK_CREATE_BUDGET_OPTIONS } from '../constants';
 import { formatCurrency, convertToMain, getMainCurrency, round2 } from '../utils';
 import BudgetModal from '../components/BudgetModal';
 import BudgetRow from '../components/BudgetRow';
 import QuickBudgetPreviewModal from '../components/QuickBudgetPreviewModal';
+import SpendingAllowanceModal, { type SpendingAllowanceModalProps } from '../components/SpendingAllowanceModal';
 import SpendingAllowancePanel from '../components/SpendingAllowancePanel';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import { EntityGlyph } from '../components/EntityIcon';
@@ -24,6 +25,11 @@ import { EmptyState } from '../components/ui/States';
 import { useAccountsContext, useInvoicesContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { buildOccurrences, makeConverter } from '../utils/scheduleModel';
+import {
+  analyzeCategorySpending,
+  suggestSpendingAllowances,
+  type WeeklyAllowanceSuggestion,
+} from '../utils/spendingIntelligence';
 import {
   allocation,
   annualBudgetPlan,
@@ -102,6 +108,8 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<LineSort>('used');
   const [rolloverEnabled, setRolloverEnabled] = useState(false);
+  const [allowancePrefill, setAllowancePrefill] = useState<SpendingAllowanceModalProps['prefill'] | null>(null);
+  const [editingSuggestedAllowance, setEditingSuggestedAllowance] = useState<RecurringTransaction | null>(null);
 
   const handleMonthChange = (offset: number) => {
     setCurrentDate(prev => {
@@ -312,6 +320,71 @@ const Budgeting: React.FC<BudgetingProps> = ({
   }, [transactions, accountIds, expenseCategories, budgets, today]);
   const categoryOf = (name: string) => expenseCategories.find(category => category.name === name);
 
+  const dismissedSuggestionIds = preferences?.dismissedAllowanceSuggestions ?? [];
+  const spendingInsights = useMemo(
+    () =>
+      analyzeCategorySpending({
+        accounts,
+        transactions,
+        categories: expenseCategories,
+        recurringTransactions: contextSchedule.recurringTransactions,
+        billsAndPayments: contextSchedule.billsAndPayments,
+        convert,
+        today,
+        accountIds,
+      }),
+    [accounts, transactions, expenseCategories, contextSchedule.recurringTransactions, contextSchedule.billsAndPayments, convert, today, accountIds],
+  );
+  const weeklySuggestions = useMemo(
+    () => suggestSpendingAllowances(spendingInsights, contextSchedule.recurringTransactions, accounts, convert, dismissedSuggestionIds),
+    [spendingInsights, contextSchedule.recurringTransactions, accounts, convert, dismissedSuggestionIds],
+  );
+
+  const handleDismissSuggestion = (id: string) => {
+    if (!contextPreferences?.setPreferences) return;
+    contextPreferences.setPreferences(prev => ({
+      ...prev,
+      dismissedAllowanceSuggestions: Array.from(new Set([...(prev.dismissedAllowanceSuggestions ?? []), id])),
+    }));
+    toast('Suggestion dismissed');
+  };
+
+  const handleResetSuggestions = () => {
+    if (!contextPreferences?.setPreferences) return;
+    contextPreferences.setPreferences(prev => ({
+      ...prev,
+      dismissedAllowanceSuggestions: [],
+    }));
+    toast.success('Dismissed spending suggestions restored');
+  };
+
+  const handleReviewSuggestion = (suggestion: WeeklyAllowanceSuggestion) => {
+    if (suggestion.existingAllowanceId) {
+      const existing = contextSchedule.recurringTransactions.find(r => r.id === suggestion.existingAllowanceId);
+      if (existing) {
+        setEditingSuggestedAllowance(existing);
+        setAllowancePrefill({
+          description: existing.description,
+          amount: suggestion.recommendedNativeWeeklyAmount,
+          category: suggestion.categoryName,
+          accountId: suggestion.accountId,
+          frequency: existing.frequency,
+          originBudgetCategory: suggestion.categoryName,
+        });
+        return;
+      }
+    }
+    setEditingSuggestedAllowance(null);
+    setAllowancePrefill({
+      description: `${suggestion.categoryName} weekly allowance`,
+      amount: suggestion.recommendedNativeWeeklyAmount,
+      category: suggestion.categoryName,
+      accountId: suggestion.accountId,
+      frequency: 'weekly',
+      originBudgetCategory: suggestion.categoryName,
+    });
+  };
+
   const shownLines = useMemo(() => {
     if (filter === 'none') return [];
     const sorted = sortLines(lines, sort);
@@ -468,20 +541,119 @@ const Budgeting: React.FC<BudgetingProps> = ({
       </div>
 
       {view === 'allowances' ? (
-        <SpendingAllowancePanel
-          accounts={accounts}
-          transactions={transactions}
-          expenseCategories={expenseCategories}
-          recurringTransactions={contextSchedule.recurringTransactions}
-          recurringTransactionOverrides={contextSchedule.recurringTransactionOverrides}
-          billsAndPayments={contextSchedule.billsAndPayments}
-          invoices={invoices}
-          loanPaymentOverrides={contextSchedule.loanPaymentOverrides}
-          onSaveSeries={contextSchedule.saveRecurringTransaction}
-          onDeleteSeries={contextSchedule.deleteRecurringTransaction}
-          onSaveOverride={contextSchedule.saveRecurringOverride}
-          onDeleteOverride={contextSchedule.deleteRecurringOverride}
-        />
+        <div className="space-y-6">
+          <SpendingAllowancePanel
+            accounts={accounts}
+            transactions={transactions}
+            expenseCategories={expenseCategories}
+            recurringTransactions={contextSchedule.recurringTransactions}
+            recurringTransactionOverrides={contextSchedule.recurringTransactionOverrides}
+            billsAndPayments={contextSchedule.billsAndPayments}
+            invoices={invoices}
+            loanPaymentOverrides={contextSchedule.loanPaymentOverrides}
+            onSaveSeries={contextSchedule.saveRecurringTransaction}
+            onDeleteSeries={contextSchedule.deleteRecurringTransaction}
+            onSaveOverride={contextSchedule.saveRecurringOverride}
+            onDeleteOverride={contextSchedule.deleteRecurringOverride}
+          />
+
+          <section aria-label="Weekly spending suggestions" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="type-card-title text-ink">Weekly spending suggestions</h2>
+                <p className="type-caption text-muted">
+                  Based on past variable spending (fixed scheduled bills excluded). Forecast only updates if you explicitly confirm an allowance.
+                </p>
+              </div>
+              {dismissedSuggestionIds.length > 0 && (
+                <Button size="sm" variant="secondary" onPress={handleResetSuggestions}>
+                  Reset dismissed ({dismissedSuggestionIds.length})
+                </Button>
+              )}
+            </div>
+
+            {weeklySuggestions.length === 0 ? (
+              <p className="type-body mt-4 text-muted">
+                {dismissedSuggestionIds.length > 0
+                  ? 'All current weekly spending suggestions are dismissed. Use Reset dismissed to bring them back.'
+                  : 'Not enough categorized variable expense history yet to suggest weekly spending allowances.'}
+              </p>
+            ) : (
+              <ul className="mt-4 divide-y divide-line">
+                {weeklySuggestions.map(item => {
+                  const matchedCat = categoryOf(item.categoryName);
+                  const uncertaintyTone = item.uncertainty === 'low' ? 'positive' : item.uncertainty === 'medium' ? 'attention' : 'neutral';
+                  return (
+                    <li key={item.id} className="space-y-2 py-3.5 first:pt-0 last:pb-0">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <EntityGlyph icon={matchedCat?.icon} label={item.categoryName} color={matchedCat?.color} size={20} />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="type-body-strong text-ink">{item.categoryName}</span>
+                              <Badge tone={uncertaintyTone}>{item.uncertainty} uncertainty</Badge>
+                              {item.evidence.incompleteHistory && <Badge tone="attention">Incomplete history</Badge>}
+                              {item.evidence.seasonal.peakMonthName && (
+                                <Badge tone="neutral">Peak {item.evidence.seasonal.peakMonthName}</Badge>
+                              )}
+                              {item.existingAllowanceId && <Badge tone="neutral">Active allowance</Badge>}
+                            </div>
+                            <p className="type-caption text-muted">
+                              Suggest <span className="font-medium text-ink"><Amount value={item.recommendedNativeWeeklyAmount} currency={item.currency} />/wk</span> from {item.accountName}
+                              {item.evidence.monthsAvailable > 0 ? ` · ${item.evidence.monthsAvailable}m history` : ' · current month only'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button size="sm" variant="secondary" onPress={() => handleDismissSuggestion(item.id)}>
+                            Dismiss
+                          </Button>
+                          <Button size="sm" onPress={() => handleReviewSuggestion(item)}>
+                            {item.existingAllowanceId ? 'Review update' : 'Review & create allowance'}
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-2 rounded-[var(--radius-md)] bg-inset px-3 py-2 text-xs sm:grid-cols-4">
+                        <div>
+                          <span className="type-caption block text-muted">3m / 6m / 12m avg</span>
+                          <span className="type-figure-row text-ink">
+                            <Amount value={item.evidence.avg3m} currency={mainCurrency} /> · <Amount value={item.evidence.avg6m} currency={mainCurrency} /> · <Amount value={item.evidence.avg12m} currency={mainCurrency} />
+                          </span>
+                        </div>
+                        <div>
+                          <span className="type-caption block text-muted">Median / trend</span>
+                          <span className="type-figure-row text-ink">
+                            <Amount value={item.evidence.medianMonthly} currency={mainCurrency} />
+                            {item.evidence.trendPct !== null ? ` (${item.evidence.trendPct >= 0 ? '+' : ''}${item.evidence.trendPct}%)` : ''}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="type-caption block text-muted">No-lookahead backtest</span>
+                          <span className="type-figure-row text-ink">
+                            {item.evidence.backtest.weeksEvaluated > 0
+                              ? `${Math.round(item.evidence.backtest.withinTolerancePct)}% within tol. (MAE ${formatCurrency(item.evidence.backtest.meanAbsError, mainCurrency)})`
+                              : 'Too few weeks'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="type-caption block text-muted">Fixed excluded & accounts</span>
+                          <span className="type-figure-row text-ink">
+                            {item.evidence.excludedFixedCount > 0
+                              ? `${item.evidence.excludedFixedCount} fixed (${formatCurrency(item.evidence.excludedFixedTotal, mainCurrency)}) · `
+                              : ''}
+                            {item.evidence.accountBreakdown.slice(0, 2).map(a => `${a.accountName} ${Math.round(a.sharePct)}%`).join(', ')}
+                          </span>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
       ) : view === 'annual' ? (
         <div className="space-y-6">
           <section aria-label="Annual budget summary" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
@@ -734,7 +906,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
           )}
         </section>
 
-        {(shares.length > 0 || suggestions.length > 0) && (
+        {(shares.length > 0 || suggestions.length > 0 || weeklySuggestions.length > 0) && (
           <div className="space-y-4 self-start">
             {shares.length > 0 && (
               <section aria-label="Where the budget goes" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
@@ -801,10 +973,41 @@ const Budgeting: React.FC<BudgetingProps> = ({
                 </ul>
               </section>
             )}
+            {weeklySuggestions.length > 0 && (
+              <section aria-label="Forecast spending allowances" className="surface-card rounded-[var(--radius-xl)] p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="type-card-title text-ink">Forecast allowances</h2>
+                    <p className="type-caption mt-0.5 text-muted">
+                      {weeklySuggestions.length} weekly spending {weeklySuggestions.length === 1 ? 'suggestion' : 'suggestions'} ready to review for Forecast.
+                    </p>
+                  </div>
+                  <Button size="sm" variant="secondary" onPress={() => setView('allowances')}>Review</Button>
+                </div>
+              </section>
+            )}
           </div>
         )}
       </div>
         </>
+      )}
+
+      {(allowancePrefill || editingSuggestedAllowance) && (
+        <SpendingAllowanceModal
+          onClose={() => {
+            setAllowancePrefill(null);
+            setEditingSuggestedAllowance(null);
+          }}
+          onSave={series => {
+            contextSchedule.saveRecurringTransaction(series);
+            toast.success(series.id ? 'Spending allowance updated' : 'Spending allowance added to forecast');
+          }}
+          accounts={accounts}
+          expenseCategories={expenseCategories}
+          overrides={contextSchedule.recurringTransactionOverrides}
+          allowanceToEdit={editingSuggestedAllowance}
+          prefill={allowancePrefill ?? undefined}
+        />
       )}
 
       {isModalOpen && (

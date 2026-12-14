@@ -114,10 +114,10 @@ const SpendingAllowanceModal: React.FC<SpendingAllowanceModalProps> = ({
       : (prefill?.description ?? (prefill?.category ? `${prefill.category} allowance` : '')),
   );
   const [amountText, setAmountText] = useState(
-    source
-      ? String(Math.abs(source.amount))
-      : prefill?.amount !== undefined
-        ? String(round2(prefill.amount))
+    prefill?.amount !== undefined
+      ? String(round2(prefill.amount))
+      : source
+        ? String(Math.abs(source.amount))
         : '',
   );
   const [category, setCategory] = useState(source?.category ?? prefill?.category ?? '');

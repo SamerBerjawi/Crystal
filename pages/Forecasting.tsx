@@ -20,6 +20,7 @@ import SpendingAllowanceModal from '../components/SpendingAllowanceModal';
 import SpendingAllowancePanel from '../components/SpendingAllowancePanel';
 import { applyOccurrenceAction, withOverride } from '../utils/occurrenceOverrides';
 import { isSpendingAllowance } from '../utils/spendingAllowances';
+import { forecastAllowanceCoverage } from '../utils/spendingIntelligence';
 import { Button, IconButton } from '../components/ui/Actions';
 import { AmountInput, Switch } from '../components/ui/Fields';
 import Icon from '../components/ui/Icon';
@@ -428,6 +429,10 @@ const Forecasting: React.FC = () => {
   const intradayRisk = summary.possibleIntradayLow;
   const hasIntradayRisk = intradayRisk !== null && intradayRisk.value < cushion;
   const hasBufferRisk = hasIncompleteCoverage || dipsBelow || transferFixes.length > 0 || hasIntradayRisk;
+  const allowanceCoverage = useMemo(
+    () => forecastAllowanceCoverage(recurringTransactions, transactions, accounts),
+    [recurringTransactions, transactions, accounts],
+  );
 
   const biggestCard = biggest.length > 0 && (
   <section aria-label="Biggest ahead" className="surface-card rounded-[var(--radius-xl)] p-5">
@@ -818,6 +823,18 @@ const Forecasting: React.FC = () => {
                 <p className="type-caption mt-3 text-attention-text">
                   If payments go out before income arrives on {shortDay(intradayRisk.date)}, combined cash could reach <Amount value={intradayRisk.value} currency={getMainCurrency()} />.
                 </p>
+              )}
+              {allowanceCoverage.status !== 'covered' && (
+                <div className="mt-3 flex items-start justify-between gap-2 rounded-[var(--radius-md)] bg-inset px-3 py-2.5">
+                  <p className="type-caption text-muted">
+                    {allowanceCoverage.status === 'no-allowances'
+                      ? `No spending allowances are configured (${allowanceCoverage.historicalCategoryCount} variable spending ${allowanceCoverage.historicalCategoryCount === 1 ? 'category' : 'categories'} in history stay excluded until added).`
+                      : 'No spending allowances or variable spending history recorded yet.'}
+                  </p>
+                  <Button size="sm" variant="secondary" onPress={() => setShowAllowances(true)}>
+                    Add allowance
+                  </Button>
+                </div>
               )}
               <div className="mt-4 border-t border-line pt-3">
                 <div className="flex items-end gap-1">
