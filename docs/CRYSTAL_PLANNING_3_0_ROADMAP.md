@@ -110,7 +110,7 @@ Modes: manual (default for existing behavior): user manages estimate occurrences
 ### Phase 1 — Unified engine and user overrides
 
 - **P1-01 DONE — Canonical projection.** Normalize events from existing shared source adapters, maintain stable IDs and precise amounts, centralize date/rate/scope inputs, separate actual and projected state. Ensure selection does not change reconciliation. Same day credit/debit ordering must not hide possible shortfalls.
-- **P1-02 IN PROGRESS — Accounting bridge.** Implement cash/valuation/credit/reserve separation, explicit unassigned component, native currency/FX trace, aggregate and account conservation, card/loan principal/interest/fee distinctions. Include credited interest only in cash; report unrealized growth separately. Never silently substitute missing rate or account.
+- **P1-02 DONE — Accounting bridge.** Implement cash/valuation/credit/reserve separation, explicit unassigned component, native currency/FX trace, aggregate and account conservation, card/loan principal/interest/fee distinctions. Include credited interest only in cash; report unrealized growth separately. Never silently substitute missing rate or account.
 - **P1-03 DONE — Persistent overrides.** Implement common resolver and action contract in section 3; reuse existing overrides and migrate safely. Field-level provenance, effective dating, manual locks, stable suppression and restore, explicit contractual vs expected date/amount. Cover generated tax, loan, card, property, goal, subscription, income, estimate and future ledger views. Keep real ledger facts intact.
 - **P1-04 DONE — Reconciliation integrity.** Extend existing matchPaidDetailed and domain allocation rather than replacing them; exact links before heuristic; validate account/currency/direction/date/status/reversal, split/combined rows, transfer IDs and partial settlement. No transaction amount allocated twice; ambiguous matches reviewable. Stable history across edit/delete/import/pending-to-booked transition; terminal manual resolutions not reopened without explicit reason.
 - **P1-05 DONE — Write paths.** Centralize posting, manual resolution, linking, unlinking, partial payment, skip, defer, delete/suppress, restore and account reassignment. Atomic version-aware operations with audit trail; never create actuals automatically; keep explicit posting supported including decimal entry. Verify linked source and ledger side effects; safe undo.
@@ -329,7 +329,7 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 
 ### Phase status
 
-0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 GATE PASSED, 3 items carried (2026-12-09); 2 IN PROGRESS (P2-01 and P2-05 done, see the latest entries in §8); 3 TODO; 4 TODO; 5 TODO; 6 TODO; 7 TODO; 8 TODO.
+0 DONE (2026-12-08, see docs/audits/planning-3-0/PHASE0_ASSESSMENT.md); 1 DONE (P1-02 closed 2026-12-14); 2 DONE (P2-01..P2-07 verified from `6b91fa30`); 3 IN PROGRESS; 4 IN PROGRESS (P4-02 DONE); 5 TODO; 6 TODO; 7 TODO; 8 TODO.
 
 ### Handoff checklist
 
@@ -1013,3 +1013,9 @@ Current branch/commit and base; task status changes; reproducible test commands;
 - The focused regression was red before implementation. At 1440, 768 and 390 px in light and dark on the mock demo server, Playwright rejected excessive overlap, reconciled €100 manual plus a €60 receipt with €40 overlap to €120, checked €180 remaining in Calendar and restored €100 by unlinking. An additional desktop run added €15 manually, observed €165 remaining and checked that unlinking preserved the €115 manual baseline.
 - Disposable PostgreSQL verified link and unlink persistence, inclusion toggles, retained baseline, receipt reversal and unchanged booked fields during linking and unlinking. The first pointer toggle check did not produce a save. The repeat using the switch's keyboard interaction verified both saved states.
 - Final lint, frontend build, backend build and `npm test` passed. The test runner reported 990 tests, 986 pass, 0 fail and 4 expected todos.
+
+### Phase 1 — P1-02 accounting bridge and credited-interest separation (2026-12-14)
+
+- **P1-02 DONE.** Validated baseline from `6b91fa30` on `feat/planning-3-0-phase-3` (`npm run lint` pass; `npm test` 990 tests, 986 pass, 0 fail, 4 expected `todo`s for P4-06 and P5-04). Closed the remaining P1-02 accounting bridge gap (D-09, A45) in `utils/forecastModel.ts`: `ForecastDay` and `Projection` now separate `accruedInterest` (savings and pension APY accrual) from `marketValuation` (investment return), `Assumptions` adds opt-in `creditedInterestOnly`, and `accountingBridge` reports opening total, cash in/out/net, scheduled `creditedInterest`, accrued interest, market valuation, unassigned exposure, closing cash/total, `availableCredit`, `reservedCash`, and `discretionaryCash` while preserving `openingTotal + netCash + valuation === closingTotal`.
+- Changed files: `utils/forecastModel.ts`, `tests/unit/planning3AccountingBridge.test.ts`, `docs/CRYSTAL_PLANNING_3_0_ROADMAP.md`. No migration.
+- Tests: `npm run lint` pass; `npx tsx --test tests/unit/planning3AccountingBridge.test.ts tests/unit/planning3Baseline.test.ts tests/unit/forecastModel.test.ts` (51 tests, 47 pass, 0 fail, 4 expected todos).

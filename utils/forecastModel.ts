@@ -53,9 +53,11 @@ export interface Assumptions {
   marketReturn: number;
   /** % a year, compounding on money going out. */
   inflation: number;
+  /** Opt-in D-09b policy: omit daily APY accrual from projected totals and count credited interest only. */
+  creditedInterestOnly?: boolean;
 }
 export const NO_ASSUMPTIONS: Assumptions = { incomeChange: 0, marketReturn: 0, inflation: 0 };
-export const hasAssumptions = (a: Assumptions) => a.incomeChange !== 0 || a.marketReturn !== 0 || a.inflation !== 0 || !!a.excludeConditionalIncome;
+export const hasAssumptions = (a: Assumptions) => a.incomeChange !== 0 || a.marketReturn !== 0 || a.inflation !== 0 || !!a.excludeConditionalIncome || !!a.creditedInterestOnly;
 
 export type EventKind = 'recurring' | 'bill' | 'loan' | 'card' | 'property' | 'goal' | 'ledger';
 export type OverduePolicy = 'window' | 'all' | 'none';
@@ -122,6 +124,10 @@ export interface ForecastDay {
   unassigned?: number;
   /** Cumulative projected growth (APY accrual, market return) in `total`: valuation, not cash (P1-02, D-09). */
   valuation?: number;
+  /** Cumulative savings/pension APY accrual included in `valuation` (P1-02, A45). */
+  accruedInterest?: number;
+  /** Cumulative investment market growth included in `valuation` (P1-02). */
+  marketValuation?: number;
   /** `total` less `valuation`: what cash floors, lows and safe-to-spend use (D-09). */
   cash?: number;
 }
@@ -147,6 +153,8 @@ export interface Projection {
   /** Closing unassigned component and valuation bridge; start + Σ event amounts + valuation = closing total. */
   unassigned?: number;
   valuation?: number;
+  accruedInterest?: number;
+  marketValuation?: number;
 }
 
 /** Currency gaps affecting the selected projection, including movements with no account. */
@@ -411,6 +419,8 @@ export const projectBalances = (input: ProjectInput): Projection => {
   const start = total;
   const startByAccount = { ...byAccount };
   let unassigned = 0;
+  let accruedInterest = 0;
+  let marketValuation = 0;
   let valuation = 0;
   const marketDaily = assumptions.marketReturn ? Math.pow(1 + assumptions.marketReturn / 100, 1 / 365) - 1 : 0;
   const days: ForecastDay[] = [];
@@ -423,13 +433,25 @@ export const projectBalances = (input: ProjectInput): Projection => {
         const bal = byAccount[a.id];
         if (bal <= 0) continue;
         let rate = 0;
-        if (a.type === 'Investment' && a.subType !== 'Pension Fund' && marketDaily) rate = marketDaily;
-        else if ((a.type === 'Savings' || (a.type === 'Investment' && a.subType === 'Pension Fund')) && a.apy && a.apy > 0) rate = Math.pow(1 + a.apy / 100, 1 / 365) - 1;
+        let isMarket = false;
+        if (a.type === 'Investment' && a.subType !== 'Pension Fund' && marketDaily) {
+          rate = marketDaily;
+          isMarket = true;
+        } else if (
+          !assumptions.creditedInterestOnly &&
+          (a.type === 'Savings' || (a.type === 'Investment' && a.subType === 'Pension Fund')) &&
+          a.apy &&
+          a.apy > 0
+        ) {
+          rate = Math.pow(1 + a.apy / 100, 1 / 365) - 1;
+        }
         if (!rate) continue;
         const growth = round2(bal * rate);
         byAccount[a.id] = round2(bal + growth);
         total = round2(total + growth);
-        valuation = round2(valuation + growth);
+        if (isMarket) marketValuation = round2(marketValuation + growth);
+        else accruedInterest = round2(accruedInterest + growth);
+        valuation = round2(safeAdd(accruedInterest, marketValuation));
       }
     }
     const todays = (byDate.get(date) ?? []).sort((a, b) => (a.amount >= 0) === (b.amount >= 0) ? Math.abs(b.amount) - Math.abs(a.amount) : a.amount >= 0 ? -1 : 1);
@@ -446,10 +468,16 @@ export const projectBalances = (input: ProjectInput): Projection => {
       dayEvents.push(full);
       events.push(full);
     }
-    days.push({ date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents, unassigned, valuation, cash: round2(total - valuation) });
+    days.push({
+      date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents,
+      unassigned, valuation, accruedInterest, marketValuation, cash: round2(total - valuation),
+    });
   }
-  return { start, startByAccount, days, events, excludedOverdueOccurrences, overdueGoals, excludedGoals, unassigned, valuation,
-    ...(missingCommitmentAccounts.size ? { missingCommitmentAccountIds: [...missingCommitmentAccounts].sort() } : {}), ...(endStr > capStr ? { truncatedAt: capStr } : {}) };
+  return {
+    start, startByAccount, days, events, excludedOverdueOccurrences, overdueGoals, excludedGoals,
+    unassigned, valuation, accruedInterest, marketValuation,
+    ...(missingCommitmentAccounts.size ? { missingCommitmentAccountIds: [...missingCommitmentAccounts].sort() } : {}), ...(endStr > capStr ? { truncatedAt: capStr } : {}),
+  };
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1300,5 +1328,86 @@ export const horizonTiles = (days: { date: string; total: number }[], today: Dat
   const todayStr = iso(today);
   const ahead = days.filter(day => day.date >= todayStr) as ForecastDay[];
   return lowestPoints(ahead, today).map(low => ({ period: TILE_LABELS[low.label], lowestBalance: low.value, date: low.date }));
+};
+
+export interface AccountingBridge {
+  openingTotal: number;
+  cashIn: number;
+  cashOut: number;
+  netCash: number;
+  /** Scheduled or confirmed `credited-interest` cash inflows counted inside `cashIn`. */
+  creditedInterest: number;
+  /** Projected APY accrual on savings/pension accounts (valuation, not liquid cash). */
+  accruedInterest: number;
+  /** Projected market return on investment accounts (valuation, not liquid cash). */
+  marketValuation: number;
+  valuation: number;
+  unassigned: number;
+  closingCash: number;
+  closingTotal: number;
+  /** Unused credit card capacity across open cards with a limit, separate from owned cash. */
+  availableCredit: number;
+  reservedCash: number;
+  discretionaryCash: number;
+}
+
+/**
+ * Separates cash movements, credited interest, accrued APY, market valuation, unassigned exposure,
+ * reserved cash, and available credit while preserving `openingTotal + netCash + valuation === closingTotal` (P1-02, D-09, A45).
+ */
+export const accountingBridge = (
+  projection: Projection,
+  accounts: Account[],
+  reservedCash = 0,
+  convert?: Converter,
+): AccountingBridge => {
+  let cashIn = 0;
+  let cashOut = 0;
+  let creditedInterest = 0;
+  for (const event of projection.events) {
+    if (event.amount > 0) {
+      cashIn = round2(safeAdd(cashIn, event.amount));
+      if (scheduledIncomeDetails(event.occurrence)?.kind === 'credited-interest') {
+        creditedInterest = round2(safeAdd(creditedInterest, event.amount));
+      }
+    } else if (event.amount < 0) {
+      cashOut = round2(safeAdd(cashOut, event.amount));
+    }
+  }
+  const netCash = round2(safeAdd(cashIn, cashOut));
+  const accruedInterest = round2(projection.accruedInterest ?? 0);
+  const marketValuation = round2(projection.marketValuation ?? 0);
+  const valuation = round2(projection.valuation ?? safeAdd(accruedInterest, marketValuation));
+  const unassigned = round2(projection.unassigned ?? 0);
+  const lastDay = projection.days.at(-1);
+  const closingTotal = round2(lastDay ? lastDay.total : projection.start);
+  const closingCash = round2(lastDay ? (lastDay.cash ?? safeAdd(closingTotal, -valuation)) : projection.start);
+  const conv = convert ?? ((amount: number, currency: Currency) => convertCurrency(amount, currency, getMainCurrency()));
+  let availableCredit = 0;
+  for (const account of accounts) {
+    if (account.status === 'closed' || account.type !== 'Credit Card') continue;
+    const limit = account.creditLimit ?? 0;
+    if (limit <= 0) continue;
+    const used = Math.abs(Math.min(0, account.balance));
+    const available = Math.max(0, limit - used);
+    availableCredit = round2(safeAdd(availableCredit, conv(available, account.currency)));
+  }
+  const reserved = round2(Math.max(0, reservedCash));
+  return {
+    openingTotal: round2(projection.start),
+    cashIn,
+    cashOut,
+    netCash,
+    creditedInterest,
+    accruedInterest,
+    marketValuation,
+    valuation,
+    unassigned,
+    closingCash,
+    closingTotal,
+    availableCredit,
+    reservedCash: reserved,
+    discretionaryCash: round2(safeAdd(closingCash, -reserved)),
+  };
 };
 
