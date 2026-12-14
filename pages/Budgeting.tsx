@@ -8,23 +8,25 @@ import { formatCurrency, convertToMain, getMainCurrency, round2 } from '../utils
 import BudgetModal from '../components/BudgetModal';
 import BudgetRow from '../components/BudgetRow';
 import QuickBudgetPreviewModal from '../components/QuickBudgetPreviewModal';
+import AllowanceReconciliationPreview from '../components/AllowanceReconciliationPreview';
 import SpendingAllowanceModal, { type SpendingAllowanceModalProps } from '../components/SpendingAllowanceModal';
 import SpendingAllowancePanel from '../components/SpendingAllowancePanel';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import { EntityGlyph } from '../components/EntityIcon';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Badge, ProgressRing } from '../components/ui/Display';
-import { Switch } from '../components/ui/Fields';
+import { AmountInput, Switch } from '../components/ui/Fields';
 import { Menu, type MenuAction } from '../components/ui/Menu';
 import Icon from '../components/ui/Icon';
 import { Amount } from '../components/ui/Money';
 import { ConfirmDialog } from '../components/ui/Overlays';
-import { MultiSelect, type PickerOption } from '../components/ui/Pickers';
+import { MultiSelect, Select, type PickerOption } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { useAccountsContext, useInvoicesContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
-import { buildOccurrences, makeConverter } from '../utils/scheduleModel';
+import { addDays, buildOccurrences, makeConverter, parseAmountInput } from '../utils/scheduleModel';
+import { isSpendingAllowance } from '../utils/spendingAllowances';
 import {
   analyzeCategorySpending,
   suggestSpendingAllowances,
@@ -45,6 +47,7 @@ import {
   monthOf,
   monthPace,
   scheduledCategoryContext,
+  simulateBudgetAdjustment,
   sortLines,
   spendByCategory,
   spendByCategoryAndAccount,
@@ -110,6 +113,9 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const [rolloverEnabled, setRolloverEnabled] = useState(false);
   const [allowancePrefill, setAllowancePrefill] = useState<SpendingAllowanceModalProps['prefill'] | null>(null);
   const [editingSuggestedAllowance, setEditingSuggestedAllowance] = useState<RecurringTransaction | null>(null);
+  const [simBudgetId, setSimBudgetId] = useState<string>('');
+  const [simInputText, setSimInputText] = useState<string>('');
+  const [simAdjustments, setSimAdjustments] = useState<Record<string, number>>({});
 
   const handleMonthChange = (offset: number) => {
     setCurrentDate(prev => {
@@ -385,6 +391,59 @@ const Budgeting: React.FC<BudgetingProps> = ({
     });
   };
 
+  const allowancePreviewOccurrences = useMemo(() => {
+    if (view !== 'allowances') return [];
+    const curMonth = monthOf(today);
+    const monthStart = new Date(curMonth.year, curMonth.month, 1);
+    const monthEnd = new Date(curMonth.year, curMonth.month + 1, 0);
+    const from = addDays(today, -14) < monthStart ? addDays(today, -14) : monthStart;
+    const to = addDays(today, 14) > monthEnd ? addDays(today, 14) : monthEnd;
+    return buildOccurrences({
+      recurring: contextSchedule.recurringTransactions,
+      overrides: contextSchedule.recurringTransactionOverrides,
+      bills: contextSchedule.billsAndPayments,
+      invoices,
+      categories: expenseCategories,
+      accounts,
+      transactions,
+      loanPaymentOverrides: contextSchedule.loanPaymentOverrides,
+      from,
+      to,
+      today,
+      overdueDays: 31,
+      includeSynthetic: false,
+    });
+  }, [
+    view,
+    today,
+    contextSchedule.recurringTransactions,
+    contextSchedule.recurringTransactionOverrides,
+    contextSchedule.billsAndPayments,
+    contextSchedule.loanPaymentOverrides,
+    invoices,
+    expenseCategories,
+    accounts,
+    transactions,
+  ]);
+
+  const activeSimBudgetId = simBudgetId && budgets.some(b => b.id === simBudgetId)
+    ? simBudgetId
+    : (budgets[0]?.id ?? '');
+
+  const budgetSimulation = useMemo(
+    () =>
+      simulateBudgetAdjustment(
+        effectiveBudgets,
+        simAdjustments,
+        spendMap,
+        (amount, currency) => convertToMain(amount, currency || mainCurrency),
+        pace,
+        contextSchedule.recurringTransactions.filter(isSpendingAllowance),
+        mainCurrency,
+      ),
+    [effectiveBudgets, simAdjustments, spendMap, mainCurrency, pace, contextSchedule.recurringTransactions],
+  );
+
   const shownLines = useMemo(() => {
     if (filter === 'none') return [];
     const sorted = sortLines(lines, sort);
@@ -555,6 +614,16 @@ const Budgeting: React.FC<BudgetingProps> = ({
             onDeleteSeries={contextSchedule.deleteRecurringTransaction}
             onSaveOverride={contextSchedule.saveRecurringOverride}
             onDeleteOverride={contextSchedule.deleteRecurringOverride}
+          />
+
+          <AllowanceReconciliationPreview
+            today={today}
+            accounts={accounts}
+            transactions={transactions}
+            categories={expenseCategories}
+            recurringTransactions={contextSchedule.recurringTransactions}
+            occurrences={allowancePreviewOccurrences}
+            displayCurrency={mainCurrency}
           />
 
           <section aria-label="Weekly spending suggestions" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
@@ -989,6 +1058,118 @@ const Budgeting: React.FC<BudgetingProps> = ({
           </div>
         )}
       </div>
+
+      {budgets.length > 0 && (
+        <section aria-label="Simulate budget change" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="type-card-title text-ink">Simulate budget change</h2>
+              <p className="type-caption text-muted">
+                Simulation only — does not change your saved budgets or cash-flow forecast until you explicitly confirm each update.
+              </p>
+            </div>
+            {Object.keys(simAdjustments).length > 0 && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={() => {
+                  setSimAdjustments({});
+                  setSimInputText('');
+                }}
+              >
+                Reset simulation
+              </Button>
+            )}
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
+            <Select
+              label="Category budget"
+              options={budgets.map(b => ({ id: b.id, label: b.categoryName }))}
+              value={activeSimBudgetId}
+              onChange={id => {
+                setSimBudgetId(id);
+                const val = simAdjustments[id];
+                setSimInputText(val !== undefined ? String(val) : '');
+              }}
+            />
+            <AmountInput
+              label="Simulated monthly target"
+              currency={mainCurrency}
+              value={simInputText}
+              onChange={val => {
+                setSimInputText(val);
+                const parsed = parseAmountInput(val);
+                if (!activeSimBudgetId) return;
+                if (Number.isFinite(parsed) && parsed >= 0) {
+                  setSimAdjustments(prev => ({ ...prev, [activeSimBudgetId]: parsed }));
+                } else if (val.trim() === '') {
+                  setSimAdjustments(prev => {
+                    const next = { ...prev };
+                    delete next[activeSimBudgetId];
+                    return next;
+                  });
+                }
+              }}
+            />
+            <div className="rounded-[var(--radius-md)] bg-inset px-3.5 py-2.5">
+              <span className="type-caption block text-muted">Baseline → Simulated</span>
+              <span className="type-figure-row text-ink">
+                <Amount value={budgetSimulation.baselineSummary.budgeted} currency={mainCurrency} /> →{' '}
+                <Amount value={budgetSimulation.summary.budgeted} currency={mainCurrency} />
+              </span>
+            </div>
+            <div className="rounded-[var(--radius-md)] bg-inset px-3.5 py-2.5">
+              <span className="type-caption block text-muted">Monthly budget delta</span>
+              <span className={`type-figure-row ${budgetSimulation.deltaBudgeted > 0 ? 'text-money-out' : budgetSimulation.deltaBudgeted < 0 ? 'text-money-in' : 'text-ink'}`}>
+                <Amount value={budgetSimulation.deltaBudgeted} currency={mainCurrency} tone="flow" />
+              </span>
+            </div>
+          </div>
+
+          {budgetSimulation.proposedAllowanceUpdates.length > 0 && (
+            <ul className="mt-4 divide-y divide-line">
+              {budgetSimulation.proposedAllowanceUpdates.map(prop => {
+                const matchedExisting = prop.allowanceId
+                  ? contextSchedule.recurringTransactions.find(r => r.id === prop.allowanceId)
+                  : undefined;
+                const defaultAccount = accounts.find(a => a.status !== 'closed' && a.isPrimary)?.id
+                  ?? accounts.find(a => a.status !== 'closed')?.id;
+                return (
+                  <li key={prop.categoryName} className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                    <div className="min-w-0">
+                      <p className="type-body-strong text-ink">{prop.categoryName} · suggested weekly allowance</p>
+                      <p className="type-caption text-muted">
+                        {prop.currentWeeklyAmount !== undefined
+                          ? <>Current <Amount value={prop.currentWeeklyAmount} currency={prop.currency} />/wk → </>
+                          : null}
+                        Propose <Amount value={prop.proposedWeeklyAmount} currency={prop.currency} />/wk (requires explicit review)
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => {
+                        setEditingSuggestedAllowance(matchedExisting ?? null);
+                        setAllowancePrefill({
+                          description: matchedExisting?.description ?? `${prop.categoryName} weekly allowance`,
+                          amount: prop.proposedWeeklyAmount,
+                          category: prop.categoryName,
+                          accountId: matchedExisting?.accountId ?? defaultAccount,
+                          frequency: matchedExisting?.frequency ?? 'weekly',
+                          originBudgetCategory: prop.categoryName,
+                        });
+                      }}
+                    >
+                      {matchedExisting ? 'Review allowance update' : 'Review & create allowance'}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
         </>
       )}
 

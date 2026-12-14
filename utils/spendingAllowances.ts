@@ -60,12 +60,14 @@ export interface AllowanceOccurrenceTarget {
   key: string;
   source: string;
   sourceId: string;
+  type?: 'payment' | 'income' | 'expense' | 'transfer' | 'deposit';
   originalDate: string;
   date: string;
   amount: number;
   currency: Currency;
   category?: string;
   accountId?: string;
+  toAccountId?: string;
   status: string;
   suppressed?: boolean;
   manualResolution?: boolean;
@@ -527,4 +529,411 @@ export const reconcileSpendingAllowances = <T extends AllowanceOccurrenceTarget>
   }
 
   return occurrences;
+};
+
+export interface CoverageAccountRow {
+  accountId: string;
+  accountName: string;
+  accountType: Account['type'];
+  currency: Currency;
+  actualBooked: number;
+  remainingEstimate: number;
+  knownScheduled: number;
+  pendingAuthorizations: number;
+}
+
+export interface CoverageCategoryRow {
+  categoryName: string;
+  actualBooked: number;
+  remainingEstimate: number;
+  knownScheduled: number;
+  pendingAuthorizations: number;
+}
+
+export interface SpendingCoveragePreview {
+  period: 'week' | 'month';
+  periodStart: string;
+  periodEnd: string;
+  byAccount: CoverageAccountRow[];
+  byCategory: CoverageCategoryRow[];
+  totals: {
+    actualBooked: number;
+    remainingEstimate: number;
+    knownScheduled: number;
+    pendingAuthorizations: number;
+  };
+}
+
+export type AllowanceCollisionKind =
+  | 'duplicate-allowance'
+  | 'ambiguous-ownership'
+  | 'manual-overlap'
+  | 'card-funded-separation'
+  | 'currency-mismatch'
+  | 'lock-conflict';
+
+export interface AllowanceCollision {
+  id: string;
+  kind: AllowanceCollisionKind;
+  severity: 'warning' | 'info';
+  title: string;
+  detail: string;
+  allowanceIds: string[];
+  occurrenceKey?: string;
+}
+
+const previewPeriodBounds = (today: Date, period: 'week' | 'month'): { periodStart: string; periodEnd: string } => {
+  if (period === 'week') {
+    const day = today.getDay();
+    const mondayOffset = day === 0 ? -6 : 1 - day;
+    const start = addDaysLocal(today, mondayOffset);
+    const end = addDaysLocal(start, 6);
+    return { periodStart: toLocalISOString(start), periodEnd: toLocalISOString(end) };
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const y = today.getFullYear();
+  const m0 = today.getMonth();
+  const lastDay = new Date(y, m0 + 1, 0).getDate();
+  return {
+    periodStart: `${y}-${pad(m0 + 1)}-01`,
+    periodEnd: `${y}-${pad(m0 + 1)}-${pad(lastDay)}`,
+  };
+};
+
+/**
+ * Summarizes actual booked spend, remaining allowance estimates, known fixed scheduled outflows,
+ * and pending authorizations for the active week or month without double-counting (P3-06).
+ */
+export const buildSpendingCoveragePreview = (options: {
+  period: 'week' | 'month';
+  today: Date;
+  accounts: Account[];
+  transactions: Transaction[];
+  categories: Category[];
+  occurrences: readonly AllowanceOccurrenceTarget[];
+  convert: (amount: number, currency: Currency) => number;
+}): SpendingCoveragePreview => {
+  const { period, today, accounts, transactions, categories, occurrences, convert } = options;
+  const { periodStart, periodEnd } = previewPeriodBounds(today, period);
+  const accountById = new Map(accounts.map(a => [a.id, a]));
+  const splitParents = collectSplitParentIds(transactions);
+  const reversedIds = collectReversedTransactionIds(transactions);
+
+  const actualExpenseByAcct = new Map<string, number>();
+  const actualRefundByAcct = new Map<string, number>();
+  const pendingByAcct = new Map<string, number>();
+
+  const actualExpenseByCat = new Map<string, number>();
+  const actualRefundByCat = new Map<string, number>();
+  const pendingByCat = new Map<string, number>();
+
+  const addTo = (map: Map<string, number>, key: string, value: number) => {
+    map.set(key, round2(safeAdd(map.get(key) ?? 0, value)));
+  };
+
+  for (const tx of transactions) {
+    const day = tx.date.slice(0, 10);
+    if (day < periodStart || day > periodEnd) continue;
+    if (
+      tx.transferId ||
+      tx.isBalanceAdjustment ||
+      tx.isMarketAdjustment ||
+      tx.isSplitParent ||
+      tx.excludeFromBudget ||
+      tx.isReversed ||
+      reversedIds.has(tx.id)
+    ) continue;
+    if (tx.parentTransactionId && !splitParents.has(tx.parentTransactionId)) continue;
+    if (!accountById.has(tx.accountId)) continue;
+
+    const parentCat = tx.category ? parentCategoryName(tx.category, categories) : undefined;
+    const catName = parentCat ?? (tx.category || 'Uncategorized');
+    const nativeAmt = Math.abs(tx.amount);
+    const displayAmt = Math.abs(convert(tx.amount, tx.currency));
+
+    if (tx.isPending) {
+      if (tx.type === 'expense') {
+        addTo(pendingByAcct, tx.accountId, nativeAmt);
+        addTo(pendingByCat, catName, displayAmt);
+      }
+      continue;
+    }
+
+    if (tx.type === 'expense') {
+      addTo(actualExpenseByAcct, tx.accountId, nativeAmt);
+      addTo(actualExpenseByCat, catName, displayAmt);
+    } else if (tx.type === 'income' && parentCat) {
+      addTo(actualRefundByAcct, tx.accountId, nativeAmt);
+      addTo(actualRefundByCat, parentCat, displayAmt);
+    }
+  }
+
+  const remainingByAcct = new Map<string, number>();
+  const knownScheduledByAcct = new Map<string, number>();
+  const remainingByCat = new Map<string, number>();
+  const knownScheduledByCat = new Map<string, number>();
+
+  for (const occ of occurrences) {
+    if (occ.date < periodStart || occ.date > periodEnd) continue;
+    if (occ.suppressed || occ.status === 'skipped') continue;
+
+    const rawCat = occ.category || occ.series?.category;
+    const parentCat = rawCat ? parentCategoryName(rawCat, categories) : undefined;
+    const catName = parentCat ?? (rawCat || 'Uncategorized');
+
+    if (isSpendingAllowance(occ.series)) {
+      if (occ.status === 'paid' || occ.allowanceState?.closedPeriod) continue;
+      const remaining = occ.allowanceState
+        ? round2(Math.max(0, occ.allowanceState.remainingEstimate))
+        : round2(Math.abs(occ.amount));
+      if (remaining <= 0.005) continue;
+
+      const fallbackAcctId = occ.accountId ?? occ.series?.accountId;
+      const configuredAllocs = occ.series?.spendingAllowance?.accountAllocations ?? [];
+      const splitLegs = splitAmountAcrossAllocations(remaining, configuredAllocs);
+      const legs = splitLegs.length > 0
+        ? splitLegs
+        : fallbackAcctId
+          ? [{ accountId: fallbackAcctId, amount: remaining }]
+          : [];
+      for (const leg of legs) {
+        if (!leg.accountId || leg.amount <= 0) continue;
+        addTo(remainingByAcct, leg.accountId, leg.amount);
+      }
+      addTo(remainingByCat, catName, round2(Math.abs(convert(remaining, occ.currency))));
+      continue;
+    }
+
+    if (occ.status === 'paid') continue;
+    if (
+      occ.type === 'income' ||
+      occ.type === 'deposit' ||
+      occ.type === 'transfer' ||
+      occ.series?.type === 'income' ||
+      occ.series?.type === 'transfer'
+    ) {
+      continue;
+    }
+    const scheduledNative = round2(Math.abs(occ.amount));
+    if (scheduledNative <= 0.005) continue;
+    if (occ.accountId) addTo(knownScheduledByAcct, occ.accountId, scheduledNative);
+    addTo(knownScheduledByCat, catName, round2(Math.abs(convert(scheduledNative, occ.currency))));
+  }
+
+  const byAccount: CoverageAccountRow[] = [];
+  for (const acct of accounts) {
+    const actualBooked = round2(Math.max(0, safeSubtract(actualExpenseByAcct.get(acct.id) ?? 0, actualRefundByAcct.get(acct.id) ?? 0)));
+    const remainingEstimate = round2(remainingByAcct.get(acct.id) ?? 0);
+    const knownScheduled = round2(knownScheduledByAcct.get(acct.id) ?? 0);
+    const pendingAuthorizations = round2(pendingByAcct.get(acct.id) ?? 0);
+    if (actualBooked + remainingEstimate + knownScheduled + pendingAuthorizations <= 0.005) continue;
+    byAccount.push({
+      accountId: acct.id,
+      accountName: acct.name,
+      accountType: acct.type,
+      currency: acct.currency,
+      actualBooked,
+      remainingEstimate,
+      knownScheduled,
+      pendingAuthorizations,
+    });
+  }
+  byAccount.sort((a, b) =>
+    (b.remainingEstimate + b.actualBooked + b.knownScheduled) - (a.remainingEstimate + a.actualBooked + a.knownScheduled),
+  );
+
+  const catKeys = new Set<string>([
+    ...actualExpenseByCat.keys(),
+    ...remainingByCat.keys(),
+    ...knownScheduledByCat.keys(),
+    ...pendingByCat.keys(),
+  ]);
+  const byCategory: CoverageCategoryRow[] = [];
+  let totalBooked = 0;
+  let totalRemaining = 0;
+  let totalScheduled = 0;
+  let totalPending = 0;
+
+  for (const catName of catKeys) {
+    const actualBooked = round2(Math.max(0, safeSubtract(actualExpenseByCat.get(catName) ?? 0, actualRefundByCat.get(catName) ?? 0)));
+    const remainingEstimate = round2(remainingByCat.get(catName) ?? 0);
+    const knownScheduled = round2(knownScheduledByCat.get(catName) ?? 0);
+    const pendingAuthorizations = round2(pendingByCat.get(catName) ?? 0);
+    if (actualBooked + remainingEstimate + knownScheduled + pendingAuthorizations <= 0.005) continue;
+    totalBooked = round2(safeAdd(totalBooked, actualBooked));
+    totalRemaining = round2(safeAdd(totalRemaining, remainingEstimate));
+    totalScheduled = round2(safeAdd(totalScheduled, knownScheduled));
+    totalPending = round2(safeAdd(totalPending, pendingAuthorizations));
+    byCategory.push({
+      categoryName: catName,
+      actualBooked,
+      remainingEstimate,
+      knownScheduled,
+      pendingAuthorizations,
+    });
+  }
+  byCategory.sort((a, b) =>
+    (b.remainingEstimate + b.actualBooked + b.knownScheduled) - (a.remainingEstimate + a.actualBooked + a.knownScheduled),
+  );
+
+  return {
+    period,
+    periodStart,
+    periodEnd,
+    byAccount,
+    byCategory,
+    totals: {
+      actualBooked: totalBooked,
+      remainingEstimate: totalRemaining,
+      knownScheduled: totalScheduled,
+      pendingAuthorizations: totalPending,
+    },
+  };
+};
+
+const allowanceScope = (rt: RecurringTransaction): { accounts: Set<string>; categories: Set<string> } => {
+  const cfg = rt.spendingAllowance;
+  const accts = new Set<string>();
+  if (rt.accountId) accts.add(rt.accountId);
+  for (const leg of cfg?.accountAllocations ?? []) if (leg.accountId) accts.add(leg.accountId);
+  for (const id of cfg?.eligibleAccountIds ?? []) if (id) accts.add(id);
+
+  const cats = new Set<string>();
+  if (rt.category) cats.add(rt.category);
+  for (const c of cfg?.eligibleCategories ?? []) if (c) cats.add(c);
+  return { accounts: accts, categories: cats };
+};
+
+/**
+ * Flags overlapping allowances, ambiguous transaction ownership, manual overlaps,
+ * card-funded vs checking allowance separations, native currency mismatches, and lock conflicts (P3-06).
+ */
+export const detectAllowanceCollisions = (options: {
+  recurringTransactions: RecurringTransaction[];
+  occurrences: readonly AllowanceOccurrenceTarget[];
+  accounts: Account[];
+}): AllowanceCollision[] => {
+  const { recurringTransactions, occurrences, accounts } = options;
+  const accountNameById = new Map(accounts.map(a => [a.id, a.name]));
+  const collisions: AllowanceCollision[] = [];
+  const seen = new Set<string>();
+
+  const activeAllowances = recurringTransactions.filter(rt =>
+    isSpendingAllowance(rt) && !rt.pausedAt && !rt.isSkipped,
+  );
+
+  for (let i = 0; i < activeAllowances.length; i += 1) {
+    for (let j = i + 1; j < activeAllowances.length; j += 1) {
+      const a = activeAllowances[i];
+      const b = activeAllowances[j];
+      const scopeA = allowanceScope(a);
+      const scopeB = allowanceScope(b);
+      const sharedCats = [...scopeA.categories].filter(c => scopeB.categories.has(c));
+      const sharedAccts = [...scopeA.accounts].filter(id => scopeB.accounts.has(id));
+      if (sharedCats.length > 0 && sharedAccts.length > 0) {
+        const pairIds = [a.id, b.id].sort();
+        const key = `dup:${pairIds.join(',')}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const acctLabels = sharedAccts.map(id => accountNameById.get(id) ?? id).join(', ');
+          collisions.push({
+            id: key,
+            kind: 'duplicate-allowance',
+            severity: 'warning',
+            title: `Overlapping allowances in ${sharedCats.join(', ')}`,
+            detail: `${a.description} and ${b.description} both cover ${sharedCats.join(', ')} on ${acctLabels}. Confirm whether both belong in your forecast.`,
+            allowanceIds: pairIds,
+          });
+        }
+      }
+    }
+  }
+
+  for (const occ of occurrences) {
+    const st = occ.allowanceState;
+    if (!st) continue;
+
+    if (st.collisionAllowanceIds.length > 0) {
+      const involved = [occ.sourceId, ...st.collisionAllowanceIds].sort();
+      const key = `ambig:${involved.join(',')}:${st.periodStart}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        collisions.push({
+          id: key,
+          kind: 'ambiguous-ownership',
+          severity: 'warning',
+          title: `Shared transaction ownership (${occ.source})`,
+          detail: `Booked transactions in ${st.periodStart}..${st.periodEnd} match multiple allowances. Each transaction is counted once and never double-deducted.`,
+          allowanceIds: involved,
+          occurrenceKey: occ.key,
+        });
+      }
+    }
+
+    if (st.overlapWarning) {
+      const key = `overlap:${occ.key}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        collisions.push({
+          id: key,
+          kind: 'manual-overlap',
+          severity: 'warning',
+          title: `Manual overlap on ${occ.source}`,
+          detail: `Booked spending already occurred in ${st.periodStart}..${st.periodEnd} while the manual estimate remains active. Adjust or close the period manually if needed.`,
+          allowanceIds: [occ.sourceId],
+          occurrenceKey: occ.key,
+        });
+      }
+    }
+
+    if (st.cardFundedWarning) {
+      const key = `card:${occ.sourceId}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        collisions.push({
+          id: key,
+          kind: 'card-funded-separation',
+          severity: 'info',
+          title: `Card-funded spending tracked separately (${occ.source})`,
+          detail: `Credit card purchases matched this allowance; card settlement transfers remain excluded so cash isn't counted twice.`,
+          allowanceIds: [occ.sourceId],
+          occurrenceKey: occ.key,
+        });
+      }
+    }
+
+    if (st.currencyMismatchCount > 0) {
+      const key = `fx:${occ.key}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        collisions.push({
+          id: key,
+          kind: 'currency-mismatch',
+          severity: 'warning',
+          title: `Foreign-currency spend skipped (${occ.source})`,
+          detail: `${st.currencyMismatchCount} ${st.currencyMismatchCount === 1 ? 'transaction' : 'transactions'} outside ${occ.currency} cannot be auto-subtracted without explicit FX conversion.`,
+          allowanceIds: [occ.sourceId],
+          occurrenceKey: occ.key,
+        });
+      }
+    }
+
+    if (st.lockConflict) {
+      const key = `lock:${occ.key}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        collisions.push({
+          id: key,
+          kind: 'lock-conflict',
+          severity: 'info',
+          title: `Manual lock preserved (${occ.source})`,
+          detail: `Your locked amount overrides auto-reconciliation (${st.autoSuggestedRemaining} suggested).`,
+          allowanceIds: [occ.sourceId],
+          occurrenceKey: occ.key,
+        });
+      }
+    }
+  }
+
+  return collisions;
 };
