@@ -36,12 +36,14 @@ import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
+import AccountLiquidityPanel from '../components/AccountLiquidityPanel';
 import {
-  accountingBridge, forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, previewSeriesEdit, recurrenceScopeCounts, rangeEnd, rangeFromDuration, transferSuggestions,
+  accountingBridge, blockedContractualMoves, forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, previewSeriesEdit, recurrenceScopeCounts, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
 import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
 
+const SUBVIEWS = [{ id: 'overview', label: 'Overview' }, { id: 'liquidity', label: 'Account liquidity & health' }];
 const VIEWS = [{ id: 'chart', label: 'Chart' }, { id: 'list', label: 'List' }];
 const LEGEND = [
   { label: 'Money in', shape: 'rounded-full', colour: 'var(--money-in)' },
@@ -75,6 +77,7 @@ const Forecasting: React.FC = () => {
 
   const [accountScope, setSelectedAccountIds] = useState<string[]>();
   const [range, setRange] = useState<ForecastRange>(rangeFromDuration(preferences.defaultForecastPeriod));
+  const [subview, setSubview] = useState<'overview' | 'liquidity'>('overview');
   const [view, setView] = useState('chart');
   const [showGoals, setShowGoals] = useState(true);
   const [splitAccounts, setSplitAccounts] = useState(false);
@@ -140,7 +143,8 @@ const Forecasting: React.FC = () => {
   const hasIncompleteCoverage = hasMissingRates || hasMissingAccounts || hasUnassigned || hasNonCashAccounts;
   const allSuggestions = useMemo(() => hasIncompleteCoverage ? [] : bufferSuggestions(projection, cushion, 12), [projection, cushion, hasIncompleteCoverage]);
   const suggestions = useMemo(() => allSuggestions.filter(item => !dismissed.includes(item.id)).slice(0, 4), [allSuggestions, dismissed]);
-  const allTransferFixes = useMemo(() => hasIncompleteCoverage ? [] : transferSuggestions(projection, selectedAccounts, 3), [projection, selectedAccounts, hasIncompleteCoverage]);
+  const blockedContracts = useMemo(() => hasIncompleteCoverage ? [] : blockedContractualMoves(projection, cushion), [projection, cushion, hasIncompleteCoverage]);
+  const allTransferFixes = useMemo(() => hasIncompleteCoverage ? [] : transferSuggestions(projection, selectedAccounts, 3, { globalCushion: cushion }), [projection, selectedAccounts, hasIncompleteCoverage, cushion]);
   const transferFixes = useMemo(() => allTransferFixes.filter(item => !dismissed.includes(item.id)), [allTransferFixes, dismissed]);
   const dismissedCount = (allSuggestions.length - allSuggestions.filter(item => !dismissed.includes(item.id)).length)
     + (allTransferFixes.length - transferFixes.length);
@@ -701,7 +705,8 @@ const Forecasting: React.FC = () => {
           )}
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
-          {!isPhone && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
+          <SegmentedControl items={SUBVIEWS} activeId={subview} onChange={id => setSubview(id as 'overview' | 'liquidity')} />
+          {!isPhone && subview === 'overview' && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
           <SegmentedControl items={FORECAST_RANGES} activeId={range} onChange={id => setRange(id as ForecastRange)} scrollable />
         </div>
       </div>
@@ -728,6 +733,18 @@ const Forecasting: React.FC = () => {
 
       {!hasAccounts ? (
         <EmptyState icon="bank" title="Choose an account" description="The forecast follows the accounts you pick." />
+      ) : subview === 'liquidity' ? (
+        <AccountLiquidityPanel
+          projection={projection}
+          accounts={selectedAccounts}
+          recurringTransactions={recurringTransactions}
+          overrides={recurringTransactionOverrides}
+          allowanceCoverage={allowanceCoverage}
+          globalCushion={cushion}
+          rates={preferences.conversionRates}
+          convert={convert}
+          today={today}
+        />
       ) : (
         <div className="grid gap-6 max-md:gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-6 max-md:space-y-4">
@@ -876,9 +893,12 @@ const Forecasting: React.FC = () => {
                             <p className="type-caption mt-0.5 text-muted">
                               From {accountName(item.fromAccountId) ?? 'account'} by {shortDay(item.byDate)} to avoid a{' '}
                               <span className="whitespace-nowrap font-semibold text-ink"><Amount value={item.lowestBalance} currency={getMainCurrency()} /></span> dip.
+                              {item.partialRelief && item.shortfallRemaining && (
+                                <> Partial relief — <Amount value={item.shortfallRemaining} currency={getMainCurrency()} /> remains uncovered without breaching donor reserves.</>
+                              )}
                             </p>
                           </div>
-                          <Badge className="shrink-0" tone="blue">Transfer</Badge>
+                          <Badge className="shrink-0" tone={item.partialRelief ? 'attention' : 'blue'}>{item.partialRelief ? 'Partial transfer' : 'Transfer'}</Badge>
                         </div>
                         <div className="mt-2.5 flex items-center gap-2">
                           <Button size="sm" variant="primary" onPress={() => applyTransferSuggestion(item)}>Plan transfer</Button>
@@ -913,6 +933,12 @@ const Forecasting: React.FC = () => {
                 <div className="mt-3 border-t border-line pt-3">
                   <Button size="sm" variant="ghost" onPress={() => setDismissed([])}>Show {dismissedCount} dismissed</Button>
                 </div>
+              )}
+
+              {dipsBelow && blockedContracts.length > 0 && (
+                <p className="type-caption mt-3 border-t border-line pt-2.5 text-muted">
+                  Contractual or fixed-date obligation(s) ({blockedContracts.slice(0, 2).map(b => b.description).join(', ')}) cannot be deferred automatically.
+                </p>
               )}
             </section>
 

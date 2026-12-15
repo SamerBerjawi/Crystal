@@ -78,7 +78,7 @@ test('PLN-10 / A44 projected growth appears in the bridge, not as an unexplained
   assert.equal(lowestPoint(p.days)!.value, 10000);
 });
 
-test('PLN-12 / A47 two recipients cannot both draw the same donor surplus', { todo: 'P5-04' }, () => {
+test('PLN-12 / A47 two recipients cannot both draw the same donor surplus', () => {
   const accounts = [acct('donor'), acct('a'), acct('b')];
   const bills: BillPayment[] = [
     { id: 'ba', description: 'A', amount: -300, type: 'payment', currency: 'EUR', dueDate: '2026-12-15', status: 'unpaid', accountId: 'a' },

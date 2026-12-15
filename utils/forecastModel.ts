@@ -963,63 +963,119 @@ export interface TransferSuggestion {
   byDate: string;
   lowestBalance: number;
   surplusAfter: number;
+  partialRelief?: boolean;
+  shortfallRemaining?: number;
 }
 
 const isCashAccount = (a: Account) => a.type === 'Checking' || a.type === 'Savings';
 
+export interface TransferSuggestionOptions {
+  protectedReserves?: Record<string, number>;
+  globalCushion?: number;
+}
+
 /**
- * Recommends a one-time transfer from a surplus cash account when another selected cash account is projected
- * to fall below 0, picking the donor with the highest minimum balance across the horizon.
+ * Jointly simulates donor/recipient transfers across all horizon days so competing recipients can never
+ * reuse the same donor cash (PLN-12, A47). Respects protected account reserves and checks donor minima
+ * chronologically; marks partial relief when donor surplus is smaller than total need.
  */
-export const transferSuggestions = (projection: Projection, accounts: Account[], limit = 3): TransferSuggestion[] => {
+export const transferSuggestions = (
+  projection: Projection,
+  accounts: Account[],
+  limit = 3,
+  options?: TransferSuggestionOptions,
+): TransferSuggestion[] => {
   const cash = accounts.filter(isCashAccount);
   if (cash.length < 2 || projection.days.length === 0) return [];
 
-  const minByAccount = new Map<string, number>();
+  const protectedByAccount = new Map<string, number>();
   for (const a of cash) {
-    let min = Infinity;
-    for (const day of projection.days) {
-      const bal = day.byAccount[a.id] ?? 0;
-      if (bal < min) min = bal;
-    }
-    minByAccount.set(a.id, round2(min));
+    const res = options?.protectedReserves?.[a.id] ?? projection.reserveSummary?.byAccount.find(r => r.accountId === a.id)?.allocated ?? 0;
+    protectedByAccount.set(a.id, round2(Math.max(0, res)));
   }
+
+  // Track live daily balances per cash account as accepted transfers mutate donor/recipient trajectories.
+  const simBalances = new Map<string, number[]>();
+  for (const a of cash) {
+    simBalances.set(a.id, projection.days.map(d => round2(d.byAccount[a.id] ?? 0)));
+  }
+
+  const deficitRecipients = cash
+    .map(recipient => {
+      const series = simBalances.get(recipient.id)!;
+      const firstNegIdx = series.findIndex(v => v < -0.005);
+      const minVal = Math.min(...series);
+      return { recipient, firstNegIdx, minVal };
+    })
+    .filter(item => item.firstNegIdx >= 0 && Math.abs(item.minVal) >= 1)
+    .sort((a, b) => a.firstNegIdx - b.firstNegIdx || a.minVal - b.minVal);
 
   const out: TransferSuggestion[] = [];
-  for (const recipient of cash) {
-    const minRecipient = minByAccount.get(recipient.id) ?? 0;
-    if (minRecipient >= 0) continue;
-    const needed = round2(Math.abs(minRecipient));
-    if (needed < 1) continue;
 
-    const firstNegDay = projection.days.find(d => (d.byAccount[recipient.id] ?? 0) < 0);
-    if (!firstNegDay) continue;
+  for (const { recipient } of deficitRecipients) {
+    if (out.length >= limit) break;
+    const recSeries = simBalances.get(recipient.id)!;
+    const firstNegIdx = recSeries.findIndex(v => v < -0.005);
+    if (firstNegIdx < 0) continue;
+    const minRecipient = round2(Math.min(...recSeries));
+    let remainingNeed = round2(Math.abs(minRecipient));
+    if (remainingNeed < 1) continue;
+    const byDate = projection.days[firstNegIdx].date;
 
-    let bestDonor: Account | undefined;
-    let bestDonorMin = 0;
-    for (const donor of cash) {
-      if (donor.id === recipient.id) continue;
-      const donorMin = minByAccount.get(donor.id) ?? 0;
-      if (donorMin > bestDonorMin) {
-        bestDonor = donor;
-        bestDonorMin = donorMin;
+    while (remainingNeed >= 1 && out.length < limit) {
+      let bestDonor: Account | undefined;
+      let bestAvailable = 0;
+
+      for (const donor of cash) {
+        if (donor.id === recipient.id) continue;
+        const donorSeries = simBalances.get(donor.id)!;
+        const donorMinFromDate = Math.min(...donorSeries.slice(firstNegIdx));
+        const donorGlobalMin = Math.min(...donorSeries);
+        const usableMin = Math.min(donorMinFromDate, donorGlobalMin);
+        const freeSurplus = round2(Math.max(0, usableMin - (protectedByAccount.get(donor.id) ?? 0)));
+        if (freeSurplus > bestAvailable) {
+          bestDonor = donor;
+          bestAvailable = freeSurplus;
+        }
       }
-    }
-    if (!bestDonor || bestDonorMin < 1) continue;
 
-    const amount = round2(Math.min(needed, bestDonorMin));
-    out.push({
-      id: `transfer:${bestDonor.id}:${recipient.id}:${firstNegDay.date}`,
-      fromAccountId: bestDonor.id,
-      toAccountId: recipient.id,
-      amount,
-      byDate: firstNegDay.date,
-      lowestBalance: minRecipient,
-      surplusAfter: round2(bestDonorMin - amount),
-    });
+      if (!bestDonor || bestAvailable < 1) break;
+      const amount = round2(Math.min(remainingNeed, bestAvailable));
+      const donorSeries = simBalances.get(bestDonor.id)!;
+      for (let i = firstNegIdx; i < donorSeries.length; i += 1) {
+        donorSeries[i] = round2(safeAdd(donorSeries[i], -amount));
+        recSeries[i] = round2(safeAdd(recSeries[i], amount));
+      }
+      const nextRemaining = round2(Math.max(0, remainingNeed - amount));
+      out.push({
+        id: `transfer:${bestDonor.id}:${recipient.id}:${byDate}`,
+        fromAccountId: bestDonor.id,
+        toAccountId: recipient.id,
+        amount,
+        byDate,
+        lowestBalance: minRecipient,
+        surplusAfter: round2(bestAvailable - amount),
+        ...(nextRemaining >= 1 ? { partialRelief: true, shortfallRemaining: nextRemaining } : {}),
+      });
+      remainingNeed = nextRemaining;
+    }
   }
 
-  return out.sort((a, b) => a.lowestBalance - b.lowestBalance).slice(0, limit);
+  return out;
+};
+
+/** Identifies fixed or contractual outflows blocking automatic rescheduling before a low-balance dip (PLN-13, A48). */
+export const blockedContractualMoves = (projection: Projection, cushion: number): ForecastEvent[] => {
+  const { first } = daysBelow(projection.days, cushion);
+  if (!first) return [];
+  const earliest = iso(addDays(parseLocalDate(first), -21));
+  return projection.events.filter(event =>
+    event.amount < 0
+    && event.date >= earliest
+    && event.date <= first
+    && !canSuggestMove(event)
+    && event.kind !== 'goal',
+  );
 };
 
 export const isOpenPaymentTermStatus = (status: PaymentTermStatus | undefined): boolean =>
