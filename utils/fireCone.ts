@@ -10,7 +10,7 @@ import { round2, toLocalISOString } from '../utils';
  */
 
 /** A one-off amount at a date: positive money in (an inheritance), negative money out (a house deposit, a gap year). */
-export interface PlanEvent { id?: string; label: string; date: string; amount: number }
+export interface PlanEvent { id?: string; label: string; date: string; amount: number; sourceId?: string }
 
 export interface ConeInput {
   /** What the counted accounts hold today. */
@@ -31,6 +31,12 @@ export interface ConeInput {
   pensionMonthly?: number;
   /** Years from today when post-retirement monthly income begins. */
   pensionStartYears?: number;
+  /** Optional partial/reduced work monthly cash earned during transition years after `retireInYears`. */
+  reducedWorkMonthly?: number;
+  /** Duration in years of the reduced/partial work phase after stopping full-time work. */
+  reducedWorkYears?: number;
+  /** Optional explicit effective tax rate (0..0.6) applied to retirement withdrawals only when user configures >0. */
+  effectiveTaxRate?: number;
   /** The share of futures that must work out for a date to count as "on course". */
   targetOdds?: number;
   /** The year, counted from now, to draw the range of outcomes for. Left out, the earliest on-course year (or the last one). */
@@ -62,6 +68,9 @@ export interface FireMilestones {
   coastFireReached: boolean;
 }
 
+export type FireScenarioMode = 'standard' | 'early' | 'partial-coast' | 'reduced-work';
+export type FireDisplayBasis = 'real' | 'nominal';
+
 /** What is kept between visits. Anything left out falls back to your own figures or the defaults. */
 export interface FireSettings {
   stopIn?: number;
@@ -74,6 +83,15 @@ export interface FireSettings {
   pensionStartYears?: number;
   accountIds?: string[];
   events?: PlanEvent[];
+  /** Phase 6 opt-in timeline/display/tax settings (strictly additive). */
+  mode?: FireScenarioMode;
+  displayBasis?: FireDisplayBasis;
+  inflationRate?: number;
+  effectiveTaxRate?: number;
+  reducedWorkMonthly?: number;
+  reducedWorkYears?: number;
+  investableSharePct?: number;
+  useForecastHandoff?: boolean;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -84,12 +102,18 @@ export const normalizeFireSettings = (raw: unknown): FireSettings => {
   const i = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const events = (Array.isArray(i.events) ? i.events : []).flatMap((e: any): PlanEvent[] =>
     e && typeof e.label === 'string' && typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && toLocalISOString(new Date(e.date + "T00:00:00")) === e.date && num(e.amount) && e.amount !== 0
-      ? [{ id: typeof e.id === 'string' ? e.id : undefined, label: e.label.slice(0, 60), date: e.date, amount: round2(clamp(e.amount, -1e9, 1e9)) }]
+      ? [{ id: typeof e.id === 'string' ? e.id : undefined, ...(typeof e.sourceId === 'string' ? { sourceId: e.sourceId } : {}), label: e.label.slice(0, 60), date: e.date, amount: round2(clamp(e.amount, -1e9, 1e9)) }]
       : [],
   ).slice(0, 20);
   const accountIds = Array.isArray(i.accountIds)
     ? i.accountIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
     : undefined;
+  const mode: FireScenarioMode | undefined =
+    i.mode === 'standard' || i.mode === 'early' || i.mode === 'partial-coast' || i.mode === 'reduced-work'
+      ? i.mode
+      : undefined;
+  const displayBasis: FireDisplayBasis | undefined =
+    i.displayBasis === 'real' || i.displayBasis === 'nominal' ? i.displayBasis : undefined;
   return {
     stopIn: num(i.stopIn) ? Math.round(clamp(i.stopIn, 0, 35)) : undefined,
     spending: num(i.spending) ? round2(clamp(i.spending, 0, 1e8)) : undefined,
@@ -100,6 +124,14 @@ export const normalizeFireSettings = (raw: unknown): FireSettings => {
     pensionMonthly: num(i.pensionMonthly) ? round2(clamp(i.pensionMonthly, 0, 1e6)) : undefined,
     pensionStartYears: num(i.pensionStartYears) ? Math.round(clamp(i.pensionStartYears, 0, 50)) : undefined,
     ...(accountIds ? { accountIds } : {}),
+    ...(mode ? { mode } : {}),
+    ...(displayBasis ? { displayBasis } : {}),
+    ...(num(i.inflationRate) ? { inflationRate: clamp(i.inflationRate, 0, 0.15) } : {}),
+    ...(num(i.effectiveTaxRate) ? { effectiveTaxRate: clamp(i.effectiveTaxRate, 0, 0.6) } : {}),
+    ...(num(i.reducedWorkMonthly) ? { reducedWorkMonthly: round2(clamp(i.reducedWorkMonthly, 0, 1e6)) } : {}),
+    ...(num(i.reducedWorkYears) ? { reducedWorkYears: Math.round(clamp(i.reducedWorkYears, 0, 30)) } : {}),
+    ...(num(i.investableSharePct) ? { investableSharePct: Math.round(clamp(i.investableSharePct, 0, 100)) } : {}),
+    ...(typeof i.useForecastHandoff === 'boolean' ? { useForecastHandoff: i.useForecastHandoff } : {}),
     events,
   };
 };
@@ -149,6 +181,9 @@ interface Run {
   totalMonths: number;
   pensionMonthly: number;
   pensionStartMonth: number;
+  reducedWorkMonthly: number;
+  reducedWorkEndMonth: number;
+  taxRate: number;
   eventAt: Map<number, number>;
 }
 
@@ -159,6 +194,7 @@ const walk = (shocks: Float32Array, paths: number, stride: number, run: Run, kee
   const drift = Math.log(1 + run.mean) / 12 - (sigma * sigma) / 2;
   const years = Math.floor(run.totalMonths / 12);
   const yearEnds = keepYears ? new Float64Array(paths * (years + 1)) : null;
+  const grossSpendFactor = run.taxRate > 0 && run.taxRate < 0.9 ? 1 / (1 - run.taxRate) : 1;
   let lasted = 0;
   const ends = new Float64Array(paths);
   for (let p = 0; p < paths; p++) {
@@ -168,9 +204,13 @@ const walk = (shocks: Float32Array, paths: number, stride: number, run: Run, kee
     const row = p * stride;
     for (let month = 1; month <= run.totalMonths; month++) {
       value *= Math.exp(drift + sigma * shocks[row + month - 1]);
-      value += month <= run.retireMonth ? run.saving : -run.spend / 12;
-      if (run.pensionMonthly > 0 && month > run.retireMonth && month > run.pensionStartMonth) {
-        value += run.pensionMonthly;
+      if (month <= run.retireMonth) {
+        value += run.saving;
+      } else {
+        const monthlyNeed = (run.spend / 12) * grossSpendFactor;
+        const pension = run.pensionMonthly > 0 && month > run.pensionStartMonth ? run.pensionMonthly : 0;
+        const bridgeEarned = run.reducedWorkMonthly > 0 && month <= run.reducedWorkEndMonth ? run.reducedWorkMonthly : 0;
+        value += pension + bridgeEarned - monthlyNeed;
       }
       const event = run.eventAt.get(month);
       if (event) value += event;
@@ -211,6 +251,9 @@ export const buildCone = (input: ConeInput): Cone => {
   const shocks = makeShocks(paths, totalMonths, seed);
   const pensionMonthly = Math.max(0, input.pensionMonthly ?? 0);
   const pensionStartMonth = Math.max(0, Math.round(input.pensionStartYears ?? 0)) * 12;
+  const reducedWorkMonthly = Math.max(0, input.reducedWorkMonthly ?? 0);
+  const reducedWorkMonths = Math.max(0, Math.round(input.reducedWorkYears ?? 0)) * 12;
+  const taxRate = Math.min(0.6, Math.max(0, input.effectiveTaxRate ?? 0));
 
   const eventAt = buildEventMap(input.today, input.events);
   const runFor = (retireYears: number): Run => ({
@@ -223,6 +266,9 @@ export const buildCone = (input: ConeInput): Cone => {
     totalMonths: (retireYears + planYears) * 12,
     pensionMonthly,
     pensionStartMonth,
+    reducedWorkMonthly,
+    reducedWorkEndMonth: retireYears * 12 + reducedWorkMonths,
+    taxRate,
     eventAt,
   });
 
@@ -289,6 +335,9 @@ export const computeFireMilestones = (input: ConeInput, cone: Cone): FireMilesto
       totalMonths,
       pensionMonthly: Math.max(0, input.pensionMonthly ?? 0),
       pensionStartMonth: Math.max(0, Math.round(input.pensionStartYears ?? 0)) * 12,
+      reducedWorkMonthly: Math.max(0, input.reducedWorkMonthly ?? 0),
+      reducedWorkEndMonth: retireYears * 12 + Math.max(0, Math.round(input.reducedWorkYears ?? 0)) * 12,
+      taxRate: Math.min(0.6, Math.max(0, input.effectiveTaxRate ?? 0)),
       eventAt,
     },
     false,

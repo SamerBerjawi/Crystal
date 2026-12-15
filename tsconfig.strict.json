@@ -24,6 +24,7 @@
     "utils/annualPlanner.ts",
     "utils/scenarioStudio.ts",
     "utils/debtCashFlow.ts",
+    "utils/firePlanning3.ts",
     "utils/goalsModel.ts",
     "utils/goalReserves.ts",
     "utils/goalOptimizer.ts",
