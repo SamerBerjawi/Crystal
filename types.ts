@@ -558,6 +558,46 @@ export type GoalType = 'one-time' | 'recurring';
 
 export type GoalCategory = 'savings' | 'expense' | 'income';
 
+export type GoalKind =
+  | 'virtual-reserve'
+  | 'transfer'
+  | 'expense-milestone'
+  | 'expected-income'
+  | 'investment'
+  | 'debt-reduction'
+  | 'ongoing'
+  | 'project';
+
+export type GoalPriority = 'mandatory' | 'protected' | 'flexible';
+
+export interface GoalFundingSource {
+  accountId: string;
+  /** Share of each contribution sourced from this account (0-100). */
+  sharePct?: number;
+  /** Optional explicit contribution cap/amount per period from this account. */
+  amount?: number;
+}
+
+export interface GoalSourceLink {
+  kind: 'bill' | 'invoice' | 'trip' | 'recurring';
+  id: string;
+  label?: string;
+}
+
+export interface GoalMilestone {
+  id: string;
+  name: string;
+  kind: 'deposit' | 'installment' | 'final-payment' | 'income';
+  amount: number;
+  date: string;
+  accountId?: string;
+  currency?: Currency;
+  priority?: GoalPriority;
+  sourceLink?: GoalSourceLink;
+  paid?: boolean;
+  paidTransactionId?: string;
+}
+
 export type GoalProjectionStatus = 'on-track' | 'at-risk' | 'off-track';
 
 export interface GoalProjection {
@@ -596,6 +636,28 @@ export interface FinancialGoal {
   dueDateOfMonth?: number;
   completed?: boolean;
   disabled?: boolean;
+  /** Explicit Goal 3.0 lifecycle classification (P4-01). Legacy records derive a display kind without altering semantics. */
+  goalKind?: GoalKind;
+  /** Priority used for reserve allocation and funding optimization (mandatory > protected > flexible). */
+  priority?: GoalPriority;
+  /** Explicitly earmarks funded savings as a virtual account reserve without moving bank cash (P4-01/P4-03). */
+  isVirtualReserve?: boolean;
+  /** Account whose cash balance holds this virtual reserve (defaults to destinationAccountId or paymentAccountId). */
+  reserveAccountId?: string;
+  /** Marks this reserve as part of the user's emergency cushion (for global cushion overlap checks). */
+  isEmergencyCushion?: boolean;
+  /** Multiple funding accounts for contributions/sinking funds (P4-03). */
+  fundingSources?: GoalFundingSource[];
+  /** Links to external planning obligations (bills, invoices, trips, recurring series) so milestones never double-count. */
+  sourceLinks?: GoalSourceLink[];
+  /** Booked expense ledger transaction IDs that consumed/settled a reserved expense goal (A52). */
+  expenseTransactionIds?: string[];
+  /** Explicit manual expense settled override when a reserved expense has been spent. */
+  expenseSettledAmount?: number;
+  /** Project milestones for phased or multi-date project goals (P4-04). */
+  milestones?: GoalMilestone[];
+  /** User notes on the goal. */
+  notes?: string;
   // For UI display, calculated dynamically
   projection?: GoalProjection;
 }
@@ -873,6 +935,8 @@ export interface AppPreferences {
   dashboardHiddenWidgets?: Record<string, string[]>;
   /** Held back from Safe to spend, in EUR. */
   safeToSpendCushion?: number;
+  /** How goal virtual reserves combine with global `safeToSpendCushion`: stack both or avoid double-counting emergency overlap. */
+  goalReserveCushionPolicy?: 'stack' | 'overlap';
   /** Account-level flag (kept with the data, not the browser) so onboarding does not reappear on a new device. */
   onboardingCompleted?: boolean;
   /** Savings sprints the user started; synced across devices. */

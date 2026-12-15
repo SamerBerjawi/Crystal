@@ -61,7 +61,7 @@ const Forecasting: React.FC = () => {
   const { transactions } = useTransactionsContext();
   const { tags } = useTagsContext();
   const { warrants } = useWarrantsContext();
-  const { financialGoals, saveFinancialGoal } = useGoalsContext();
+  const { financialGoals, goalOrder, saveFinancialGoal } = useGoalsContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const { activeGoalIds, setActiveGoalIds } = useInsightsView();
   const { preferences, setPreferences } = usePreferencesContext();
@@ -120,11 +120,12 @@ const Forecasting: React.FC = () => {
     return forecastFromData(
       { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
       selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+      { goalOrder, globalCushion: cushion, cushionPolicy: preferences.goalReserveCushionPolicy },
     );
-  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions, convert]);
+  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions, convert, goalOrder, cushion, preferences.goalReserveCushionPolicy]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
-  const bridge = useMemo(() => accountingBridge(projection, selectedAccounts, 0, convert), [projection, selectedAccounts, convert]);
+  const bridge = useMemo(() => accountingBridge(projection, selectedAccounts, undefined, convert), [projection, selectedAccounts, convert]);
   const peakInTransit = useMemo(() => round2(Math.max(0, ...projection.days.map(day => day.inTransit ?? 0))), [projection.days]);
   const isWeekly = projection.days.length > WEEKLY_AFTER_DAYS;
   const bubbles = useMemo(() => forecastBubbles(projection.events, isWeekly, today), [projection.events, isWeekly, today]);
@@ -951,6 +952,12 @@ const Forecasting: React.FC = () => {
                   <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Transfer fees</dt><dd className="type-figure-row text-money-out"><Amount value={-bridge.transferFees} currency={getMainCurrency()} tone="flow" /></dd></div>
                 )}
                 <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-body-strong text-ink">Closing cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.closingCash} currency={getMainCurrency()} /></dd></div>
+                {bridge.reservedCash > 0 && (
+                  <>
+                    <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Reserved cash</dt><dd className="type-figure-row text-attention-text"><Amount value={bridge.reservedCash} currency={getMainCurrency()} /></dd></div>
+                    <div className="flex justify-between gap-3"><dt className="type-body text-muted">Discretionary cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.discretionaryCash} currency={getMainCurrency()} /></dd></div>
+                  </>
+                )}
                 {(bridge.accruedInterest !== 0 || bridge.marketValuation !== 0) && (
                   <>
                     {bridge.accruedInterest !== 0 && (

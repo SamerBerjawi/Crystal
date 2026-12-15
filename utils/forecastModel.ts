@@ -1,4 +1,5 @@
 import { goalsWithBookedProgress } from './goalContributions';
+import { allocateGoalFundingLegs, isVirtualReserveGoal, reconcileAccountReserves, type ReserveCushionPolicy, type ReserveReconciliationResult } from './goalReserves';
 import { overrideConflicts } from './occurrenceOverrides';
 import { goalCategoryOf, goalMovements, isActiveGoal } from './goalSchedule';
 import businessDays from '../server/src/businessDays';
@@ -148,6 +149,10 @@ export interface ForecastDay {
   marketValuation?: number;
   /** `total` less `valuation`: what cash floors, lows and safe-to-spend use (D-09). */
   cash?: number;
+  /** Earmarked virtual sinking-fund cash on this day (does not alter bank balances, A50/A52). */
+  reservedCash?: number;
+  /** Unreserved cash (`cash - reservedCash`). */
+  discretionaryCash?: number;
   /** Funds currently in transit between two in-scope accounts on this day (A43). */
   inTransit?: number;
 }
@@ -179,6 +184,9 @@ export interface Projection {
   inTransitStart?: number;
   inTransitEnd?: number;
   transferFees?: number;
+  /** Initial allocated virtual goal reserves and full reserve reconciliation summary (P4-01/P4-03). */
+  reservedCash?: number;
+  reserveSummary?: ReserveReconciliationResult;
 }
 
 /** Currency gaps affecting the selected projection, including movements with no account. */
@@ -224,6 +232,9 @@ export interface ProjectInput {
   /** Explicit overdue handling policy: 'window' (default 7d), 'all' (every unresolved overdue), or 'none'. */
   overduePolicy?: OverduePolicy;
   overdueLookbackDays?: number;
+  goalOrder?: readonly string[];
+  globalCushion?: number;
+  cushionPolicy?: ReserveCushionPolicy;
 }
 
 /** The projection (E-01…E-05, F-08, F-10, FIX-005, FIX-006). */
@@ -512,6 +523,21 @@ export const projectBalances = (input: ProjectInput): Projection => {
 
   const overdueGoals: ForecastEvent[] = [];
   const excludedGoals: ForecastEvent[] = [];
+  // Reconcile virtual reserves on selected cash accounts (A50, A52, A53).
+  const reserveSummary = reconcileAccountReserves({
+    goals,
+    activeGoalIds: input.activeGoalIds,
+    accounts,
+    todayBalances: startBalances,
+    convert,
+    goalOrder: input.goalOrder,
+    globalCushion: input.globalCushion,
+    cushionPolicy: input.cushionPolicy,
+    transactions: input.allTransactions,
+    todayStr,
+  });
+  const reserveReleaseByDate = new Map<string, number>();
+  const releasedReserveGoalIds = new Set<string>();
   // Goals.
   const activeIds = new Set(input.activeGoalIds);
   const goalsById = new Map(goals.map(g => [g.id, g]));
@@ -519,13 +545,23 @@ export const projectBalances = (input: ProjectInput): Projection => {
     if (!isActiveGoal(g, goalsById, activeIds)) continue;
     const category = goalCategoryOf(g);
     const to = category === 'savings' ? g.destinationAccountId : undefined;
+    const hasMultiSources = category !== 'income' && (g.fundingSources?.length ?? 0) > 0;
     for (const m of goalMovements(g, today, end, input.goalOverrides)) {
       const from = m.accountId;
-      if (from && !selected.has(from) && !(to && selected.has(to))) continue;
+      const sourceMatch = !hasMultiSources
+        ? (!from || selected.has(from) || !!(to && selected.has(to)))
+        : (!!(to && selected.has(to)) || g.fundingSources!.some(s => selected.has(s.accountId)));
+      if (!sourceMatch) continue;
       const value = round2(convert(m.amount, g.currency));
       const legs: { accountId: string | null; amount: number }[] = [];
       if (category === 'income') legs.push({ accountId: from && selected.has(from) ? from : null, amount: value });
-      else {
+      else if (hasMultiSources && !m.override?.accountId) {
+        for (const splitLeg of allocateGoalFundingLegs(g, value)) {
+          if (!splitLeg.accountId) legs.push({ accountId: null, amount: -splitLeg.amount });
+          else if (selected.has(splitLeg.accountId)) legs.push({ accountId: splitLeg.accountId, amount: -splitLeg.amount });
+        }
+        if (to && selected.has(to)) legs.push({ accountId: to, amount: value });
+      } else {
         if (!from) legs.push({ accountId: null, amount: -value });
         else if (selected.has(from)) legs.push({ accountId: from, amount: -value });
         if (to && to !== from && selected.has(to)) legs.push({ accountId: to, amount: value });
@@ -552,7 +588,17 @@ export const projectBalances = (input: ProjectInput): Projection => {
       };
       if (m.excluded || !event.legs.length) excludedGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
       else if (event.overdue) overdueGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
-      else push(event);
+      else {
+        if (m.kind === 'target' && isVirtualReserveGoal(g) && event.amount < 0 && !releasedReserveGoalIds.has(g.id)) {
+          const allocatedReserve = reserveSummary.byGoal.get(g.id)?.allocated ?? 0;
+          if (allocatedReserve > 0.005) {
+            const released = round2(Math.min(allocatedReserve, Math.abs(event.amount)));
+            reserveReleaseByDate.set(event.date, round2(safeAdd(reserveReleaseByDate.get(event.date) ?? 0, released)));
+            releasedReserveGoalIds.add(g.id);
+          }
+        }
+        push(event);
+      }
     }
   }
 
@@ -568,6 +614,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
   let valuation = 0;
   let inTransit = initialInTransit;
   let transferFees = initialTransferFees;
+  let activeReservedCash = reserveSummary.totalAllocated;
   const marketDaily = assumptions.marketReturn ? Math.pow(1 + assumptions.marketReturn / 100, 1 / 365) - 1 : 0;
   const days: ForecastDay[] = [];
   const events: ForecastEvent[] = [];
@@ -620,15 +667,25 @@ export const projectBalances = (input: ProjectInput): Projection => {
       dayEvents.push(full);
       events.push(full);
     }
+    if (reserveReleaseByDate.has(date)) {
+      activeReservedCash = round2(Math.max(0, activeReservedCash - reserveReleaseByDate.get(date)!));
+    }
+    const dayCash = round2(total - valuation);
     days.push({
       date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents,
-      unassigned, valuation, accruedInterest, marketValuation, cash: round2(total - valuation),
+      unassigned, valuation, accruedInterest, marketValuation, cash: dayCash,
+      ...(activeReservedCash > 0 || reserveSummary.totalAllocated > 0 ? {
+        reservedCash: activeReservedCash,
+        discretionaryCash: round2(safeAdd(dayCash, -activeReservedCash)),
+      } : {}),
       ...(inTransit > 0 ? { inTransit } : {}),
     });
   }
   return {
     start, startByAccount, days, events, excludedOverdueOccurrences, overdueGoals, excludedGoals,
     unassigned, valuation, accruedInterest, marketValuation,
+    ...(reserveSummary.totalAllocated > 0 ? { reservedCash: reserveSummary.totalAllocated } : {}),
+    reserveSummary,
     ...(initialInTransit > 0 ? { inTransitStart: initialInTransit } : {}),
     ...(inTransit > 0 ? { inTransitEnd: inTransit } : {}),
     ...(transferFees > 0 ? { transferFees } : {}),
@@ -1242,6 +1299,9 @@ export type ForecastData = Pick<OccurrenceInput, 'recurring' | 'overrides' | 'bi
 export interface ForecastOptions {
   overduePolicy?: OverduePolicy;
   overdueLookbackDays?: number;
+  goalOrder?: readonly string[];
+  globalCushion?: number;
+  cushionPolicy?: ReserveCushionPolicy;
 }
 
 /** The one way a forecast is worked out from saved data, so Overview and Forecast can't disagree. */
@@ -1296,6 +1356,9 @@ export const forecastFromData = (
     assumptions,
     overduePolicy: options?.overduePolicy,
     overdueLookbackDays: options?.overdueLookbackDays,
+    goalOrder: options?.goalOrder,
+    globalCushion: options?.globalCushion,
+    cushionPolicy: options?.cushionPolicy,
   });
   projection.goalReceiptClaims = schedule.usedTxIds;
   const selectedIds = new Set(selected.map(account => account.id));
@@ -1520,7 +1583,7 @@ export interface AccountingBridge {
 export const accountingBridge = (
   projection: Projection,
   accounts: Account[],
-  reservedCash = 0,
+  reservedCash?: number,
   convert?: Converter,
 ): AccountingBridge => {
   let cashIn = 0;
@@ -1544,6 +1607,7 @@ export const accountingBridge = (
   const lastDay = projection.days.at(-1);
   const closingTotal = round2(lastDay ? lastDay.total : projection.start);
   const closingCash = round2(lastDay ? (lastDay.cash ?? safeAdd(closingTotal, -valuation)) : projection.start);
+  const effectiveReserved = reservedCash ?? (lastDay?.reservedCash ?? projection.reservedCash ?? 0);
   const conv = convert ?? ((amount: number, currency: Currency) => convertCurrency(amount, currency, getMainCurrency()));
   let availableCredit = 0;
   for (const account of accounts) {
@@ -1554,7 +1618,7 @@ export const accountingBridge = (
     const available = Math.max(0, limit - used);
     availableCredit = round2(safeAdd(availableCredit, conv(available, account.currency)));
   }
-  const reserved = round2(Math.max(0, reservedCash));
+  const reserved = round2(Math.max(0, effectiveReserved));
   return {
     openingTotal: round2(projection.start),
     cashIn,

@@ -17,7 +17,9 @@ import GoalCard, { progressAccentColor } from '../components/GoalCard';
 import GoalScenarioModal from '../components/GoalScenarioModal';
 import GoalTable from '../components/GoalTable';
 import PageHeader, { type PageStat } from '../components/PageHeader';
+import { AmountInput } from '../components/ui/Fields';
 import { Button, IconButton } from '../components/ui/Actions';
+import { Badge } from '../components/ui/Display';
 import { Amount } from '../components/ui/Money';
 import { ConfirmDialog, Dialog } from '../components/ui/Overlays';
 import { Select, type PickerOption } from '../components/ui/Pickers';
@@ -32,8 +34,23 @@ import { buildEffectiveMerchantLogoOverrides, getAccountBrandfetchUrl, getMercha
 import { goalViews } from '../utils/budgetModel';
 import { RingChart, Ring, RingCenter, RingGrid, RingLabels } from '../src/components/charts';
 import { defaultForecastAccounts, forecastFromData, goalCategoryOf, horizonEnd, mergeWarrantTaxBills, nextGoalEvent, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
-import { iso } from '../utils/scheduleModel';
-import { accountCoverage, completionChanges, goalTree, isGoalDone, monthlyNeed, monthlyTargetGroups, moveGoal, summaryRings, type GoalNode } from '../utils/goalsModel';
+import { iso, parseAmountInput } from '../utils/scheduleModel';
+import {
+  GOAL_PRIORITY_LABELS,
+  accountCoverage,
+  completionChanges,
+  goalTree,
+  isGoalDone,
+  isVirtualReserveGoal,
+  monthlyNeed,
+  monthlyTargetGroups,
+  moveGoal,
+  reallocateGoalReserve,
+  reconcileAccountReserves,
+  releaseGoalReserve,
+  summaryRings,
+  type GoalNode,
+} from '../utils/goalsModel';
 
 const VIEWS = [{ id: 'cards', label: 'Cards' }, { id: 'table', label: 'Table' }];
 const SCHEDULES = [{ id: 'account', label: 'By account' }, { id: 'month', label: 'By month' }];
@@ -56,7 +73,7 @@ const Sortable: React.FC<{ id: string; children: (handle: React.ReactNode) => Re
 const Goals: React.FC = () => {
   const { financialGoals, goalOrder, setGoalOrder, saveFinancialGoal, deleteFinancialGoal } = useGoalsContext();
   const { accounts } = useAccountsContext();
-  const { preferences } = usePreferencesContext();
+  const { preferences, setPreferences } = usePreferencesContext();
   const { transactions } = useTransactionsContext();
   const { warrants } = useWarrantsContext();
   const { invoices } = useInvoicesContext();
@@ -82,6 +99,9 @@ const Goals: React.FC = () => {
   const [schedule, setSchedule] = useState<'account' | 'month'>('account');
   const [accountFilter, setAccountFilter] = useState(ALL);
   const [isReordering, setReordering] = useState(false);
+  const [reallocatingFromId, setReallocatingFromId] = useState<string | null>(null);
+  const [reallocatingToId, setReallocatingToId] = useState<string>('');
+  const [reallocatingAmount, setReallocatingAmount] = useState<string>('');
 
   const today = useLocalDate();
   const sensors = useSensors(useSensor(PointerSensor), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
@@ -117,6 +137,37 @@ const Goals: React.FC = () => {
     for (const acc of accounts) todayBalances[acc.id] = convertToMain(acc.balance, acc.currency);
     return accountCoverage(visibleGoals, [], todayBalances, convertToMain);
   }, [visibleGoals, accounts]);
+  const reserveSummary = useMemo(() => {
+    const todayBalances: Record<string, number> = {};
+    for (const acc of accounts) todayBalances[acc.id] = convertToMain(acc.balance, acc.currency);
+    return reconcileAccountReserves({
+      goals: displayGoals,
+      activeGoalIds,
+      accounts,
+      todayBalances,
+      convert: convertToMain,
+      goalOrder,
+      globalCushion: preferences.safeToSpendCushion ?? 0,
+      cushionPolicy: preferences.goalReserveCushionPolicy ?? 'stack',
+      transactions,
+      todayStr: iso(today),
+    });
+  }, [accounts, displayGoals, activeGoalIds, goalOrder, preferences.safeToSpendCushion, preferences.goalReserveCushionPolicy, transactions, today]);
+
+  const contributingExpenseCandidates = useMemo(() => {
+    if (!contributingGoal) return [];
+    const todayStr = iso(today);
+    const linked = new Set(contributingGoal.expenseTransactionIds ?? []);
+    return transactions
+      .filter(tx => !linked.has(tx.id) && tx.type === 'expense' && tx.amount < 0 && !tx.transferId && !tx.isBalanceAdjustment && !tx.isMarketAdjustment && !tx.isSplitParent && !tx.isReversed && tx.date.slice(0, 10) <= todayStr && tx.currency === contributingGoal.currency)
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 20);
+  }, [contributingGoal, transactions, today]);
+  const contributingLinkedExpenses = useMemo(() => {
+    if (!contributingGoal?.expenseTransactionIds?.length) return [];
+    const wanted = new Set(contributingGoal.expenseTransactionIds);
+    return transactions.filter(tx => wanted.has(tx.id));
+  }, [contributingGoal, transactions]);
   const targets = useMemo(() => {
     const nameOf = (id?: string) => accounts.find(account => account.id === id)?.name ?? '';
     return monthlyTargetGroups(displayGoals, activeGoalIds, nameOf, today, convertToMain, schedule, 12, recurringTransactionOverrides, accountFilter === ALL ? undefined : accountFilter);
@@ -250,7 +301,7 @@ const Goals: React.FC = () => {
                   </RingChart>
                 </div>
               )}
-              <div className="min-w-0 flex-1">
+              <div className="min-w-[180px] flex-1">
                 <p className="type-label text-muted">Saved towards your goals</p>
                 <p className="type-figure-hero text-ink"><Amount value={savings.saved} currency={getMainCurrency()} countUp /></p>
               </div>
@@ -294,6 +345,105 @@ const Goals: React.FC = () => {
             </section>
           )}
 
+          {(reserveSummary.byGoal.size > 0 || reserveSummary.cushionOverlap.globalCushion > 0 || displayGoals.some(g => isVirtualReserveGoal(g) && !g.completed)) && (
+            <section aria-label="Sinking funds and virtual reserves" className="surface-card rounded-[var(--radius-xl)] border border-line p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="type-card-title text-ink font-semibold">Sinking funds &amp; virtual reserves</h2>
+                  <p className="type-caption text-muted mt-0.5">
+                    Virtual reserves reduce discretionary cash without moving actual bank balances.
+                  </p>
+                </div>
+                <SegmentedControl
+                  items={[
+                    { id: 'stack', label: 'Stack with cushion' },
+                    { id: 'overlap', label: 'Deduplicate emergency overlap' },
+                  ]}
+                  activeId={preferences.goalReserveCushionPolicy ?? 'stack'}
+                  onChange={policy => setPreferences(prev => ({ ...prev, goalReserveCushionPolicy: policy as 'stack' | 'overlap' }))}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-line/60 bg-inset/70 p-3.5">
+                  <span className="type-caption block text-[11px] font-semibold uppercase tracking-wider text-muted">Allocated virtual reserves</span>
+                  <span className="type-figure-lg mt-0.5 block text-ink"><Amount value={reserveSummary.totalAllocated} currency={getMainCurrency()} /></span>
+                </div>
+                <div className="rounded-xl border border-line/60 bg-inset/70 p-3.5">
+                  <span className="type-caption block text-[11px] font-semibold uppercase tracking-wider text-muted">Discretionary cash after reserves</span>
+                  <span className="type-figure-lg mt-0.5 block text-ink"><Amount value={reserveSummary.totalDiscretionary} currency={getMainCurrency()} /></span>
+                </div>
+                <div className="rounded-xl border border-line/60 bg-inset/70 p-3.5">
+                  <span className="type-caption block text-[11px] font-semibold uppercase tracking-wider text-muted">Protected total (with cushion)</span>
+                  <span className="type-figure-lg mt-0.5 block text-ink"><Amount value={reserveSummary.cushionOverlap.effectiveProtectedCash} currency={getMainCurrency()} /></span>
+                  {reserveSummary.cushionOverlap.overlapAmount > 0.005 && (
+                    <span className="type-caption text-muted">Avoided {reserveSummary.cushionOverlap.overlapAmount.toFixed(2)} emergency overlap</span>
+                  )}
+                </div>
+              </div>
+
+              {reserveSummary.underfundedGoals.length > 0 && (
+                <div className="rounded-[var(--radius-md)] border border-amber/40 bg-amber-soft p-3">
+                  <p className="type-label text-attention-text">Reserve over-allocation detected</p>
+                  <p className="type-caption text-ink mt-1">
+                    Competing reserves exceed account cash by <Amount value={reserveSummary.totalOverAllocated} currency={getMainCurrency()} />. Higher-priority goals stay funded first.
+                  </p>
+                </div>
+              )}
+
+              {reserveSummary.byGoal.size > 0 && (
+                <ul className="divide-y divide-line">
+                  {[...reserveSummary.byGoal.values()].map(alloc => {
+                    const accName = accounts.find(a => a.id === alloc.accountId)?.name ?? 'Cash account';
+                    const sourceGoal = financialGoals.find(g => g.id === alloc.goalId);
+                    return (
+                      <li key={alloc.goalId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="type-body-strong text-ink">{alloc.goalName}</span>
+                            <Badge tone="neutral">{GOAL_PRIORITY_LABELS[alloc.priority]}</Badge>
+                            {alloc.shortfall > 0.005 && <Badge tone="attention">Short <Amount value={alloc.shortfall} currency={getMainCurrency()} /></Badge>}
+                          </div>
+                          <p className="type-caption text-muted">
+                            Held virtually in {accName} · <Amount value={alloc.allocated} currency={getMainCurrency()} /> allocated
+                          </p>
+                        </div>
+                        {sourceGoal && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onPress={() => {
+                                saveFinancialGoal(releaseGoalReserve(sourceGoal));
+                                toast.success(`Released reserve for ${sourceGoal.name}`);
+                              }}
+                            >
+                              Release
+                            </Button>
+                            {financialGoals.filter(g => !g.isBucket && g.id !== sourceGoal.id).length > 0 && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onPress={() => {
+                                  const other = financialGoals.find(g => !g.isBucket && g.id !== sourceGoal.id);
+                                  setReallocatingFromId(sourceGoal.id);
+                                  setReallocatingToId(other?.id ?? '');
+                                  setReallocatingAmount(String(sourceGoal.currentAmount ?? 0));
+                                }}
+                              >
+                                Reallocate
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+
           <div className="flex flex-wrap items-end justify-between gap-3">
             <Select className="w-56 max-sm:w-full" label="Show goals for" options={accountOptions} value={accountFilter} onChange={setAccountFilter} />
             <div className="flex flex-wrap items-center gap-2">
@@ -328,6 +478,7 @@ const Goals: React.FC = () => {
                           isIncluded={isIncluded(node.goal)}
                           today={today}
                           priorityRank={index + 1}
+                          reserveAllocation={reserveSummary.byGoal.get(node.goal.id)}
                           onToggleIncluded={toggleIncluded}
                           onToggleComplete={toggleComplete}
                           onEdit={openForm}
@@ -514,9 +665,57 @@ const Goals: React.FC = () => {
       />
 
       {contributingGoal && progress?.has(contributingGoal.id) && (
-        <GoalContributionDialog key={contributingGoal.id} goal={contributingGoal} progress={progress.get(contributingGoal.id)!}
-          candidates={candidates} onSave={saveFinancialGoal} onClose={() => setContributingGoalId(null)} />
+        <GoalContributionDialog
+          key={contributingGoal.id}
+          goal={contributingGoal}
+          progress={progress.get(contributingGoal.id)!}
+          candidates={candidates}
+          expenseCandidates={contributingExpenseCandidates}
+          linkedExpenses={contributingLinkedExpenses}
+          onSave={saveFinancialGoal}
+          onClose={() => setContributingGoalId(null)}
+        />
       )}
+
+      {reallocatingFromId && (() => {
+        const fromGoal = financialGoals.find(g => g.id === reallocatingFromId);
+        const targetGoals = financialGoals.filter(g => !g.isBucket && g.id !== reallocatingFromId);
+        if (!fromGoal || !targetGoals.length) return null;
+        return (
+          <Dialog
+            isOpen
+            onClose={() => setReallocatingFromId(null)}
+            title={`Reallocate reserve from ${fromGoal.name}`}
+            footer={
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onPress={() => setReallocatingFromId(null)}>Cancel</Button>
+                <Button onPress={() => {
+                  const toGoal = financialGoals.find(g => g.id === reallocatingToId);
+                  const amount = parseAmountInput(reallocatingAmount);
+                  if (!toGoal || !(amount > 0)) { toast.error('Choose a target goal and positive amount.'); return; }
+                  const moved = reallocateGoalReserve(fromGoal, toGoal, amount);
+                  saveFinancialGoal(moved.from);
+                  saveFinancialGoal(moved.to);
+                  toast.success(`Moved ${moved.moved} from ${fromGoal.name} to ${toGoal.name} without altering bank balances.`);
+                  setReallocatingFromId(null);
+                }}>
+                  Move reserve
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-4">
+              <Select
+                label="Destination goal"
+                options={targetGoals.map(g => ({ id: g.id, label: g.name }))}
+                value={reallocatingToId}
+                onChange={setReallocatingToId}
+              />
+              <AmountInput label="Reserve amount to move" currency={fromGoal.currency} value={reallocatingAmount} onChange={setReallocatingAmount} />
+            </div>
+          </Dialog>
+        );
+      })()}
     </div>
   );
 };

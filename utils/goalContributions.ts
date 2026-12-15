@@ -2,6 +2,7 @@ import type { Account, BillPayment, FinancialGoal, GoalContributionLink, Invoice
 import { round2, safeAdd } from '../utils';
 import { actualAnalyticsTransactions } from './balanceEngine';
 import { goalCategoryOf } from './goalSchedule';
+import { goalSpentAmount } from './goalReserves';
 import { invoicePaymentIds } from './invoicesModel';
 
 interface ContributionLedger {
@@ -112,7 +113,16 @@ export function goalsWithBookedProgress(
   goals: FinancialGoal[], accounts: Account[], transactions: Transaction[],
   bills: Pick<BillPayment, 'linkedTransactionId' | 'linkedTransactionIds'>[], invoices: Invoice[], today: string, scheduledClaims?: ReadonlySet<string>,
 ): FinancialGoal[] {
-  if (!goals.some(goal => goal.bookedContributions?.length)) return goals;
-  const progress = reconcileGoalProgress(goals, goalContributionLedger(accounts, transactions, bills, invoices, scheduledClaims), today);
-  return goals.map(goal => goal.bookedContributions?.length ? { ...goal, currentAmount: progress.get(goal.id)!.total } : goal);
+  const hasBooked = goals.some(goal => goal.bookedContributions?.length);
+  const hasExpenses = goals.some(goal => goal.expenseTransactionIds?.length);
+  if (!hasBooked && !hasExpenses) return goals;
+  const progress = hasBooked
+    ? reconcileGoalProgress(goals, goalContributionLedger(accounts, transactions, bills, invoices, scheduledClaims), today)
+    : null;
+  return goals.map(goal => {
+    const nextCurrent = progress && goal.bookedContributions?.length ? progress.get(goal.id)!.total : goal.currentAmount;
+    const nextSpent = goal.expenseTransactionIds?.length ? goalSpentAmount(goal, transactions, today) : goal.expenseSettledAmount;
+    if (nextCurrent === goal.currentAmount && nextSpent === goal.expenseSettledAmount) return goal;
+    return { ...goal, currentAmount: nextCurrent, ...(nextSpent !== undefined ? { expenseSettledAmount: nextSpent } : {}) };
+  });
 }

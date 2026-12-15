@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type { Account, FinancialGoal } from '../types';
 import { convertToMain, parseLocalDate, getMainCurrency } from '../utils';
 import { goalCategoryOf } from '../utils/forecastModel';
-import { goalCardView, isGoalDone } from '../utils/goalsModel';
+import { GOAL_KIND_LABELS, goalCardView, goalLifecycleState, isGoalDone } from '../utils/goalsModel';
 import { cn } from '../lib/utils';
 import { GOAL_STATUS } from './GoalCard';
 import { AccountLogo } from './AccountCard';
@@ -107,6 +107,7 @@ const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, o
             <tbody key={group.id}>
               {group.name && <tr className="border-t border-line"><th scope="rowgroup" colSpan={8} className="type-label px-3 py-2 text-left text-muted">{group.name}</th></tr>}
               {group.rows.map(({ goal, view }) => {
+                const lifecycle = goalLifecycleState(goal, accounts);
                 const status = GOAL_STATUS[view.status];
                 const account = accounts.find(item => item.id === goal.paymentAccountId);
                 return (
@@ -117,7 +118,7 @@ const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, o
                         <button type="button" onClick={() => onEdit(goal)} className="min-w-0 cursor-pointer text-left">
                           <span className="type-body-strong block truncate text-ink">{goal.name}</span>
                           <span className="type-caption flex items-center gap-1.5 truncate text-muted">
-                            <span>{CATEGORY_LABEL[goalCategoryOf(goal)]}</span>
+                            <span>{goal.goalKind ? GOAL_KIND_LABELS[lifecycle.kind] : CATEGORY_LABEL[goalCategoryOf(goal)]}</span>
                             {account && (
                               <>
                                 <span>·</span>
@@ -139,7 +140,11 @@ const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, o
                     </td>
                     <td className="type-body whitespace-nowrap px-3 py-2 text-ink">{shortDate(view.date)}</td>
                     <td className="type-body whitespace-nowrap px-3 py-2 text-ink">{shortDate(view.projectedDate)}</td>
-                    <td className="px-3 py-2"><Badge tone={status.tone}>{status.label}</Badge></td>
+                    <td className="px-3 py-2">
+                      <Badge tone={status.tone}>
+                        {lifecycle.fundingStatus === 'funded' && lifecycle.expenseStatus === 'unpaid' ? 'Funded · awaiting payment' : status.label}
+                      </Badge>
+                    </td>
                     <td className="px-1 py-2 text-right">
                       {onShowForecast && !goal.isBucket && !isGoalDone(goal) && (
                         <IconButton icon="chart-evaluation" label={'Next forecast movement for ' + goal.name} tooltipPlacement="left" onPress={() => onShowForecast(goal)} />

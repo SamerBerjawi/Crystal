@@ -78,7 +78,13 @@ export const goalMovements = (
   const todayStr = iso(today);
   const endStr = iso(end);
   if (g.isBucket || g.completed || g.disabled) return [];
-  let remaining = round2(g.amount - (g.currentAmount ?? 0));
+  const hasTransferDest = !!(g.destinationAccountId && g.paymentAccountId && g.destinationAccountId !== g.paymentAccountId);
+  // Pure virtual account reservations earmark cash via `reservedCash` without creating bank withdrawals.
+  if (g.goalKind === 'virtual-reserve' && !hasTransferDest) return [];
+  const reservedExpense = !!g.isVirtualReserve && (g.goalKind === 'expense-milestone' || g.goalCategory === 'expense') && !hasTransferDest;
+  let remaining = reservedExpense
+    ? round2(Math.max(0, g.amount - Math.max(0, g.expenseSettledAmount ?? 0)))
+    : round2(g.amount - (g.currentAmount ?? 0));
   if (remaining <= 0.005) return [];
   const out: GoalMovement[] = [];
   const contributionId = goalOccurrenceSource(g.id, 'contribution');
@@ -100,7 +106,7 @@ export const goalMovements = (
   };
   const contribution = g.monthlyContribution && g.monthlyContribution > 0 ? g.monthlyContribution : 0;
   const stopStr = (g.type === 'one-time' ? g.date : g.endDate) || '9999-12-31';
-  if (contribution > 0) {
+  if (!reservedExpense && contribution > 0) {
     const frequency = g.frequency || 'monthly';
     const day = contributionDay(g);
     // Historical slots are included only when the user explicitly saved an override for that slot.

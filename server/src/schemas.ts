@@ -73,12 +73,45 @@ export const transactionSchema = z.object({
     assetId: z.string().optional(),
 }).passthrough();
 
+const goalSourceLinkSchema = z.object({
+    kind: z.enum(['bill', 'invoice', 'trip', 'recurring']),
+    id: nonEmptyId,
+    label: z.string().optional(),
+}).passthrough();
+
 export const financialGoalSchema = z.object({
     id: nonEmptyId,
     name: z.string(),
     amount: finiteNumberSchema,
     currency: z.string(),
     type: z.string().optional(),
+    goalKind: z.enum(['virtual-reserve', 'transfer', 'expense-milestone', 'expected-income', 'investment', 'debt-reduction', 'ongoing', 'project']).optional(),
+    priority: z.enum(['mandatory', 'protected', 'flexible']).optional(),
+    isVirtualReserve: z.boolean().optional(),
+    reserveAccountId: z.string().optional(),
+    isEmergencyCushion: z.boolean().optional(),
+    fundingSources: z.array(z.object({
+        accountId: nonEmptyId,
+        sharePct: finiteNumberSchema.optional(),
+        amount: finiteNumberSchema.optional(),
+    }).passthrough()).optional(),
+    sourceLinks: z.array(goalSourceLinkSchema).optional(),
+    expenseTransactionIds: z.array(nonEmptyId).optional(),
+    expenseSettledAmount: finiteNumberSchema.refine(val => val >= 0).optional(),
+    milestones: z.array(z.object({
+        id: nonEmptyId,
+        name: z.string(),
+        kind: z.enum(['deposit', 'installment', 'final-payment', 'income']),
+        amount: finiteNumberSchema.refine(val => val >= 0),
+        date: dateString,
+        accountId: z.string().optional(),
+        currency: z.string().optional(),
+        priority: z.enum(['mandatory', 'protected', 'flexible']).optional(),
+        sourceLink: goalSourceLinkSchema.optional(),
+        paid: z.boolean().optional(),
+        paidTransactionId: z.string().optional(),
+    }).passthrough()).optional(),
+    notes: z.string().optional(),
     bookedContributions: z.array(z.object({
         transactionId: nonEmptyId,
         manualOverlap: finiteNumberSchema.refine(amount => amount >= 0),
