@@ -318,14 +318,14 @@ All tasks and audit dispositions recorded. All applicable acceptance fixtures ex
 | D-01 | Budgets independent of Forecast, even in scenarios | USER APPROVED |
 | D-02 | Explicit estimated weekly recurring spending; no automatic history-derived debits | USER APPROVED |
 | D-03 | User can post/delete/defer/change amounts and override generated movements | USER APPROVED |
-| D-04 | Manual allowance mode default, optional explicit auto-consumption with strict eligibility | PROPOSED IMPLEMENTATION; preserve legacy semantics |
-| D-05 | Forecast-only override layer preserves contractual facts and actual Ledger | PROPOSED IMPLEMENTATION; verify existing architecture |
+| D-04 | Manual allowance mode default, optional explicit auto-consumption with strict eligibility | USER APPROVED 2026-12-15; preserve legacy semantics |
+| D-05 | Forecast-only override layer preserves contractual facts and actual Ledger | USER APPROVED 2026-12-15 |
 | D-06 | No automatic external financial actions, no fictional actuals | REQUIRED SAFEGUARD |
-| D-07 | Persistent scenario overlay and source revisions | PROPOSED IMPLEMENTATION |
+| D-07 | Persistent scenario overlay and source revisions | USER APPROVED 2026-12-15 |
 | D-08 | Warrant tax native currency: optional `PaymentTerm.currency`, legacy terms flagged, no amount conversion (ADR-001 §6) | USER APPROVED 2026-12-08 (recommended option) |
 | D-09 | Savings APY/market growth: keep in projected total, bridge separately, exclude from cash floor/safe-to-spend; credited-only as opt-in (ADR-001 §6) | USER APPROVED 2026-12-08 (recommended option) |
 | D-10 | Overdue recurring beyond lookback: commitments-register exposure, forecast cash unchanged unless included (ADR-001 §6) | USER APPROVED 2026-12-08 (recommended option) |
-| D-11 | Single override authority: extend `recurringTransactionOverrides` (ADR-001 §2) | PROPOSED IMPLEMENTATION |
+| D-11 | Single override authority: extend `recurringTransactionOverrides` (ADR-001 §2) | USER APPROVED 2026-12-15 |
 
 ### Phase status
 
