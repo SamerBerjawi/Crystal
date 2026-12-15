@@ -250,3 +250,73 @@ test('P7-05 / A85: structured export distinguishes actual/committed/estimate/sce
   assert.equal(res.balance_at_end, Math.round(expectedEnd * 100) / 100);
   assert.equal(res.lowest_balance, Math.round(expectedMin * 100) / 100);
 });
+
+test('P7-03 & P7-04 hardening: same-day asOfDate events count in snapshots and accuracy respects subcategories & excludedTransactionIds', () => {
+  const chk: Account = { id: 'acc-chk', name: 'Checking', type: 'Checking', currency: 'EUR', balance: 500, status: 'open', isPrimary: true };
+  const nestedCats: Category[] = [
+    { id: 'cat-food', name: 'Food', color: '#2F6F4E', classification: 'expense', subCategories: [{ id: 'cat-groc', name: 'Groceries', color: '#2F6F4E', classification: 'expense', subCategories: [] }] },
+  ];
+  const allowance: RecurringTransaction = {
+    id: 'rt-food',
+    description: 'Food Allowance',
+    amount: -120,
+    currency: 'EUR',
+    category: 'Food',
+    type: 'expense',
+    frequency: 'weekly',
+    weekendAdjustment: 'on',
+    startDate: '2026-05-01',
+    nextDueDate: '2026-05-08',
+    accountId: 'acc-chk',
+    spendingAllowance: { kind: 'allowance', mode: 'manual', excludedTransactionIds: ['tx-excluded'] },
+  };
+
+  // Same-day movement landing directly on SNAP_DATE (`2026-05-01`)
+  const projSameDay = forecastFromData(
+    {
+      recurring: [],
+      overrides: [],
+      bills: [{ id: 'bill-same-day', type: 'payment', description: 'Same day bill', amount: -100, currency: 'EUR', dueDate: '2026-05-01', status: 'unpaid', accountId: 'acc-chk' }],
+      invoices: [],
+      categories: nestedCats,
+      accounts: [chk],
+      transactions: [],
+      loanPaymentOverrides: {},
+    },
+    [chk],
+    [],
+    [],
+    SNAP_DATE,
+    TARGET_END,
+    makeConverter('EUR'),
+    NO_ASSUMPTIONS,
+  );
+  const snap = createForecastSnapshot({
+    projection: projSameDay,
+    scopeAccounts: [chk],
+    recurringTransactions: [allowance],
+    modeLabel: 'Expected',
+    assumptions: NO_ASSUMPTIONS,
+    baselineRevision: 'rev-sameday',
+    today: SNAP_DATE,
+    targetEndDate: TARGET_END,
+    sourceType: 'explicit',
+  });
+  assert.equal(snap.committedOutflows, 100);
+
+  const report = analyzeSnapshotAccuracy(
+    { ...snap, estimatedAllowancesTotal: 120 },
+    {
+      accounts: [chk],
+      transactions: [
+        { id: 'tx-subcat', accountId: 'acc-chk', date: '2026-05-12', description: 'Local Grocer', category: 'Groceries', type: 'expense', amount: -90, currency: 'EUR' },
+        { id: 'tx-excluded', accountId: 'acc-chk', date: '2026-05-15', description: 'Excluded party', category: 'Groceries', type: 'expense', amount: -200, currency: 'EUR' },
+      ],
+      recurringTransactions: [allowance],
+      expenseCategories: nestedCats,
+      today: TODAY,
+    },
+  );
+  assert.equal(report.actualAllowanceCategorySpend, 90);
+  assert.equal(report.allowanceError, -30);
+});

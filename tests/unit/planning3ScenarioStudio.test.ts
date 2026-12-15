@@ -264,3 +264,60 @@ test('P5-08 & A69: Deterministic Stress Test computes account breach dates, runw
   const schemaCheck = validateFinancialDataPayload({ forecastScenarios: [{ ...savedDraft, id: 'scen-stress-1' }] });
   assert.equal(schemaCheck.success, true);
 });
+
+test('P5-08 / A69 hardening: incomeDelayDays shifts 28th-of-month dates via overrides without detaching manual overrides or shifting July anchor', () => {
+  const juneSalaryAnchor: RecurringTransaction = {
+    id: 'sal-28',
+    accountId: 'chk',
+    description: 'Salary 28th',
+    amount: 3000,
+    type: 'income',
+    currency: 'EUR',
+    frequency: 'monthly',
+    startDate: '2026-01-28',
+    nextDueDate: '2026-06-28',
+    dueDateOfMonth: 28,
+    weekendAdjustment: 'on',
+  };
+  const juneOverride = {
+    recurringTransactionId: 'sal-28',
+    originalDate: '2026-06-28',
+    amount: 3450,
+    revision: 1,
+    reason: 'Mid-year bonus override',
+  };
+
+  const todayJune = new Date('2026-06-15T12:00:00Z');
+  const endAug = new Date('2026-08-31T12:00:00Z');
+  const delayedProj = evaluateScenarioProjection({
+    data: {
+      recurring: [juneSalaryAnchor],
+      overrides: [juneOverride],
+      bills: [],
+      invoices: [],
+      categories: [],
+      accounts: ACCOUNTS,
+      transactions: [],
+      loanPaymentOverrides: {},
+    },
+    selectedAccounts: [ACCOUNTS[0]],
+    goals: [],
+    activeGoalIds: [],
+    today: todayJune,
+    end: endAug,
+    convert: makeConverter('EUR'),
+    scenario: {
+      id: 'scen-delay-anchor',
+      assumptions: { ...DEFAULT_SCENARIO_ASSUMPTIONS, incomeDelayDays: 5 },
+      changes: [],
+    },
+  });
+
+  const juneEv = delayedProj.events.find(e => e.occurrence?.originalDate === '2026-06-28');
+  const julyEv = delayedProj.events.find(e => e.occurrence?.originalDate === '2026-07-28');
+  assert.ok(juneEv, 'Expected June 28 salary occurrence');
+  assert.equal(juneEv!.date, '2026-07-03');
+  assert.equal(juneEv!.amount, 3450, 'Manual override amount must survive income delay');
+  assert.ok(julyEv, 'July occurrence must stay anchored to 2026-07-28 originalDate before 5d shift');
+  assert.equal(julyEv!.date, '2026-08-02');
+});

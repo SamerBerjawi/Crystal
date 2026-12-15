@@ -73,7 +73,7 @@ import { useIdleLock } from './hooks/useIdleLock';
 import { DEFAULT_AUTO_LOCK_MINUTES } from './utils/lockModel';
 import { migrateRules } from './utils/rulesMigration';
 import NotificationCenter, { type SmartAlertItem } from './components/NotificationCenter';
-import { buildPrivacySafeWorkflowAlerts, resolveWorkflowConfigs } from './utils/financialActionCenter';
+import { buildPrivacySafeWorkflowAlerts, detectCriticalGlobalActionIssues, resolveWorkflowConfigs } from './utils/financialActionCenter';
 const OnboardingModal = lazyWithRetry(() => import('./components/OnboardingModal'));
 const AddTransactionModal = lazyWithRetry(() => import('./components/AddTransactionModal'));
 import { FinancialDataProvider } from './contexts/FinancialDataContext';
@@ -1188,6 +1188,8 @@ const App: React.FC = () => {
       return names;
     };
 
+    const showAmounts = preferences.actionNotificationShowAmounts ?? false;
+
     budgets.forEach(budget => {
       if (budget.period !== 'monthly' || budget.amount <= 0) return;
       const names = descendantsOf(budget.categoryName);
@@ -1202,26 +1204,42 @@ const App: React.FC = () => {
       out.push({
         id,
         title: ratio >= 1 ? 'Budget used up' : 'Budget almost used',
-        message: ratio >= 1
-          ? `${budget.categoryName}: ${formatCurrency(spent, budget.currency)} spent of ${formatCurrency(budget.amount, budget.currency)} this month.`
-          : `${budget.categoryName}: ${Math.round(ratio * 100)}% used, ${formatCurrency(budget.amount - spent, budget.currency)} left this month.`,
+        message: showAmounts
+          ? (ratio >= 1
+            ? `${budget.categoryName}: ${formatCurrency(spent, budget.currency)} spent of ${formatCurrency(budget.amount, budget.currency)} this month.`
+            : `${budget.categoryName}: ${Math.round(ratio * 100)}% used, ${formatCurrency(budget.amount - spent, budget.currency)} left this month.`)
+          : (ratio >= 1
+            ? `${budget.categoryName}: monthly budget reached (100%+).`
+            : `${budget.categoryName}: ${Math.round(ratio * 100)}% of monthly budget used.`),
         severity: ratio >= 1 ? 'high' : 'default',
         page: 'Budget',
       });
     });
 
+    const criticalActionIssues = detectCriticalGlobalActionIssues({
+      accounts,
+      transactions,
+      recurringTransactions,
+      billsAndPayments,
+      warrants,
+      loanPaymentOverrides,
+      enableBankingConnections,
+      preferences,
+      today: nowDate,
+    });
+
     buildPrivacySafeWorkflowAlerts({
       workflows: resolveWorkflowConfigs(preferences.recurringWorkflows, nowDate),
-      issues: [],
+      issues: criticalActionIssues,
       dismissedIds: dismissedBillNotifications,
-      showAmounts: preferences.actionNotificationShowAmounts ?? false,
+      showAmounts,
       today: nowDate,
     }).forEach(wfAlert => {
       out.push(wfAlert);
     });
 
     return out;
-  }, [accounts, budgets, dismissedBillNotifications, enableBankingConnections, expenseCategories, preferences.actionNotificationShowAmounts, preferences.recurringWorkflows, transactions]);
+  }, [accounts, billsAndPayments, budgets, dismissedBillNotifications, enableBankingConnections, expenseCategories, loanPaymentOverrides, preferences, recurringTransactions, transactions, warrants]);
 
   const handleClearAllNotifications = useCallback(() => {
     clearAllNotifications();

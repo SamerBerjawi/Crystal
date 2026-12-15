@@ -643,7 +643,14 @@ export function integrateDebtPlanWithForecast(params: {
   const releasedAnnualCash = round2(
     planResult.releasedCash
       .filter(rc => rc.date <= endStr)
-      .reduce((s, rc) => safeAdd(s, rc.releasedMonthlyAmount), 0),
+      .reduce((s, rc) => {
+        const d = parseLocalDate(rc.date);
+        const monthsInHorizon = Math.max(
+          1,
+          (end.getFullYear() - d.getFullYear()) * 12 + (end.getMonth() - d.getMonth()) + (end.getDate() >= d.getDate() ? 1 : 0),
+        );
+        return safeAdd(s, safeMultiply(rc.releasedMonthlyAmount, monthsInHorizon));
+      }, 0),
   );
 
   return {
@@ -658,46 +665,38 @@ export function integrateDebtPlanWithForecast(params: {
   };
 }
 
-/** Builds a non-mutating `ForecastScenario` snapshot from a Debt Payoff strategy (`P6-03`). */
+/** Builds a non-mutating `ForecastScenario` snapshot from a Debt Payoff strategy (`P6-03`, `A63`, `A65`). */
 export function buildDebtForecastScenario(params: {
   name: string;
   baselineRevision: string;
   planResult: AdvancedDebtPlanResult;
   fundingAccountId: string;
-  fixedExtra: number;
+  fixedExtra?: number;
+  replaceDebtIds?: readonly string[];
   today: Date;
 }): Omit<ForecastScenario, 'id'> {
-  const { name, baselineRevision, planResult, fundingAccountId, fixedExtra, today } = params;
+  const { name, baselineRevision, planResult, fundingAccountId, fixedExtra = 0, replaceDebtIds, today: _today } = params;
+  void fixedExtra;
+  void _today;
   const nowIso = new Date().toISOString();
-  const changes: ForecastScenarioChange[] = [];
+  const suppressedIds = replaceDebtIds?.length
+    ? [...new Set(replaceDebtIds)]
+    : [...new Set(planResult.legs.map(l => l.debtId))];
 
-  if (fixedExtra > 0) {
-    changes.push({
-      id: `chg-debt-extra-${Date.now()}`,
-      kind: 'add-event',
-      label: `Debt payoff extra (${name})`,
-      amount: -round2(fixedExtra),
-      date: iso(addDays(today, 15)),
-      endDate: planResult.payoff ? `${planResult.payoff}-28` : undefined,
-      cadence: 'monthly',
-      accountId: fundingAccountId,
-    });
-  }
-
-  // Record dated periodic lump legs (beyond regular monthly extra)
-  for (const leg of planResult.legs.slice(0, 24)) {
-    if (leg.lumpPaid > 0.005) {
-      changes.push({
-        id: `chg-debt-lump-${leg.debtId}-${leg.month}`,
-        kind: 'add-event',
-        label: `Debt lump sum: ${leg.debtName}`,
-        amount: -round2(leg.lumpPaid),
-        date: leg.date,
-        cadence: 'one-time',
-        accountId: fundingAccountId,
-      });
-    }
-  }
+  // Emit dated one-time strategy payment legs so Forecast reproduces the debt trajectory accurately
+  // and automatically stops charging once each debt hits zero (`A63`, `A65`).
+  const changes: ForecastScenarioChange[] = planResult.legs
+    .filter(leg => leg.totalPayment > 0.005)
+    .slice(0, 360)
+    .map((leg, idx) => ({
+      id: `chg-debt-leg-${leg.debtId}-${leg.month}-${idx}`,
+      kind: 'add-event' as const,
+      label: `Debt plan: ${leg.debtName}`,
+      amount: -round2(leg.totalPayment),
+      date: leg.date,
+      cadence: 'one-time' as const,
+      accountId: leg.fundedByAccountId || fundingAccountId,
+    }));
 
   return {
     name,
@@ -714,5 +713,6 @@ export function buildDebtForecastScenario(params: {
       creditedInterestOnly: true,
     },
     changes,
+    suppressDebtAccountIds: suppressedIds,
   };
 }

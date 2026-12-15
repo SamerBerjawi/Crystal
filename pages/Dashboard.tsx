@@ -25,6 +25,7 @@ import LifeEventsDialog from '../components/LifeEventsDialog';
 import WidgetGrid, { WidgetBody, type WidgetGridItem, type WidgetLayoutItem } from '../components/ui/WidgetGrid';
 import { useBillNotifications } from '../hooks/useBillNotifications';
 import { computeSafeToSpend } from '../utils/safeToSpend';
+import { mergeWarrantTaxBills } from '../utils/forecastModel';
 import { buildSummaryFacts, isUncategorised } from '../utils/overviewSummary';
 import { OVERVIEW_TABS, OVERVIEW_WIDGETS, isOverviewTab, overviewTabKey, resolveTabLayout, toConfig } from '../utils/overviewLayout';
 import { setUrlTab, useUrlTab } from '../hooks/useUrlTab';
@@ -80,7 +81,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const { warrants } = useWarrantsContext();
   const { transactions, saveTransaction, deleteTransactions } = useTransactionsContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
-  const { financialGoals, lifeEvents, saveLifeEvent, deleteLifeEvent } = useGoalsContext();
+  const { financialGoals, goalOrder, lifeEvents, saveLifeEvent, deleteLifeEvent } = useGoalsContext();
   const { invoices } = useInvoicesContext();
   const { recurringTransactions: everySeries, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, saveRecurringTransaction, saveBillPayment } = useScheduleContext();
   const { tags } = useTagsContext();
@@ -354,10 +355,17 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     accounts,
     transactions,
     recurringItems: allRecurringItems,
-    bills: billsAndPayments,
+    bills: mergeWarrantTaxBills(billsAndPayments, warrants, accounts, accounts),
     overrides: recurringTransactionOverrides,
     cushion: preferences.safeToSpendCushion ?? 0,
-  }), [accounts, transactions, allRecurringItems, billsAndPayments, recurringTransactionOverrides, preferences.safeToSpendCushion]);
+    invoices,
+    categories: expenseCategories,
+    goals: financialGoals,
+    activeGoalIds,
+    goalOrder,
+    cushionPolicy: preferences.goalReserveCushionPolicy,
+    conversionRates,
+  }), [accounts, transactions, allRecurringItems, billsAndPayments, warrants, recurringTransactionOverrides, preferences.safeToSpendCushion, invoices, expenseCategories, financialGoals, activeGoalIds, goalOrder, preferences.goalReserveCushionPolicy, conversionRates]);
 
   const keyRatios = useMemo(() => {
     const { debtRatio, runway, saving, owing } = computeKeyRatioGauges(analyticsAccounts, analyticsTransactions, liquidityRatio, savingsRate);

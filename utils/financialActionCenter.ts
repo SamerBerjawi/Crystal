@@ -8,6 +8,7 @@ import type {
   EnableBankingConnection,
   FinancialGoal,
   Invoice,
+  LoanPaymentOverrides,
   Page,
   RecurringTransaction,
   RecurringTransactionOverride,
@@ -20,8 +21,8 @@ import type {
   Warrant,
   WorkflowCompletionRecord,
 } from '../types';
-import { convertCurrency, formatCurrency, getMainCurrency, parseLocalDate, round2, safeAdd, toLocalISOString } from '../utils';
-import { actualAnalyticsTransactions } from './balanceEngine';
+import { convertCurrency, formatCurrency, generateAmortizationSchedule, getMainCurrency, parseLocalDate, round2, safeAdd, toLocalISOString } from '../utils';
+import { actualAnalyticsTransactions, collectReversedTransactionIds, collectSplitParentIds } from './balanceEngine';
 import { evaluateForecastHealth, type AccountLiquiditySummary } from './forecastLiquidity';
 import type { Projection } from './forecastModel';
 import { goalCategoryOf, isActiveGoal } from './goalSchedule';
@@ -197,6 +198,7 @@ export function detectFinancialActionIssues(params: {
   activeGoalIds?: ReadonlySet<string>;
   expenseCategories?: readonly Category[];
   enableBankingConnections?: readonly EnableBankingConnection[];
+  loanPaymentOverrides?: LoanPaymentOverrides;
   projection: Projection;
   liquidity: AccountLiquiditySummary;
   preferences?: Partial<AppPreferences>;
@@ -215,6 +217,7 @@ export function detectFinancialActionIssues(params: {
     activeGoalIds = new Set<string>(),
     expenseCategories = [],
     enableBankingConnections = [],
+    loanPaymentOverrides = {},
     projection,
     liquidity,
     preferences,
@@ -482,7 +485,7 @@ export function detectFinancialActionIssues(params: {
     }
   }
 
-  // 5. Loan / Debt discrepancies (zero minimum & negative amortization checks)
+  // 5. Loan / Debt discrepancies (zero minimum, negative amortization, & contractual schedule checks)
   for (const acc of accounts) {
     if (acc.status === 'closed') continue;
     if (acc.type !== 'Loan' && acc.type !== 'Credit Card' && acc.type !== 'Other Liabilities') continue;
@@ -523,6 +526,48 @@ export function detectFinancialActionIssues(params: {
         entityId: acc.id,
         entityName: acc.name,
       });
+    }
+
+    if (acc.type === 'Loan' && acc.principalAmount && acc.duration && acc.loanStartDate && acc.interestRate !== undefined) {
+      const schedule = generateAmortizationSchedule(acc, [...transactions], loanPaymentOverrides[acc.id] ?? {}, today, todayStr);
+      const overdueInst = schedule.find(inst => inst.status === 'Overdue' || (inst.date < todayStr && inst.status !== 'Paid' && inst.status !== 'Deferred'));
+      if (overdueInst) {
+        const unpaidAmt = overdueInst.remainingAmount ?? overdueInst.totalPayment;
+        addIssue({
+          issueKey: `loan:overdue-installment:${acc.id}:${overdueInst.date}`,
+          category: 'loan-discrepancy',
+          title: `Overdue loan installment: ${acc.name}`,
+          detail: `Installment #${overdueInst.paymentNumber} (${formatCurrency(unpaidAmt, acc.currency)}) due ${overdueInst.date}.`,
+          impactAmount: round2(convertCurrency(unpaidAmt, acc.currency, main, rates)),
+          currency: main,
+          dueDate: overdueInst.date,
+          isBlocking: true,
+          targetPage: 'Debt Payoff',
+          actionLabel: 'Review loan schedule',
+          entityType: 'account',
+          entityId: acc.id,
+          entityName: acc.name,
+        });
+      } else if (acc.monthlyPayment && acc.monthlyPayment > 0 && schedule.length > 0) {
+        const refInst = schedule.find(inst => inst.date >= todayStr) ?? schedule[0];
+        if (Math.abs(refInst.totalPayment - acc.monthlyPayment) > 1) {
+          addIssue({
+            issueKey: `loan:contract-mismatch:${acc.id}`,
+            category: 'loan-discrepancy',
+            title: `Loan payment mismatch: ${acc.name}`,
+            detail: `Account payment (${formatCurrency(acc.monthlyPayment, acc.currency)}) differs from contractual installment (${formatCurrency(refInst.totalPayment, acc.currency)}).`,
+            impactAmount: round2(convertCurrency(Math.abs(refInst.totalPayment - acc.monthlyPayment), acc.currency, main, rates)),
+            currency: main,
+            dueDate: refInst.date,
+            isBlocking: false,
+            targetPage: 'Debt Payoff',
+            actionLabel: 'Inspect loan terms',
+            entityType: 'account',
+            entityId: acc.id,
+            entityName: acc.name,
+          });
+        }
+      }
     }
   }
 
@@ -628,30 +673,82 @@ export function detectFinancialActionIssues(params: {
     }
   }
 
-  // 9. Subscription renewal within 14 days
+  // 9. Subscription renewals (within 14 days) & price increases (last 45 days)
   const renewLimit = iso(addDays(today, 14));
+  const priceWindowStart = iso(addDays(today, -45));
+  const reversedIds = collectReversedTransactionIds([...transactions]);
+  const splitParentIds = collectSplitParentIds(transactions);
+  const normSubText = (s?: string) => (s ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+  const recentSubExpenses = transactions
+    .filter(
+      tx =>
+        tx.type === 'expense' &&
+        !tx.isPending &&
+        !tx.transferId &&
+        !reversedIds.has(tx.id) &&
+        !splitParentIds.has(tx.id) &&
+        tx.date >= priceWindowStart &&
+        tx.date <= todayStr,
+    )
+    .sort((a, b) => b.date.localeCompare(a.date));
+
   for (const rt of recurringTransactions) {
-    if (rt.type !== 'expense' || rt.pausedAt || !rt.nextDueDate) continue;
-    if (rt.nextDueDate < todayStr || rt.nextDueDate > renewLimit) continue;
+    if (rt.type !== 'expense' || rt.pausedAt) continue;
     const isSub = (rt.frequency === 'yearly' || rt.frequency === 'monthly' || rt.frequency === 'weekly')
       && (rt.category?.toLowerCase().includes('subscription') || !!rt.merchant);
     if (!isSub) continue;
-    const val = round2(Math.abs(convertCurrency(rt.amount, rt.currency ?? main, main, rates)));
-    addIssue({
-      issueKey: `sub:renewal:${rt.id}:${rt.nextDueDate}`,
-      category: 'subscription',
-      title: `Upcoming renewal: ${rt.merchant || rt.description}`,
-      detail: `${formatCurrency(Math.abs(rt.amount), rt.currency ?? main)} expected ${rt.nextDueDate}.`,
-      impactAmount: val,
-      currency: main,
-      dueDate: rt.nextDueDate,
-      isBlocking: false,
-      targetPage: 'Subscriptions',
-      actionLabel: 'Open Subscriptions',
-      entityType: 'bill',
-      entityId: rt.id,
-      entityName: rt.merchant || rt.description,
-    });
+
+    if (rt.nextDueDate && rt.nextDueDate >= todayStr && rt.nextDueDate <= renewLimit) {
+      const val = round2(Math.abs(convertCurrency(rt.amount, rt.currency ?? main, main, rates)));
+      addIssue({
+        issueKey: `sub:renewal:${rt.id}:${rt.nextDueDate}`,
+        category: 'subscription',
+        title: `Upcoming renewal: ${rt.merchant || rt.description}`,
+        detail: `${formatCurrency(Math.abs(rt.amount), rt.currency ?? main)} expected ${rt.nextDueDate}.`,
+        impactAmount: val,
+        currency: main,
+        dueDate: rt.nextDueDate,
+        isBlocking: false,
+        targetPage: 'Subscriptions',
+        actionLabel: 'Open Subscriptions',
+        entityType: 'bill',
+        entityId: rt.id,
+        entityName: rt.merchant || rt.description,
+      });
+    }
+
+    const expectedNative = round2(Math.abs(rt.amount));
+    if (expectedNative > 0) {
+      const targetName = normSubText(rt.merchant || rt.description);
+      const latestMatch = recentSubExpenses.find(tx => {
+        if (tx.recurringSourceId === rt.id) return true;
+        if (!targetName) return false;
+        const txName = normSubText(tx.merchant || tx.description);
+        return txName === targetName || (txName.length >= 4 && targetName.includes(txName));
+      });
+      if (latestMatch) {
+        const seriesCur = rt.currency ?? main;
+        const actualInSeriesCur = round2(convertCurrency(Math.abs(latestMatch.amount), latestMatch.currency, seriesCur, rates));
+        const increase = round2(actualInSeriesCur - expectedNative);
+        if (increase >= 0.5 && actualInSeriesCur > expectedNative * 1.01) {
+          addIssue({
+            issueKey: `sub:price-hike:${rt.id}:${latestMatch.date.slice(0, 10)}`,
+            category: 'subscription',
+            title: `Price increase detected: ${rt.merchant || rt.description}`,
+            detail: `Charged ${formatCurrency(actualInSeriesCur, seriesCur)} on ${latestMatch.date.slice(0, 10)} vs. scheduled ${formatCurrency(expectedNative, seriesCur)}.`,
+            impactAmount: round2(convertCurrency(increase, seriesCur, main, rates)),
+            currency: main,
+            dueDate: rt.nextDueDate,
+            isBlocking: false,
+            targetPage: 'Subscriptions',
+            actionLabel: 'Review price change',
+            entityType: 'bill',
+            entityId: rt.id,
+            entityName: rt.merchant || rt.description,
+          });
+        }
+      }
+    }
   }
 
   return [...byKey.values()].sort((a, b) => b.priorityScore - a.priorityScore || a.issueKey.localeCompare(b.issueKey));
@@ -828,4 +925,151 @@ export function buildFollowUpTaskFromIssue(issue: FinancialActionIssue): Omit<Ta
     ...(issue.entityName ? { linkedEntityName: issue.entityName } : {}),
     sourceIssueKey: issue.issueKey,
   };
+}
+
+/**
+ * Lightweight critical-issue detector for App-level NotificationCenter (`P7-01` / `P7-02`).
+ * Avoids running a 90D forecast projection on every global state tick while surfacing
+ * critical overdue obligations, missing funding accounts, loan schedule issues, and expired bank consents.
+ */
+export function detectCriticalGlobalActionIssues(params: {
+  accounts: readonly Account[];
+  transactions: readonly Transaction[];
+  recurringTransactions: readonly RecurringTransaction[];
+  billsAndPayments: readonly BillPayment[];
+  warrants?: readonly Warrant[];
+  loanPaymentOverrides?: LoanPaymentOverrides;
+  enableBankingConnections?: readonly EnableBankingConnection[];
+  preferences?: Partial<AppPreferences>;
+  today: Date;
+}): FinancialActionIssue[] {
+  const {
+    accounts,
+    transactions,
+    recurringTransactions,
+    billsAndPayments,
+    warrants = [],
+    loanPaymentOverrides = {},
+    enableBankingConnections = [],
+    preferences,
+    today,
+  } = params;
+  const main = getMainCurrency();
+  const rates = preferences?.conversionRates;
+  const todayStr = iso(today);
+  const openIds = new Set(accounts.filter(a => a.status !== 'closed').map(a => a.id));
+  const raw: FinancialActionIssue[] = [];
+
+  const push = (item: Omit<FinancialActionIssue, 'priorityScore' | 'severity'>) => {
+    const { score, severity } = scoreIssue({ impactAmount: item.impactAmount, dueDate: item.dueDate, isBlocking: item.isBlocking, todayStr });
+    if (severity === 'critical') raw.push({ ...item, priorityScore: score, severity });
+  };
+
+  for (const bill of billsAndPayments) {
+    if ((bill.status === 'unpaid' || bill.status === 'partial') && bill.dueDate && bill.dueDate < todayStr) {
+      const rem = round2(Math.max(0, Math.abs(bill.amount) - (bill.status === 'partial' ? bill.paidAmount ?? 0 : 0)));
+      if (rem > 0.005) {
+        push({
+          issueKey: `overdue:bill:${bill.id}`,
+          category: 'overdue-payment',
+          title: `Overdue bill: ${bill.description}`,
+          detail: `${formatCurrency(rem, bill.currency ?? main)} remaining since ${bill.dueDate}.`,
+          impactAmount: round2(convertCurrency(rem, bill.currency ?? main, main, rates)),
+          currency: main,
+          dueDate: bill.dueDate,
+          isBlocking: true,
+          targetPage: 'Schedule & Bills',
+          actionLabel: 'Open Calendar',
+        });
+      }
+    }
+  }
+
+  for (const rt of recurringTransactions) {
+    if (rt.endDate && rt.endDate < todayStr) continue;
+    if (!rt.accountId || !openIds.has(rt.accountId)) {
+      push({
+        issueKey: `missing-account:recurring:${rt.id}`,
+        category: 'missing-account',
+        title: `Missing funding account for "${rt.description}"`,
+        detail: 'Assign an active funding account in Calendar.',
+        impactAmount: round2(Math.abs(convertCurrency(rt.amount, rt.currency ?? main, main, rates))),
+        currency: main,
+        dueDate: rt.nextDueDate,
+        isBlocking: true,
+        targetPage: 'Schedule & Bills',
+        actionLabel: 'Assign account',
+      });
+    }
+  }
+
+  for (const w of warrants) {
+    for (const term of w.taxPayments ?? []) {
+      if (term.status !== 'paid' && term.dueDate && term.dueDate < todayStr) {
+        const rem = round2(Math.max(0, term.amount - (term.paidAmount ?? 0)));
+        if (rem > 0.005) {
+          const termCur = term.currency ?? w.taxCurrency ?? w.grantCurrency ?? main;
+          push({
+            issueKey: `tax:warrant:${w.id}:${term.id}`,
+            category: 'tax',
+            title: `Overdue warrant tax (${w.name})`,
+            detail: `${term.label}: ${formatCurrency(rem, termCur)} due ${term.dueDate}.`,
+            impactAmount: round2(convertCurrency(rem, termCur, main, rates)),
+            currency: main,
+            dueDate: term.dueDate,
+            isBlocking: true,
+            targetPage: 'Tax Pack',
+            actionLabel: 'Open Tax Pack',
+          });
+        }
+      }
+    }
+  }
+
+  for (const acc of accounts) {
+    if (acc.status === 'closed' || acc.balance >= -0.005) continue;
+    if (acc.type === 'Loan' && acc.principalAmount && acc.duration && acc.loanStartDate && acc.interestRate !== undefined) {
+      const schedule = generateAmortizationSchedule(acc, [...transactions], loanPaymentOverrides[acc.id] ?? {}, today, todayStr);
+      const overdueInst = schedule.find(inst => inst.status === 'Overdue' || (inst.date < todayStr && inst.status !== 'Paid' && inst.status !== 'Deferred'));
+      if (overdueInst) {
+        const unpaidAmt = overdueInst.remainingAmount ?? overdueInst.totalPayment;
+        push({
+          issueKey: `loan:overdue-installment:${acc.id}:${overdueInst.date}`,
+          category: 'loan-discrepancy',
+          title: `Overdue loan installment: ${acc.name}`,
+          detail: `Installment #${overdueInst.paymentNumber} (${formatCurrency(unpaidAmt, acc.currency)}) due ${overdueInst.date}.`,
+          impactAmount: round2(convertCurrency(unpaidAmt, acc.currency, main, rates)),
+          currency: main,
+          dueDate: overdueInst.date,
+          isBlocking: true,
+          targetPage: 'Debt Payoff',
+          actionLabel: 'Review loan schedule',
+        });
+      }
+    }
+  }
+
+  for (const conn of enableBankingConnections) {
+    if (conn.status !== 'disconnected' && conn.sessionExpiresAt && new Date(conn.sessionExpiresAt).getTime() <= today.getTime()) {
+      push({
+        issueKey: `stale:bank-consent:${conn.id}`,
+        category: 'stale-data',
+        title: `${conn.selectedBank || 'Bank'} connection expired`,
+        detail: 'Reconnect to restore automatic statement syncing.',
+        impactAmount: 0,
+        currency: main,
+        dueDate: conn.sessionExpiresAt.slice(0, 10),
+        isBlocking: true,
+        targetPage: 'Integrations',
+        actionLabel: 'Reconnect bank',
+      });
+    }
+  }
+
+  return partitionActionIssues({
+    issues: raw.sort((a, b) => b.priorityScore - a.priorityScore),
+    dismissals: preferences?.actionIssueDismissals,
+    snoozes: preferences?.actionIssueSnoozes,
+    today,
+  }).active;
 }

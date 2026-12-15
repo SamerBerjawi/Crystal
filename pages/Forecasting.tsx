@@ -210,20 +210,20 @@ const Forecasting: React.FC = () => {
     [accounts, recurringTransactions, recurringTransactionOverrides, allBills, financialGoals, activeGoalIds, preferences.conversionRates],
   );
 
-  // Bounded in-app scheduled snapshot capture when cadence is explicitly configured (P7-03)
+  // Bounded in-app scheduled snapshot capture always records canonical baseline on current scope (P7-03)
   useEffect(() => {
     const cfg = preferences.forecastSnapshotConfig;
     const existing = preferences.forecastSnapshots ?? [];
     if (!shouldCaptureAutoSnapshot(cfg, existing, today)) return;
     if (selectedAccounts.length === 0) return;
     const snap = createForecastSnapshot({
-      projection,
+      projection: baselineProjection,
       scopeAccounts: selectedAccounts,
       recurringTransactions,
-      scenarioId: activeScenario?.id ?? 'baseline',
-      scenarioName: activeScenario?.name ?? 'Baseline',
-      modeLabel: FORECAST_MODE_DETAILS[safeMode].label,
-      assumptions,
+      scenarioId: 'baseline',
+      scenarioName: 'Baseline',
+      modeLabel: FORECAST_MODE_DETAILS.expected.label,
+      assumptions: NO_ASSUMPTIONS,
       baselineRevision,
       conversionRates: preferences.conversionRates,
       today,
@@ -240,7 +240,7 @@ const Forecasting: React.FC = () => {
         lastAutoSnapshotDate: iso(today),
       },
     }));
-  }, [preferences.forecastSnapshotConfig, preferences.forecastSnapshots, preferences.conversionRates, today, selectedAccounts, projection, recurringTransactions, activeScenario, safeMode, assumptions, baselineRevision, end, setPreferences]);
+  }, [preferences.forecastSnapshotConfig, preferences.forecastSnapshots, preferences.conversionRates, today, selectedAccounts, baselineProjection, recurringTransactions, baselineRevision, end, setPreferences]);
   const bridge = useMemo(() => accountingBridge(projection, selectedAccounts, undefined, convert), [projection, selectedAccounts, convert]);
   const waterfall = useMemo(() => buildForecastWaterfall(projection, selectedAccounts, bridge), [projection, selectedAccounts, bridge]);
   const liquidity = useMemo(
@@ -1040,6 +1040,7 @@ const Forecasting: React.FC = () => {
           transactions={transactions}
           recurringTransactions={recurringTransactions}
           overrides={recurringTransactionOverrides}
+          expenseCategories={expenseCategories}
           scenarioId={activeScenario?.id ?? 'baseline'}
           scenarioName={activeScenario?.name ?? 'Baseline'}
           isScenarioOverlay={Boolean(activeScenario)}

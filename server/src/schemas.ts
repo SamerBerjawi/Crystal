@@ -246,6 +246,7 @@ export const forecastScenarioSchema = z.object({
         extraMonthlyDebtCost: finiteNumberSchema.optional(),
     }).passthrough(),
     changes: z.array(entityRecordSchema).max(500),
+    suppressDebtAccountIds: z.array(nonEmptyId).optional(),
     isStressPreset: z.boolean().optional(),
 }).passthrough();
 

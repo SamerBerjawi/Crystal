@@ -653,6 +653,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
       planResult: advancedPlan,
       fundingAccountId: fundingAccountId || cashAccounts[0]?.id || '',
       fixedExtra: advancedPlan.requiredExtraForTarget ?? extra,
+      replaceDebtIds: planned.map(d => d.id),
       today,
     });
     const saved = saveForecastScenario(draft);

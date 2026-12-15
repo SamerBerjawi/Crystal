@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { toast } from 'sonner';
 import type {
   Account,
+  Category,
   Currency,
   ForecastSnapshot,
   ForecastSnapshotCadence,
@@ -34,6 +35,7 @@ interface ForecastSnapshotsPanelProps {
   transactions: readonly Transaction[];
   recurringTransactions: readonly RecurringTransaction[];
   overrides: readonly RecurringTransactionOverride[];
+  expenseCategories?: readonly Category[];
   scenarioId: string;
   scenarioName: string;
   isScenarioOverlay: boolean;
@@ -70,6 +72,7 @@ export const ForecastSnapshotsPanel: React.FC<ForecastSnapshotsPanelProps> = ({
   transactions,
   recurringTransactions,
   overrides,
+  expenseCategories,
   scenarioId,
   scenarioName,
   isScenarioOverlay,
@@ -97,11 +100,12 @@ export const ForecastSnapshotsPanel: React.FC<ForecastSnapshotsPanelProps> = ({
           accounts,
           transactions,
           recurringTransactions,
+          expenseCategories,
           currentRates: conversionRates,
           today,
         }),
       ),
-    [snapshots, accounts, transactions, recurringTransactions, conversionRates, today],
+    [snapshots, accounts, transactions, recurringTransactions, expenseCategories, conversionRates, today],
   );
 
   const evaluatedReports = accuracyReports.filter(r => r.coverageStatus === 'evaluated');

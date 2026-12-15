@@ -92,3 +92,22 @@ Executed in Node `v24.18.0` via `tests/unit/planning3Performance.test.ts` (runni
   - `spendingAllowance`: opt-in per recurring series; existing weekly expenses remain untouched
 - **Rollback Strategy:**
   - Safe additive rollout: revert branch commits or downgrade container tags (`ghcr.io/samerberjawi/crystal`) cleanly with **zero database down-migration required**. Existing ledger transactions, accounts, budgets, goals, and legacy recurring items remain untouched (`validateFinancialDataPayload` accepts backups both with and without Planning 3.0 keys).
+
+---
+
+## 7. Phase 8 Post-Review Hardening (`2026-12-15`)
+
+Following the Phase 8 independent code review, five targeted hardening fixes were implemented and verified on `feat/planning-3-0-phase-8`:
+
+1. **Debt Scenario Parity (`types.ts`, `server/src/schemas.ts`, `utils/scenarioStudio.ts`, `utils/debtCashFlow.ts`, `components/accounts/DebtPayoffPlanner.tsx`):** Added optional `suppressDebtAccountIds?: string[]` to `ForecastScenario` (validated by `forecastScenarioSchema`) and updated `buildDebtForecastScenario` / `releasedAnnualCash` so debt payoff scenarios emit dated strategy legs, suppress legacy synthetic minimums without double-counting, and annualize released cash across remaining horizon months.
+2. **Safe-to-Spend Reserve Parity (`utils/safeToSpend.ts`, `pages/Dashboard.tsx`, `utils/assistantTools.ts`):** Extended `computeSafeToSpend` with virtual goal reserve deduction (`stack` vs `overlap`), `invoices`, `categories`, `goals`, `activeGoalIds`, `goalOrder`, `cushionPolicy`, and `conversionRates`, aligning Home and Ask Crystal (`overview` & `safe_to_spend`) with Forecast.
+3. **Forecast Snapshots & Accuracy (`utils/forecastSnapshots.ts`, `components/ForecastSnapshotsPanel.tsx`, `pages/Forecasting.tsx`):** Included same-day `asOfDate` events in `createForecastSnapshot`, added subcategory descendant expansion (`expenseCategories`), `eligibleAccountIds`, and `excludedTransactionIds` deduplication in `analyzeSnapshotAccuracy`, and captured auto-snapshots from `baselineProjection` rather than active what-if overlays.
+4. **Action Center & Global Privacy Alerts (`utils/financialActionCenter.ts`, `pages/Tasks.tsx`, `App.tsx`):** Added 45-day subscription price-hike detection, contractual loan amortization schedule overdue checks via `generateAmortizationSchedule` + `loanPaymentOverrides`, `detectCriticalGlobalActionIssues` integration in `App.tsx`, and `actionNotificationShowAmounts` redaction parity for budget alerts.
+5. **Scenario Income Delay Parity (`utils/scenarioStudio.ts`):** Updated `evaluateScenarioProjection` (`incomeDelayDays`) to shift future recurring income occurrences via `nextOverrides` using `buildOccurrences` without mutating recurrence anchor dates (`startDate` / `nextDueDate` / `dueDateOfMonth`).
+
+### Post-Hardening Verification Results (`2026-12-15`)
+
+- `npm run lint` (`tsc --noEmit && tsc -p tsconfig.strict.json`): **Pass (`0` errors)**
+- `npm test`: **`1,065` node-test assertions pass (`0` fail, `0` cancelled, `0` skipped, `0` `todo`)** + standalone `utils.test.ts` & all `server/src/*.test.ts` suites passing with zero failures (Benchmark run `P8-02`: `1k` `5.1ms`, `10k/1Y` `20.8ms`, `10k/5Y` `60.3ms`, `50k/2Y` `270.2ms`, heap delta `138.4 MB`)
+- `npm run build` (`vite build`): **Pass (`✓ built in 5.71s`, `v3.2.0`)**
+- `cd server && npm run build` (`tsc`): **Pass (`0` errors)**

@@ -1,5 +1,6 @@
 import type {
   Account,
+  Category,
   Currency,
   ForecastSnapshot,
   ForecastSnapshotCadence,
@@ -67,7 +68,7 @@ export function createForecastSnapshot(params: {
   let goalTransfersTotal = 0;
 
   for (const ev of projection.events) {
-    if (ev.date <= asOfDate || ev.date > targetIso) continue;
+    if (ev.date < asOfDate || ev.date > targetIso) continue;
     if (ev.kind === 'goal') {
       goalTransfersTotal = safeAdd(goalTransfersTotal, Math.abs(ev.amount));
     } else if (ev.occurrence?.sourceId && allowanceIds.has(ev.occurrence.sourceId)) {
@@ -192,6 +193,20 @@ export interface SnapshotAccuracyReport {
   suggestedRevisions: string[];
 }
 
+function expandCategoryNames(categories: readonly Category[], roots: readonly string[]): Set<string> {
+  const out = new Set(roots.filter(Boolean));
+  if (!categories.length || out.size === 0) return out;
+  const visit = (nodes: readonly Category[], active: boolean) => {
+    for (const c of nodes) {
+      const matched = active || out.has(c.name);
+      if (matched) out.add(c.name);
+      if (c.subCategories?.length) visit(c.subCategories, matched);
+    }
+  };
+  visit(categories, false);
+  return out;
+}
+
 /**
  * Evaluates a historical prediction against actual balances on the exact same scope and horizon (`P7-04`, `A78`).
  * Never uses future transactions dated after `targetEndDate` and never compares mismatched account scopes.
@@ -202,11 +217,12 @@ export function analyzeSnapshotAccuracy(
     accounts: readonly Account[];
     transactions: readonly Transaction[];
     recurringTransactions?: readonly RecurringTransaction[];
+    expenseCategories?: readonly Category[];
     currentRates?: Record<string, number>;
     today: Date;
   },
 ): SnapshotAccuracyReport {
-  const { accounts, transactions, recurringTransactions = [], currentRates = {}, today } = params;
+  const { accounts, transactions, recurringTransactions = [], expenseCategories = [], currentRates = {}, today } = params;
   const todayStr = iso(today);
 
   if (snapshot.targetEndDate > todayStr) {
@@ -285,9 +301,20 @@ export function analyzeSnapshotAccuracy(
   let allowanceError: number | null = null;
   const allowanceSeries = recurringTransactions.filter(isSpendingAllowance);
   if (allowanceSeries.length > 0 && snapshot.estimatedAllowancesTotal > 0) {
-    const allowanceCategories = new Set(allowanceSeries.map(a => a.category).filter(Boolean));
     const scopeSet = new Set(snapshot.scopeAccountIds);
-    const actualsInWindow = actualAnalyticsTransactions([...transactions], snapshot.targetEndDate).filter(
+    const rules = allowanceSeries.map(rt => {
+      const roots = (rt.spendingAllowance?.eligibleCategories?.length
+        ? rt.spendingAllowance.eligibleCategories
+        : [rt.category]).filter((c): c is string => typeof c === 'string' && c.length > 0);
+      const catNames = expandCategoryNames(expenseCategories, roots);
+      const allowedAccounts = rt.spendingAllowance?.eligibleAccountIds?.length
+        ? new Set(rt.spendingAllowance.eligibleAccountIds.filter(id => scopeSet.has(id)))
+        : scopeSet;
+      const excludedIds = new Set(rt.spendingAllowance?.excludedTransactionIds ?? []);
+      return { catNames, allowedAccounts, excludedIds };
+    });
+
+    const analyticsWindow = actualAnalyticsTransactions([...transactions], snapshot.targetEndDate).filter(
       tx =>
         scopeSet.has(tx.accountId) &&
         tx.type === 'expense' &&
@@ -296,14 +323,24 @@ export function analyzeSnapshotAccuracy(
         !tx.isCombinedParent &&
         !tx.isBalanceAdjustment &&
         !tx.isMarketAdjustment &&
-        tx.date > snapshot.asOfDate &&
-        tx.date <= snapshot.targetEndDate &&
-        allowanceCategories.has(tx.category),
+        tx.date >= snapshot.asOfDate &&
+        tx.date <= snapshot.targetEndDate,
     );
-    const sum = actualsInWindow.reduce(
-      (s, tx) => safeAdd(s, convertCurrency(Math.abs(tx.amount), tx.currency, snapshot.currency, snapRates)),
-      0,
-    );
+
+    const matchedIds = new Set<string>();
+    let sum = 0;
+    for (const tx of analyticsWindow) {
+      if (matchedIds.has(tx.id)) continue;
+      const matchesAny = rules.some(
+        rule =>
+          rule.allowedAccounts.has(tx.accountId) &&
+          rule.catNames.has(tx.category) &&
+          !rule.excludedIds.has(tx.id),
+      );
+      if (!matchesAny) continue;
+      matchedIds.add(tx.id);
+      sum = safeAdd(sum, convertCurrency(Math.abs(tx.amount), tx.currency, snapshot.currency, snapRates));
+    }
     actualAllowanceCategorySpend = round2(sum);
     allowanceError = round2(safeSubtract(actualAllowanceCategorySpend, snapshot.estimatedAllowancesTotal));
   }

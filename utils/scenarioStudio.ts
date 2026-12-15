@@ -26,7 +26,7 @@ import {
   type Projection,
 } from './forecastModel';
 import type { ReserveCushionPolicy } from './goalReserves';
-import { addDays, iso, type Converter } from './scheduleModel';
+import { addDays, buildOccurrences, iso, type Converter } from './scheduleModel';
 import { isSpendingAllowance } from './spendingAllowances';
 
 export const DEFAULT_SCENARIO_ASSUMPTIONS: ForecastScenarioAssumptions = {
@@ -127,7 +127,7 @@ export interface EvaluateScenarioInput {
   today: Date;
   end: Date;
   convert: Converter;
-  scenario: Pick<ForecastScenario, 'id' | 'assumptions' | 'changes'>;
+  scenario: Pick<ForecastScenario, 'id' | 'assumptions' | 'changes' | 'suppressDebtAccountIds'>;
   goalOrder?: readonly string[];
   globalCushion?: number;
   cushionPolicy?: ReserveCushionPolicy;
@@ -176,15 +176,40 @@ export function evaluateScenarioProjection(input: EvaluateScenarioInput): Projec
       }
       return b;
     });
-    nextRecurring = nextRecurring.map(r => {
-      if (r.type === 'income' && !r.pausedAt) {
-        const startShift = iso(addDays(parseLocalDate(r.startDate), delayDays));
-        const dueShift = iso(addDays(parseLocalDate(r.nextDueDate), delayDays));
-        const shiftedDom = parseLocalDate(dueShift).getDate();
-        return { ...r, startDate: startShift, nextDueDate: dueShift, dueDateOfMonth: shiftedDom };
-      }
-      return r;
+
+    // Shift individual recurring income occurrences via occurrence overrides instead of mutating
+    // the series' anchor dates so existing overrides keep their originalDate key (`A69`).
+    const incomeOccs = buildOccurrences({
+      recurring: nextRecurring.filter(r => r.type === 'income' && !r.pausedAt),
+      overrides: nextOverrides,
+      bills: [],
+      accounts: data.accounts,
+      transactions: data.transactions,
+      from: today,
+      to: end,
+      today,
+      includeSynthetic: false,
     });
+    for (const o of incomeOccs) {
+      if (o.source !== 'recurring' || o.status === 'paid' || o.status === 'skipped') continue;
+      if (o.date < todayStr || o.override?.manualResolution || o.override?.suppressed) continue;
+      const shiftedDate = iso(addDays(parseLocalDate(o.date), delayDays));
+      const existingIdx = nextOverrides.findIndex(
+        ov => ov.recurringTransactionId === o.sourceId && ov.originalDate === o.originalDate,
+      );
+      if (existingIdx >= 0) {
+        nextOverrides[existingIdx] = {
+          ...nextOverrides[existingIdx],
+          date: shiftedDate,
+        };
+      } else {
+        nextOverrides.push({
+          recurringTransactionId: o.sourceId,
+          originalDate: o.originalDate,
+          date: shiftedDate,
+        });
+      }
+    }
   }
 
   // Global user-configured variable debt/rate cost stress (explicit synthetic overlay, never alters loan contracts)
@@ -308,7 +333,12 @@ export function evaluateScenarioProjection(input: EvaluateScenarioInput): Projec
     end,
     shockedConvert,
     toCoreAssumptions(a),
-    { goalOrder, globalCushion, cushionPolicy },
+    {
+      goalOrder,
+      globalCushion,
+      cushionPolicy,
+      ...(scenario.suppressDebtAccountIds?.length ? { suppressDebtAccountIds: scenario.suppressDebtAccountIds } : {}),
+    },
   );
 }
 

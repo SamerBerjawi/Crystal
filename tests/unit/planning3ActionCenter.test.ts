@@ -19,6 +19,7 @@ import {
   buildFollowUpTaskFromIssue,
   buildPrivacySafeWorkflowAlerts,
   completeWorkflowCycle,
+  detectCriticalGlobalActionIssues,
   detectFinancialActionIssues,
   partitionActionIssues,
   resolveWorkflowConfigs,
@@ -396,5 +397,61 @@ test('P7-02: recurring workflow templates complete idempotently and workflow ale
   assert.equal(alertsDefault.length, 2);
   for (const a of alertsDefault) {
     assert.ok(!/€|\$|£|450/.test(a.message), `Private financial amount leaked in default notification: ${a.message}`);
+  }
+});
+
+test('P7-01 / P7-02 hardening: detects subscription price hikes, loan contract discrepancies, and privacy-safe critical global alerts', () => {
+  const input = buildAllScenarioInputs();
+  // Add a price-hiked subscription charge (-65 vs scheduled -49) and a contractual Loan schedule mismatch/overdue installment
+  const subHikeTx: Transaction = {
+    id: 'tx-sub-hike',
+    accountId: 'acc-chk',
+    date: '2026-06-10',
+    description: 'Cloud Suite',
+    merchant: 'Cloud Suite',
+    category: 'Subscriptions',
+    type: 'expense',
+    amount: -65,
+    currency: 'EUR',
+    recurringSourceId: 'rt-sub',
+  };
+  const contractLoan: Account = mkAcc('acc-contract-loan', 'Loan', -10000, {
+    principalAmount: 10000,
+    interestRate: 4.5,
+    duration: 24,
+    loanStartDate: '2026-05-01',
+    monthlyPayment: 500, // contractual ~436 vs 500 mismatch AND unpaid past 2026-06-01 installment
+  });
+  const issues = detectFinancialActionIssues({
+    ...input,
+    accounts: [...input.accounts, contractLoan],
+    transactions: [...input.transactions, subHikeTx],
+    today: TODAY,
+  });
+
+  assert.ok(issues.some(i => i.issueKey === 'sub:price-hike:rt-sub:2026-06-10'), 'Missing subscription price-hike issue');
+  assert.ok(issues.some(i => i.issueKey.startsWith('loan:overdue-installment:acc-contract-loan')), 'Missing contractual overdue loan installment');
+
+  // Lightweight global critical alert feed surfaces critical items without amounts by default
+  const criticalGlobal = detectCriticalGlobalActionIssues({
+    accounts: [...input.accounts, contractLoan],
+    transactions: [...input.transactions, subHikeTx],
+    recurringTransactions: input.recurringTransactions,
+    billsAndPayments: input.billsAndPayments,
+    warrants: input.warrants,
+    enableBankingConnections: input.enableBankingConnections,
+    today: TODAY,
+  });
+  assert.ok(criticalGlobal.length >= 2);
+  const alerts = buildPrivacySafeWorkflowAlerts({
+    workflows: [],
+    issues: criticalGlobal,
+    dismissedIds: [],
+    showAmounts: false,
+    today: TODAY,
+  });
+  assert.ok(alerts.length >= 2);
+  for (const a of alerts) {
+    assert.ok(!/€|\$|£/.test(a.message), `Global alert leaked private amount: ${a.message}`);
   }
 });

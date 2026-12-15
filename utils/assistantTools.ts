@@ -241,7 +241,22 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
         const spentTotal = sum(spent.map(amountOf));
         const earnedTotal = sum(earned.map(amountOf));
         const mergedBills = mergeWarrantTaxBills(data.bills, data.warrants, accounts, accounts);
-        const safe = computeSafeToSpend({ accounts, transactions, recurringItems: recurringItems(), bills: mergedBills, overrides: data.recurringOverrides, cushion, referenceDate: today });
+        const safe = computeSafeToSpend({
+          accounts,
+          transactions,
+          recurringItems: recurringItems(),
+          bills: mergedBills,
+          overrides: data.recurringOverrides,
+          cushion,
+          referenceDate: today,
+          invoices: data.invoices,
+          categories: data.expenseCategories,
+          goals: data.goals,
+          activeGoalIds: data.preferences.activeGoalIds ?? [],
+          goalOrder: data.goalOrder,
+          cushionPolicy: data.preferences.goalReserveCushionPolicy,
+          conversionRates: data.preferences.conversionRates,
+        });
         return {
           currency,
           net_worth: round2(totals.netWorth), net_worth_display: money(totals.netWorth),
@@ -416,7 +431,22 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
       parameters: { type: 'object', properties: {} },
       run: () => {
         const mergedBills = mergeWarrantTaxBills(data.bills, data.warrants, accounts, accounts);
-        const safe = computeSafeToSpend({ accounts, transactions, recurringItems: recurringItems(), bills: mergedBills, overrides: data.recurringOverrides, cushion, referenceDate: today });
+        const safe = computeSafeToSpend({
+          accounts,
+          transactions,
+          recurringItems: recurringItems(),
+          bills: mergedBills,
+          overrides: data.recurringOverrides,
+          cushion,
+          referenceDate: today,
+          invoices: data.invoices,
+          categories: data.expenseCategories,
+          goals: data.goals,
+          activeGoalIds: data.preferences.activeGoalIds ?? [],
+          goalOrder: data.goalOrder,
+          cushionPolicy: data.preferences.goalReserveCushionPolicy,
+          conversionRates: data.preferences.conversionRates,
+        });
         return {
           currency, safe_to_spend: round2(safe.amount), safe_to_spend_display: money(safe.amount), per_day: round2(safe.perDay), per_day_display: money(safe.perDay),
           cash: round2(safe.cash), cash_display: money(safe.cash), upcoming_payments: round2(safe.upcoming), upcoming_payments_display: money(safe.upcoming),

@@ -1,6 +1,7 @@
-import type { Account, BillPayment, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
-import { convertToMain, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
+import type { Account, BillPayment, Category, FinancialGoal, Invoice, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
+import { convertCurrency, convertToMain, getMainCurrency, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
 import { asOfAccountBalance, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect } from './balanceEngine';
+import { reconcileAccountReserves, type ReserveCushionPolicy } from './goalReserves';
 import { buildOccurrences, isOpen, matchPaid, OVERDUE_DAYS } from './scheduleModel';
 
 const INCOME_LOOKAHEAD_DAYS = 62;
@@ -25,6 +26,7 @@ export interface SafeToSpend {
   daysLeft: number;
   accounts: Account[];
   payments: SafeToSpendPayment[];
+  reserved?: number;
 }
 
 const isCash = (account: Account) => account.type === 'Other Assets' && account.otherSubType === 'Cash';
@@ -46,19 +48,46 @@ interface SafeToSpendInput {
   overrides?: RecurringTransactionOverride[];
   cushion?: number;
   referenceDate?: Date;
+  invoices?: Invoice[];
+  categories?: Category[];
+  goals?: FinancialGoal[];
+  activeGoalIds?: readonly string[];
+  goalOrder?: readonly string[];
+  cushionPolicy?: ReserveCushionPolicy;
+  conversionRates?: Record<string, number>;
 }
 
-export function computeSafeToSpend({ accounts, transactions, recurringItems, bills, overrides = [], cushion = 0, referenceDate = new Date() }: SafeToSpendInput): SafeToSpend {
+export function computeSafeToSpend({
+  accounts,
+  transactions,
+  recurringItems,
+  bills,
+  overrides = [],
+  cushion = 0,
+  referenceDate = new Date(),
+  invoices = [],
+  categories = [],
+  goals,
+  activeGoalIds,
+  goalOrder,
+  cushionPolicy,
+  conversionRates,
+}: SafeToSpendInput): SafeToSpend {
   const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
   const todayStr = toLocalISOString(today);
   const spending = spendingAccounts(accounts);
   const ids = new Set(spending.map(account => account.id));
   const accountsById = new Map(accounts.map(account => [account.id, account]));
   const splitParentIds = collectSplitParentIds(transactions);
+  const mainCurrency = getMainCurrency();
+  const toMain = (amt: number, cur: string) => (conversionRates ? convertCurrency(amt, cur, mainCurrency, conversionRates) : convertToMain(amt, cur));
 
+  const todayBalances: Record<string, number> = {};
   const cash = spending.reduce((sum, account) => {
-    const balance = asOfAccountBalance(account, transactions, todayStr, undefined, splitParentIds);
-    return safeAdd(sum, convertToMain(balance, account.currency));
+    const balance = asOfAccountBalance(account, transactions, todayStr, conversionRates, splitParentIds);
+    const converted = toMain(balance, account.currency);
+    todayBalances[account.id] = safeRound(converted, 2);
+    return safeAdd(sum, converted);
   }, 0);
 
   const lookahead = new Date(today);
@@ -71,6 +100,8 @@ export function computeSafeToSpend({ accounts, transactions, recurringItems, bil
     recurring: recurringItems,
     overrides,
     bills,
+    invoices,
+    categories,
     accounts,
     transactions,
     from: today,
@@ -137,10 +168,10 @@ export function computeSafeToSpend({ accounts, transactions, recurringItems, bil
     if (o.type === 'transfer') {
       if (!o.accountId || !ids.has(o.accountId)) continue;
       if (o.toAccountId && ids.has(o.toAccountId)) continue; // internal transfer between two spending accounts
-      payments.push({ date: o.date, description: o.description, amount: convertToMain(o.amount, o.currency) });
+      payments.push({ date: o.date, description: o.description, amount: toMain(o.amount, o.currency) });
     } else if (o.type === 'expense' || o.type === 'payment') {
       if (!o.accountId || !ids.has(o.accountId)) continue;
-      payments.push({ date: o.date, description: o.description, amount: convertToMain(o.amount, o.currency) });
+      payments.push({ date: o.date, description: o.description, amount: toMain(o.amount, o.currency) });
     }
   }
 
@@ -154,20 +185,38 @@ export function computeSafeToSpend({ accounts, transactions, recurringItems, bil
       if (pair && ids.has(pair.accountId)) continue;
     }
     const acc = accountsById.get(tx.accountId);
-    const effect = effectiveBalanceEffect(tx, acc);
+    const effect = effectiveBalanceEffect(tx, acc, conversionRates);
     if (effect < 0) {
       payments.push({
         date: d,
         description: tx.merchant || tx.description,
-        amount: convertToMain(Math.abs(effect), acc?.currency || tx.currency),
+        amount: toMain(Math.abs(effect), acc?.currency || tx.currency),
       });
     }
   }
 
   payments.sort((a, b) => a.date.localeCompare(b.date));
 
+  let reserved = 0;
+  if (goals?.length) {
+    const reserveSummary = reconcileAccountReserves({
+      goals,
+      activeGoalIds,
+      accounts: spending,
+      todayBalances,
+      convert: (a, c) => toMain(a, c),
+      goalOrder,
+      globalCushion: cushion,
+      cushionPolicy,
+      transactions,
+      todayStr,
+    });
+    reserved = safeRound(reserveSummary.totalAllocated, 2);
+  }
+  const effectiveFloor = cushionPolicy === 'overlap' ? Math.max(cushion, reserved) : safeAdd(cushion, reserved);
+
   const upcoming = payments.reduce((sum, payment) => safeAdd(sum, payment.amount), 0);
-  const amount = safeRound(safeSubtract(safeSubtract(cash, upcoming), cushion), 2);
+  const amount = safeRound(safeSubtract(safeSubtract(cash, upcoming), effectiveFloor), 2);
   const daysLeft = Math.max(1, Math.round((parseLocalDate(until).getTime() - today.getTime()) / DAY_MS));
 
   return {
@@ -176,6 +225,7 @@ export function computeSafeToSpend({ accounts, transactions, recurringItems, bil
     cash: safeRound(cash, 2),
     upcoming: safeRound(upcoming, 2),
     cushion,
+    reserved,
     until,
     untilReason,
     daysLeft,

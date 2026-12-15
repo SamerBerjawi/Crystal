@@ -4,6 +4,7 @@ import type { Account, DebtPlanSettings, Transaction } from '../../types';
 import { NO_ASSUMPTIONS, forecastFromData } from '../../utils/forecastModel';
 import { debtsFromAccounts } from '../../utils/debtPlanInputs';
 import { makeConverter } from '../../utils/scheduleModel';
+import { evaluateScenarioProjection } from '../../utils/scenarioStudio';
 import {
   buildContractAwareDebts,
   buildDebtForecastScenario,
@@ -178,16 +179,44 @@ test('P6-03, A63 & A65: Extra €200/mo replaces synthetic card/loan minimums wi
   assert.equal(scenCardSynthetic.length, 0);
   const scenStrategyLegs = integration.scenarioProjection.events.filter(e => e.description === 'Debt plan: Rewards Card');
   assert.equal(scenStrategyLegs.length, planResult.legs.length);
-  assert.ok(integration.releasedAnnualCash === 80);
+  // releasedAnnualCash multiplies releasedMonthlyAmount across remaining months inside the 1Y horizon (`A65`).
+  const relDate = new Date(`${planResult.releasedCash[0].date}T00:00:00Z`);
+  const monthsRemaining = Math.max(1, (end1Y.getFullYear() - relDate.getFullYear()) * 12 + (end1Y.getMonth() - relDate.getMonth()) + (end1Y.getDate() >= relDate.getDate() ? 1 : 0));
+  assert.equal(integration.releasedAnnualCash, 80 * monthsRemaining);
 
-  // Saving as Forecast scenario never mutates ledger transactions
+  // Saving as Forecast scenario preserves suppressDebtAccountIds and dated one-time legs so Scenario Studio matches Debt Payoff (`A63`, `A65`)
   const scenDraft = buildDebtForecastScenario({
     name: 'Card Avalanche +500',
     baselineRevision: 'rev-test',
     planResult,
     fundingAccountId: 'chk',
-    fixedExtra: 500,
+    replaceDebtIds: ['cc-1'],
     today,
   });
-  assert.equal(scenDraft.changes[0].cadence, 'monthly');
+  assert.deepEqual(scenDraft.suppressDebtAccountIds, ['cc-1']);
+  assert.equal(scenDraft.changes.length, planResult.legs.length);
+  assert.equal(scenDraft.changes[0].cadence, 'one-time');
+
+  const evaluated = evaluateScenarioProjection({
+    data,
+    selectedAccounts: accounts,
+    goals: [],
+    activeGoalIds: [],
+    today,
+    end: end1Y,
+    convert,
+    scenario: {
+      id: 'scen-debt-parity',
+      assumptions: scenDraft.assumptions,
+      changes: scenDraft.changes,
+      suppressDebtAccountIds: scenDraft.suppressDebtAccountIds,
+    },
+    globalCushion: 200,
+  });
+  // Synthetic card minimums stay suppressed in Scenario Studio too, and closing cash matches DebtPayoff integration cleanly!
+  assert.equal(evaluated.events.filter(e => e.sourceId?.startsWith('cc-pmt-cc-1')).length, 0);
+  assert.equal(
+    evaluated.days[evaluated.days.length - 1].total,
+    integration.scenarioProjection.days[integration.scenarioProjection.days.length - 1].total,
+  );
 });

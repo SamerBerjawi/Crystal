@@ -1214,6 +1214,7 @@ export interface ForecastScenario {
   updatedAt: string;
   assumptions: ForecastScenarioAssumptions;
   changes: ForecastScenarioChange[];
+  suppressDebtAccountIds?: string[];
   isStressPreset?: boolean;
 }
 

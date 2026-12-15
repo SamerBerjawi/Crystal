@@ -101,6 +101,48 @@ test('safe to spend can go negative, and then there is no daily figure', () => {
   assert.equal(result.perDay, 0);
 });
 
+test('safe to spend deducts virtual goal reserves and respects stack vs overlap policy (P1-07 / P5-03)', () => {
+  const goal = {
+    id: 'g-res',
+    name: 'Emergency Reserve',
+    type: 'recurring' as const,
+    goalCategory: 'savings' as const,
+    transactionType: 'expense' as const,
+    amount: 1000,
+    currentAmount: 300,
+    currency: 'EUR' as const,
+    isVirtualReserve: true,
+    paymentAccountId: 'main',
+  };
+  const stacked = computeSafeToSpend({
+    accounts: [account({ balance: 1000 })],
+    transactions: [],
+    recurringItems: [],
+    bills: [],
+    cushion: 200,
+    goals: [goal],
+    activeGoalIds: ['g-res'],
+    cushionPolicy: 'stack',
+    referenceDate: today,
+  });
+  assert.equal(stacked.reserved, 300);
+  assert.equal(stacked.amount, 500); // 1000 - (200 + 300)
+
+  const overlapped = computeSafeToSpend({
+    accounts: [account({ balance: 1000 })],
+    transactions: [],
+    recurringItems: [],
+    bills: [],
+    cushion: 200,
+    goals: [goal],
+    activeGoalIds: ['g-res'],
+    cushionPolicy: 'overlap',
+    referenceDate: today,
+  });
+  assert.equal(overlapped.reserved, 300);
+  assert.equal(overlapped.amount, 700); // 1000 - max(200, 300)
+});
+
 test('summary states up to three facts with correct grammar', () => {
   assert.deepEqual(buildSummaryFacts({ incomeYesterday: null, billsDue: 0, toReview: 0 }), []);
   assert.equal(buildSummaryFacts({ incomeYesterday: '€412.00', billsDue: 3, toReview: 5 }).length, 3);
