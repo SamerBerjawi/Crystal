@@ -214,6 +214,30 @@ export const recurringTransactionOverrideSchema = z.object({
     reason: z.string().optional(),
 }).passthrough();
 
+export const forecastScenarioSchema = z.object({
+    id: nonEmptyId,
+    name: z.string().min(1).max(200),
+    description: z.string().max(1000).optional(),
+    version: finiteNumberSchema,
+    baselineRevision: z.string(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+    assumptions: z.object({
+        incomeChange: finiteNumberSchema,
+        excludeConditionalIncome: z.boolean().optional(),
+        excludeSpendingAllowances: z.boolean().optional(),
+        allowanceChange: finiteNumberSchema.optional(),
+        marketReturn: finiteNumberSchema,
+        inflation: finiteNumberSchema,
+        creditedInterestOnly: z.boolean().optional(),
+        fxShockPct: finiteNumberSchema.optional(),
+        incomeDelayDays: finiteNumberSchema.optional(),
+        extraMonthlyDebtCost: finiteNumberSchema.optional(),
+    }).passthrough(),
+    changes: z.array(entityRecordSchema).max(500),
+    isStressPreset: z.boolean().optional(),
+}).passthrough();
+
 const deltaEligibleKeySet = new Set<string>(DELTA_ELIGIBLE_KEYS);
 
 export const financialDataSchema = z.object({
@@ -234,6 +258,7 @@ export const financialDataSchema = z.object({
     memberships: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     importExportHistory: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     billsAndPayments: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
+    forecastScenarios: z.array(forecastScenarioSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     invoices: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     tags: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     predictions: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),

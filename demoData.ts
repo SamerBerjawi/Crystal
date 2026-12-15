@@ -36,6 +36,7 @@ export const emptyFinancialData: FinancialData = {
     expenseCategories: [],
     preferences: defaultPreferences,
     billsAndPayments: [],
+    forecastScenarios: [],
     accountOrder: [],
     tags: [],
     manualWarrantPrices: {},

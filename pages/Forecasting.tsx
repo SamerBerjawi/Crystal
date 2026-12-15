@@ -39,8 +39,10 @@ import { cn } from '../lib/utils';
 import AccountLiquidityPanel from '../components/AccountLiquidityPanel';
 import ForecastWaterfall from '../components/ForecastWaterfall';
 import AnnualPlannerPanel from '../components/AnnualPlannerPanel';
+import ScenarioStudioPanel from '../components/ScenarioStudioPanel';
 import type { AnnualDraftIntention } from '../utils/annualPlanner';
 import { computeAccountLiquidity } from '../utils/forecastLiquidity';
+import { evaluateScenarioProjection } from '../utils/scenarioStudio';
 import {
   aggregateForecastBuckets, assumptionsForMode, buildForecastWaterfall, CHART_GRANULARITIES, computeCommandDiagnostics, FORECAST_MODE_DETAILS, FORECAST_MODES,
   type ChartGranularity, type ForecastMode,
@@ -55,6 +57,7 @@ const SUBVIEWS = [
   { id: 'overview', label: 'Overview' },
   { id: 'liquidity', label: 'Liquidity & health' },
   { id: 'annual', label: 'Annual plan' },
+  { id: 'scenarios', label: 'Scenarios' },
 ];
 const VIEWS = [{ id: 'chart', label: 'Chart' }, { id: 'list', label: 'List' }];
 const LEGEND = [
@@ -84,15 +87,16 @@ const Forecasting: React.FC = () => {
   const convert = useMemo(() => makeConverter(getMainCurrency(), preferences.conversionRates),
     [preferences.currency, preferences.conversionRates]);
   const {
-    recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides,
-    saveRecurringTransaction, deleteRecurringTransaction, saveRecurringOverride, deleteRecurringOverride, saveBillPayment, deleteBillPayment,
+    recurringTransactions, recurringTransactionOverrides, billsAndPayments, forecastScenarios, loanPaymentOverrides,
+    saveRecurringTransaction, deleteRecurringTransaction, saveRecurringOverride, deleteRecurringOverride, saveBillPayment, deleteBillPayment, saveForecastScenario, deleteForecastScenario,
   } = useScheduleContext();
   const isPhone = useIsMobile();
 
   const [accountScope, setSelectedAccountIds] = useState<string[]>();
   const [range, setRange] = useState<ForecastRange>(rangeFromDuration(preferences.defaultForecastPeriod));
-  const [subview, setSubview] = useLocalStorage<'overview' | 'liquidity' | 'annual'>('crystal-forecast-subview', 'overview');
+  const [subview, setSubview] = useLocalStorage<'overview' | 'liquidity' | 'annual' | 'scenarios'>('crystal-forecast-subview', 'overview');
   const [forecastMode, setForecastMode] = useLocalStorage<ForecastMode>('crystal-forecast-mode', 'expected');
+  const [activeScenarioId, setActiveScenarioId] = useLocalStorage<string | null>('crystal-forecast-active-scenario', null);
   const [granularity, setGranularity] = useLocalStorage<ChartGranularity>('crystal-forecast-granularity', 'daily');
   const [showCashOnly, setShowCashOnly] = useLocalStorage<boolean>('crystal-forecast-cash-only', false);
   const [compareBaseline, setCompareBaseline] = useLocalStorage<boolean>('crystal-forecast-compare-baseline', false);
@@ -125,7 +129,11 @@ const Forecasting: React.FC = () => {
   const safeMode: ForecastMode = forecastMode === 'committed' || forecastMode === 'expected' || forecastMode === 'conservative' || forecastMode === 'custom'
     ? forecastMode
     : 'expected';
-  const safeSubview: 'overview' | 'liquidity' | 'annual' = subview === 'liquidity' || subview === 'annual' ? subview : 'overview';
+  const safeSubview: 'overview' | 'liquidity' | 'annual' | 'scenarios' = subview === 'liquidity' || subview === 'annual' || subview === 'scenarios' ? subview : 'overview';
+  const activeScenario = useMemo(
+    () => (activeScenarioId ? forecastScenarios.find(s => s.id === activeScenarioId) ?? null : null),
+    [activeScenarioId, forecastScenarios],
+  );
   const safeGranularity: ChartGranularity = granularity === 'weekly' || granularity === 'monthly' ? granularity : 'daily';
 
   const assumptions = useMemo(
@@ -159,22 +167,29 @@ const Forecasting: React.FC = () => {
     [billsAndPayments, warrants, selectedAccounts, accounts]
   );
 
-  const projection = useMemo(() => {
-    return forecastFromData(
-      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
-      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
-      { goalOrder, globalCushion: cushion, cushionPolicy: preferences.goalReserveCushionPolicy },
-    );
-  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions, convert, goalOrder, cushion, preferences.goalReserveCushionPolicy]);
-
   const baselineProjection = useMemo(() => {
-    if (safeMode === 'expected' && !hasAssumptions(assumptions)) return projection;
     return forecastFromData(
       { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
       selectedAccounts, financialGoals, activeGoalIds, today, end, convert, NO_ASSUMPTIONS,
       { goalOrder, globalCushion: cushion, cushionPolicy: preferences.goalReserveCushionPolicy },
     );
-  }, [safeMode, assumptions, projection, recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, convert, goalOrder, cushion, preferences.goalReserveCushionPolicy]);
+  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, convert, goalOrder, cushion, preferences.goalReserveCushionPolicy]);
+
+  const projection = useMemo(() => {
+    if (activeScenario) {
+      return evaluateScenarioProjection({
+        data: { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+        selectedAccounts, goals: financialGoals, activeGoalIds, today, end, convert, scenario: activeScenario,
+        goalOrder, globalCushion: cushion, cushionPolicy: preferences.goalReserveCushionPolicy,
+      });
+    }
+    if (safeMode === 'expected' && !hasAssumptions(assumptions)) return baselineProjection;
+    return forecastFromData(
+      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+      { goalOrder, globalCushion: cushion, cushionPolicy: preferences.goalReserveCushionPolicy },
+    );
+  }, [activeScenario, safeMode, assumptions, baselineProjection, recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, convert, goalOrder, cushion, preferences.goalReserveCushionPolicy]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
   const bridge = useMemo(() => accountingBridge(projection, selectedAccounts, undefined, convert), [projection, selectedAccounts, convert]);
@@ -253,25 +268,27 @@ const Forecasting: React.FC = () => {
     }));
   }, [splitAccounts, selectedAccounts, chartDays]);
 
+  const hasComparisonOverlay = !!activeScenario || safeMode !== 'expected';
+
   const chartBuckets = useMemo(() => {
     if (safeGranularity === 'daily') return undefined;
     return aggregateForecastBuckets(
       chartDays,
       safeGranularity,
       cushion,
-      compareBaseline && safeMode !== 'expected' ? baselineProjection.days : undefined,
+      compareBaseline && hasComparisonOverlay ? baselineProjection.days : undefined,
       chartDays[0] ? round2((chartDays[0].cash ?? chartDays[0].total) - chartDays[0].net) : projection.start,
     );
-  }, [safeGranularity, chartDays, cushion, compareBaseline, safeMode, baselineProjection.days, projection.start]);
+  }, [safeGranularity, chartDays, cushion, compareBaseline, hasComparisonOverlay, baselineProjection.days, projection.start]);
 
   const dailyBaselineLine = useMemo(() => {
-    if (!compareBaseline || safeMode === 'expected' || safeGranularity !== 'daily' || chartDays.length === 0) return undefined;
+    if (!compareBaseline || !hasComparisonOverlay || safeGranularity !== 'daily' || chartDays.length === 0) return undefined;
     const baseByDate = new Map(baselineProjection.days.map(d => [d.date, showCashOnly ? (d.cash ?? d.total) : d.total]));
     return {
       label: 'Expected baseline',
       values: chartDays.map(d => baseByDate.get(d.date) ?? (showCashOnly ? (d.cash ?? d.total) : d.total)),
     };
-  }, [compareBaseline, safeMode, safeGranularity, chartDays, baselineProjection.days, showCashOnly]);
+  }, [compareBaseline, hasComparisonOverlay, safeGranularity, chartDays, baselineProjection.days, showCashOnly]);
 
   const accountName = (id?: string) => accounts.find(account => account.id === id)?.name;
   const { saveSeriesEdit, reviewDialog } = useSeriesOverrideReview(iso(today), accountName);
@@ -801,7 +818,7 @@ const Forecasting: React.FC = () => {
           )}
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
-          <SegmentedControl items={SUBVIEWS} activeId={safeSubview} onChange={id => setSubview(id as 'overview' | 'liquidity' | 'annual')} scrollable />
+          <SegmentedControl items={SUBVIEWS} activeId={safeSubview} onChange={id => setSubview(id as 'overview' | 'liquidity' | 'annual' | 'scenarios')} scrollable />
           {!isPhone && safeSubview === 'overview' && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
           {safeSubview !== 'annual' && (
             <SegmentedControl items={FORECAST_RANGES} activeId={range} onChange={id => setRange(id as ForecastRange)} scrollable />
@@ -820,6 +837,12 @@ const Forecasting: React.FC = () => {
               scrollable
             />
             <span className="type-caption text-muted">{FORECAST_MODE_DETAILS[safeMode].shortPolicy}</span>
+            {activeScenario && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-2.5 py-1 type-caption font-medium text-primary">
+                Scenario: {activeScenario.name} (v{activeScenario.version})
+                <button type="button" onClick={() => setActiveScenarioId(null)} className="cursor-pointer underline">Clear</button>
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone="positive">Budgets do not affect forecast</Badge>
@@ -960,6 +983,41 @@ const Forecasting: React.FC = () => {
             setFormMode('one-time');
           }}
         />
+      ) : safeSubview === 'scenarios' ? (
+        <ScenarioStudioPanel
+          accounts={accounts}
+          selectedAccounts={selectedAccounts}
+          recurringTransactions={recurringTransactions}
+          recurringTransactionOverrides={recurringTransactionOverrides}
+          billsAndPayments={allBills}
+          invoices={invoices}
+          expenseCategories={expenseCategories}
+          transactions={transactions}
+          loanPaymentOverrides={loanPaymentOverrides}
+          financialGoals={financialGoals}
+          activeGoalIds={activeGoalIds}
+          goalOrder={goalOrder}
+          globalCushion={cushion}
+          cushionPolicy={preferences.goalReserveCushionPolicy}
+          rates={preferences.conversionRates}
+          convert={convert}
+          today={today}
+          end={end}
+          scenarios={forecastScenarios}
+          activeScenarioId={activeScenarioId}
+          onSelectActiveScenario={setActiveScenarioId}
+          onSaveScenario={saveForecastScenario}
+          onDeleteScenario={deleteForecastScenario}
+          onApplyScenarioResult={res => {
+            res.newRecurring.forEach(item => saveRecurringTransaction(item));
+            res.updatedRecurring.forEach(item => saveRecurringTransaction(item));
+            res.newBills.forEach(item => saveBillPayment(item));
+            res.updatedBills.forEach(item => saveBillPayment(item));
+            setActiveGoalIds(res.nextActiveGoalIds);
+            setActiveScenarioId(null);
+            toast.success(`Applied ${res.newRecurring.length + res.updatedRecurring.length + res.newBills.length + res.updatedBills.length} scenario change(s) to baseline commitments`);
+          }}
+        />
       ) : (
         <div className="grid gap-6 max-md:gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-6 max-md:space-y-4">
@@ -983,7 +1041,7 @@ const Forecasting: React.FC = () => {
                     <Switch isSelected={showHistory} onChange={setShowHistory}>Past 30d</Switch>
                     <Switch isSelected={showGoals} onChange={setShowGoals}>Goals</Switch>
                     {bridge.valuation !== 0 && <Switch isSelected={showCashOnly} onChange={setShowCashOnly}>Cash only</Switch>}
-                    {safeMode !== 'expected' && <Switch isSelected={compareBaseline} onChange={setCompareBaseline}>Compare Expected</Switch>}
+                    {hasComparisonOverlay && <Switch isSelected={compareBaseline} onChange={setCompareBaseline}>Compare Expected</Switch>}
                     {selectedAccounts.length > 1 && <Switch isSelected={splitAccounts} onChange={setSplitAccounts}>By account</Switch>}
                     <Popover
                       title="What-if stress overlay"
@@ -1028,7 +1086,7 @@ const Forecasting: React.FC = () => {
                   {safeGranularity !== 'daily' && (
                     <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="size-2.5 rounded-full bg-attention-text" />Intra-period low</li>
                   )}
-                  {compareBaseline && safeMode !== 'expected' && (
+                  {compareBaseline && hasComparisonOverlay && (
                     <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="w-3 border-t-2 border-dashed border-muted" />Expected baseline</li>
                   )}
                   {!isPhone && safeGranularity === 'daily' && <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="h-3 w-0 border-l-2 border-dotted border-muted" />Dotted line: expected transaction</li>}

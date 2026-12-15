@@ -1150,6 +1150,59 @@ export interface CleanupProposal {
   changes: CleanupChange[];
 }
 
+export type ForecastScenarioChangeKind =
+  | 'income-shift'
+  | 'add-event'
+  | 'defer-bill'
+  | 'override-bill-amount'
+  | 'suppress-bill'
+  | 'adjust-allowance'
+  | 'toggle-goal'
+  | 'pause-series';
+
+export interface ForecastScenarioChange {
+  id: string;
+  kind: ForecastScenarioChangeKind;
+  label: string;
+  targetId?: string;
+  accountId?: string;
+  amount?: number;
+  date?: string;
+  endDate?: string;
+  cadence?: 'one-time' | 'monthly';
+  pctDelta?: number;
+  delayDays?: number;
+  goalActive?: boolean;
+  /** Captured target revision/value at authoring time for conflict checks during apply (A73). */
+  snapshotValue?: string;
+}
+
+export interface ForecastScenarioAssumptions {
+  incomeChange: number;
+  excludeConditionalIncome?: boolean;
+  excludeSpendingAllowances?: boolean;
+  allowanceChange?: number;
+  marketReturn: number;
+  inflation: number;
+  creditedInterestOnly?: boolean;
+  fxShockPct?: number;
+  incomeDelayDays?: number;
+  extraMonthlyDebtCost?: number;
+}
+
+export interface ForecastScenario {
+  id: string;
+  name: string;
+  description?: string;
+  version: number;
+  baselineRevision: string;
+  createdAt: string;
+  updatedAt: string;
+  assumptions: ForecastScenarioAssumptions;
+  changes: ForecastScenarioChange[];
+  isStressPreset?: boolean;
+}
+
 export interface FinancialData {
   accounts: Account[];
   transactions: Transaction[];
@@ -1169,6 +1222,7 @@ export interface FinancialData {
   expenseCategories: Category[];
   preferences: AppPreferences;
   billsAndPayments: BillPayment[];
+  forecastScenarios?: ForecastScenario[];
   accountOrder?: string[];
   tags?: Tag[];
   manualWarrantPrices?: Record<string, number | undefined>;

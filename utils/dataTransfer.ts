@@ -57,6 +57,7 @@ export const buildJsonExport = (config: ExportConfig, source: ExportSource): Rec
     data.recurringTransactionOverrides = full.recurringTransactionOverrides;
     data.loanPaymentOverrides = full.loanPaymentOverrides;
     data.billsAndPayments = full.billsAndPayments;
+    if (full.forecastScenarios !== undefined) data.forecastScenarios = full.forecastScenarios;
   }
   if (chosen('categories')) {
     data.incomeCategories = source.allCategories.filter(item => item.classification === 'income');
