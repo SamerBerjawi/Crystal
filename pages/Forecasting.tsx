@@ -406,6 +406,16 @@ const Forecasting: React.FC = () => {
     toast.success('Allowance period closed');
   };
 
+  const batchReconcileAllowance = (o: Occurrence, nextAmount: number, reason: string) => {
+    const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === o.sourceId && item.originalDate === o.originalDate);
+    const source = o.sourceValues ?? { amount: o.originalAmount ?? o.amount, date: o.date, accountId: o.accountId };
+    const result = applyOccurrenceAction(existing, { sourceId: o.sourceId, originalDate: o.originalDate, source }, { type: 'edit', amount: nextAmount, reason }, new Date(), existing?.revision ?? 0);
+    if (result.ok === false) { toast.error(result.conflict); return; }
+    if (result.override) saveRecurringOverride(result.override);
+    else deleteRecurringOverride(o.sourceId, o.originalDate);
+    toast.success('Manual batch reconciliation saved');
+  };
+
   const editFuture = () => {
     const series = editChoice && seriesOf(editChoice);
     if (editChoice && series) {
@@ -1045,6 +1055,7 @@ const Forecasting: React.FC = () => {
           onEditSource={() => { const event = detailEvent; setDetailEvent(null); editEvent(event); }}
           onToggleAllowanceExclusion={toggleAllowanceExclusion}
           onCloseAllowancePeriod={o => { setDetailEvent(null); closeAllowancePeriod(o); }}
+          onBatchReconcileAllowance={(o, nextAmount, reason) => { setDetailEvent(null); batchReconcileAllowance(o, nextAmount, reason); }}
         />
       )}
 

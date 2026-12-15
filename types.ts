@@ -292,6 +292,8 @@ export interface SpendingAllowanceConfig {
   eligibleCategories?: string[];
   excludedTransactionIds?: string[];
   carryPolicy?: AllowanceCarryPolicy;
+  /** Optional auto-reconciliation setting to also deduct same-currency pending authorizations. */
+  includePendingInAuto?: boolean;
   seasonalAmounts?: AllowanceSeasonalAmount[];
   originBudgetCategory?: string;
 }

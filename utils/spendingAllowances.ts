@@ -42,6 +42,8 @@ export interface AllowanceOccurrenceState {
   sourceAmount: number;
   actualSpent: number;
   pendingAmount: number;
+  pendingDeducted?: number;
+  carriedIn?: number;
   remainingEstimate: number;
   overrun: number;
   evidenceTxIds: string[];
@@ -434,13 +436,19 @@ export const reconcileSpendingAllowances = <T extends AllowanceOccurrenceTarget>
 
   // Exclusive booked transaction allocation across all allowances (A12)
   const consumedBookedTxIds = new Set<string>();
+  const carryForwardBySeries = new Map<string, number>();
 
   for (const prep of preps) {
     const { occ, bounds } = prep;
     const rt = occ.series!;
     const cfg = rt.spendingAllowance!;
     const mode: SpendingAllowanceMode = cfg.mode ?? 'manual';
-    const sourceAmount = occ.sourceValues?.amount ?? effectiveAllowanceAmount(rt, occ.originalDate);
+    const baseSourceAmount = occ.sourceValues?.amount ?? effectiveAllowanceAmount(rt, occ.originalDate);
+    const carriedIn = cfg.carryPolicy === 'carry-unused'
+      ? round2(carryForwardBySeries.get(occ.sourceId) ?? 0)
+      : 0;
+    const sourceAmount = baseSourceAmount;
+    const effectivePool = round2(safeAdd(baseSourceAmount, carriedIn));
 
     let grossExpense = 0;
     let grossRefund = 0;
@@ -466,43 +474,67 @@ export const reconcileSpendingAllowances = <T extends AllowanceOccurrenceTarget>
       prep.pendingCandidates.reduce((sum, tx) => safeAdd(sum, Math.abs(tx.amount)), 0),
     );
     const pendingTxIds = prep.pendingCandidates.map(tx => tx.id);
+    const pendingDeducted = mode === 'auto' && cfg.includePendingInAuto ? pendingAmount : 0;
+    const consumedTotal = round2(safeAdd(actualSpent, pendingDeducted));
 
-    const autoSuggestedRemaining = round2(Math.max(0, safeSubtract(sourceAmount, actualSpent)));
-    const overrun = round2(Math.max(0, safeSubtract(actualSpent, sourceAmount)));
+    const autoSuggestedRemaining = round2(Math.max(0, safeSubtract(effectivePool, consumedTotal)));
+    const overrun = round2(Math.max(0, safeSubtract(consumedTotal, effectivePool)));
     const isSkippedOrSuppressed = occ.status === 'skipped' || !!occ.suppressed;
-    const closedPeriod = !!occ.override?.closedPeriod || (bounds.periodEndExclusive <= todayStr && cfg.carryPolicy !== 'carry-unused');
+    const explicitlyClosed = !!occ.override?.closedPeriod;
+    const isPeriodEnded = bounds.periodEndExclusive <= todayStr;
+    const closedPeriod = explicitlyClosed || isPeriodEnded;
 
     let remainingEstimate = occ.amount;
     let overlapWarning = false;
     let lockConflict = false;
 
-    if (isSkippedOrSuppressed) {
+    if (isSkippedOrSuppressed || explicitlyClosed) {
       remainingEstimate = 0;
-    } else if (closedPeriod) {
+      if (explicitlyClosed) {
+        occ.status = 'paid';
+        occ.manualResolution = true;
+        occ.amount = 0;
+      }
+      carryForwardBySeries.set(occ.sourceId, 0);
+    } else if (isPeriodEnded) {
       remainingEstimate = 0;
       occ.status = 'paid';
       occ.manualResolution = true;
       occ.amount = 0;
+      if (cfg.carryPolicy === 'carry-unused') {
+        const consumedForCarry = mode === 'auto' ? consumedTotal : actualSpent;
+        carryForwardBySeries.set(occ.sourceId, round2(Math.max(0, safeSubtract(effectivePool, consumedForCarry))));
+      } else {
+        carryForwardBySeries.set(occ.sourceId, 0);
+      }
     } else if (mode === 'manual') {
-      remainingEstimate = round2(occ.amount);
+      if (carriedIn > 0 && occ.override?.amount === undefined) {
+        remainingEstimate = effectivePool;
+        occ.originalAmount = sourceAmount;
+        occ.amount = remainingEstimate;
+      } else {
+        remainingEstimate = round2(occ.amount);
+      }
       overlapWarning = actualSpent > 0.005 && remainingEstimate > 0.005;
+      carryForwardBySeries.set(occ.sourceId, 0);
     } else {
       const hasAmountLock = occ.override?.amount !== undefined;
       if (hasAmountLock) {
         remainingEstimate = round2(Math.abs(occ.override!.amount!));
         lockConflict = Math.abs(autoSuggestedRemaining - remainingEstimate) > 0.005;
         occ.originalAmount = sourceAmount;
-        occ.allocatedAmount = round2(Math.min(sourceAmount, actualSpent));
+        occ.allocatedAmount = round2(Math.min(effectivePool, consumedTotal));
         occ.amount = remainingEstimate;
       } else {
         remainingEstimate = autoSuggestedRemaining;
         occ.originalAmount = sourceAmount;
-        occ.allocatedAmount = round2(Math.min(sourceAmount, actualSpent));
+        occ.allocatedAmount = round2(Math.min(effectivePool, consumedTotal));
         occ.amount = remainingEstimate;
         if (remainingEstimate <= 0.005) {
           occ.status = 'paid';
         }
       }
+      carryForwardBySeries.set(occ.sourceId, 0);
     }
 
     occ.allowanceState = {
@@ -513,6 +545,8 @@ export const reconcileSpendingAllowances = <T extends AllowanceOccurrenceTarget>
       sourceAmount,
       actualSpent,
       pendingAmount,
+      ...(pendingDeducted > 0 ? { pendingDeducted } : {}),
+      ...(carriedIn > 0 ? { carriedIn } : {}),
       remainingEstimate,
       overrun,
       evidenceTxIds,
@@ -529,6 +563,20 @@ export const reconcileSpendingAllowances = <T extends AllowanceOccurrenceTarget>
   }
 
   return occurrences;
+};
+
+/** Computes the manual override remaining estimate after batch-reconciling a set of transaction amounts (P3-04). */
+export const batchReconcileAllowanceAmount = (
+  baseRemainingAmount: number,
+  selectedAmounts: readonly number[],
+): { deductedTotal: number; remainingAmount: number } => {
+  const deductedTotal = round2(
+    selectedAmounts.reduce((sum, amt) => safeAdd(sum, Number.isFinite(amt) ? Math.abs(amt) : 0), 0),
+  );
+  return {
+    deductedTotal,
+    remainingAmount: round2(Math.max(0, safeSubtract(Math.max(0, baseRemainingAmount), deductedTotal))),
+  };
 };
 
 export interface CoverageAccountRow {

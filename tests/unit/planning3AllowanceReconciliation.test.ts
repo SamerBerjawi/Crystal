@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Account, Category, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../../types';
 import { buildOccurrences, makeConverter } from '../../utils/scheduleModel';
+import { batchReconcileAllowanceAmount } from '../../utils/spendingAllowances';
 import { forecastFromData } from '../../utils/forecastModel';
 
 const d = (s: string) => {
@@ -175,4 +176,74 @@ test('A86 manual lock on remaining amount persists across new actuals, flags con
   });
   assert.equal(unlockedOccs[0].amount, 100);
   assert.equal(unlockedOccs[0].allowanceState?.lockConflict, false);
+});
+
+test('P3-04 carry-unused rolls unused remainder forward to next active period without creating overdue past debt', () => {
+  // Week 1: 2026-11-30..2026-12-06 (ended relative to TODAY 2026-12-10); spent €135 -> €65 unused!
+  // Week 2: 2026-12-07..2026-12-13 (active week containing TODAY 2026-12-10); spent €25 -> carriedIn €65 -> €265 pool - €25 = €240 remaining!
+  const carryAllowance = makeAllowance('allow-carry', {
+    startDate: '2026-11-30',
+    nextDueDate: '2026-11-30',
+    spendingAllowance: { kind: 'allowance', mode: 'auto', carryPolicy: 'carry-unused' },
+  });
+  const txs: Transaction[] = [
+    { id: 't-w1', accountId: 'chk-p', date: '2026-12-02', description: 'Week 1 spend', amount: -135, category: 'Groceries', type: 'expense', currency: 'EUR' },
+    { id: 't-w2', accountId: 'chk-p', date: '2026-12-08', description: 'Week 2 spend', amount: -25, category: 'Groceries', type: 'expense', currency: 'EUR' },
+  ];
+
+  const occs = buildOccurrences({
+    recurring: [carryAllowance], overrides: [], bills: [], categories,
+    accounts: [personalChecking], transactions: txs,
+    from: d('2026-11-30'), to: d('2026-12-20'), today: TODAY, overdueDays: 14, includeSynthetic: false,
+  });
+
+  const w1 = occs.find(o => o.originalDate === '2026-11-30')!;
+  const w2 = occs.find(o => o.originalDate === '2026-12-07')!;
+  const w3 = occs.find(o => o.originalDate === '2026-12-14')!;
+  assert.equal(w1.allowanceState?.closedPeriod, true);
+  assert.equal(w1.allowanceState?.remainingEstimate, 0); // no phantom overdue from ended week
+  assert.equal(w2.allowanceState?.carriedIn, 65);
+  assert.equal(w2.allowanceState?.remainingEstimate, 240);
+  assert.equal(w2.amount, 240);
+  assert.equal(w3.allowanceState?.carriedIn ?? 0, 0);
+  assert.equal(w3.amount, 200);
+
+  // Manual close on week 1 cancels carry-forward
+  const manualClosedW1: RecurringTransactionOverride = {
+    recurringTransactionId: 'allow-carry',
+    originalDate: '2026-11-30',
+    closedPeriod: true,
+    revision: 1,
+  };
+  const closedOccs = buildOccurrences({
+    recurring: [carryAllowance], overrides: [manualClosedW1], bills: [], categories,
+    accounts: [personalChecking], transactions: txs,
+    from: d('2026-11-30'), to: d('2026-12-20'), today: TODAY, overdueDays: 14, includeSynthetic: false,
+  });
+  const w2AfterClose = closedOccs.find(o => o.originalDate === '2026-12-07')!;
+  assert.equal(w2AfterClose.allowanceState?.carriedIn ?? 0, 0);
+  assert.equal(w2AfterClose.allowanceState?.remainingEstimate, 175);
+});
+
+test('P3-04 configurable includePendingInAuto policy and batchReconcileAllowanceAmount', () => {
+  const withPending = makeAllowance('allow-pend', {
+    spendingAllowance: { kind: 'allowance', mode: 'auto', carryPolicy: 'none', includePendingInAuto: true },
+  });
+  const txs: Transaction[] = [
+    { id: 't-book', accountId: 'chk-p', date: '2026-12-08', description: 'Market', amount: -80, category: 'Groceries', type: 'expense', currency: 'EUR' },
+    { id: 't-pend', accountId: 'chk-p', date: '2026-12-09', description: 'Pending hold', amount: -35, category: 'Groceries', type: 'expense', currency: 'EUR', isPending: true },
+  ];
+
+  const occs = buildOccurrences({
+    recurring: [withPending], overrides: [], bills: [], categories,
+    accounts: [personalChecking], transactions: txs,
+    from: d('2026-12-07'), to: END, today: TODAY, includeSynthetic: false,
+  });
+  assert.equal(occs[0].allowanceState?.actualSpent, 80);
+  assert.equal(occs[0].allowanceState?.pendingDeducted, 35);
+  assert.equal(occs[0].allowanceState?.remainingEstimate, 85);
+
+  const batch = batchReconcileAllowanceAmount(200, [-42.5, -37.25]);
+  assert.equal(batch.deductedTotal, 79.75);
+  assert.equal(batch.remainingAmount, 120.25);
 });

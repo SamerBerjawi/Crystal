@@ -102,6 +102,7 @@ export const recurringTransactionSchema = z.object({
         eligibleCategories: z.array(z.string()).optional(),
         excludedTransactionIds: z.array(z.string()).optional(),
         carryPolicy: z.enum(['none', 'carry-unused']).optional(),
+        includePendingInAuto: z.boolean().optional(),
         seasonalAmounts: z.array(z.object({
             id: nonEmptyId,
             fromDate: dateString,

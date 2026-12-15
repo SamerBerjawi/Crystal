@@ -5,6 +5,7 @@ import { formatCurrency, getMainCurrency, parseLocalDate } from '../utils';
 import type { RecurringTransaction, Transaction } from '../types';
 import type { Occurrence } from '../utils/scheduleModel';
 import { describeGoalEvent, describeOccurrence, goalSourceHref, invoiceSourceHref, tripSourceHref } from '../utils/eventDetail';
+import { batchReconcileAllowanceAmount } from '../utils/spendingAllowances';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { Amount } from './ui/Money';
@@ -26,10 +27,11 @@ interface EventDetailSheetProps {
   onPost?: (o: Occurrence) => void;
   /** Bills only: payments linked to it and booked ones that could be, with match and unlink (P2-03). */
   payments?: { linked: Transaction[]; candidates: Transaction[]; onMatch: (txId: string) => void; onUnmatch: (txId: string) => void };
-  /** Spending allowances (P3-04): transactions for evidence inspection, manual exclude/include toggle, and period close. */
+  /** Spending allowances (P3-04): transactions for evidence inspection, manual exclude/include toggle, period close, and batch reconcile. */
   transactions?: readonly Transaction[];
   onToggleAllowanceExclusion?: (series: RecurringTransaction, txId: string) => void;
   onCloseAllowancePeriod?: (o: Occurrence) => void;
+  onBatchReconcileAllowance?: (o: Occurrence, nextAmount: number, reason: string) => void;
 }
 
 const shortDay = (date: string) => parseLocalDate(date.slice(0, 10)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
@@ -59,8 +61,12 @@ const ForecastRateRows = ({ fx }: { fx?: ForecastEvent['fx'] }) => (
  * One planned payment, the same on every page (Planning 3.0 P2-02): where it comes from, its status, due and expected
  * and paid dates, source and forecast amounts side by side, what was changed, and the actions that fit it.
  */
-const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, fx, onClose, onAdjust, onEditSource, onPost, payments, transactions, onToggleAllowanceExclusion, onCloseAllowancePeriod }) => {
+const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, accountName, transactionDate, balanceAfter, fx, onClose, onAdjust, onEditSource, onPost, payments, transactions, onToggleAllowanceExclusion, onCloseAllowancePeriod, onBatchReconcileAllowance }) => {
   const d = describeOccurrence(o, transactionDate);
+  const [selectedBatchTxIds, setSelectedBatchTxIds] = React.useState<string[]>([]);
+  React.useEffect(() => {
+    setSelectedBatchTxIds([]);
+  }, [o.key]);
   const invoiceHref = invoiceSourceHref(o);
   const tripHref = tripSourceHref(o.bill?.tripId);
   const sign = o.flow === 'in' ? 1 : -1;
@@ -117,8 +123,14 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
         {(d.changed.includes('amount') || d.sourceAmount !== d.expectedAmount) && <Row label="From the source"><Amount value={sign * d.sourceAmount} currency={o.currency} /></Row>}
         {d.allowance && (
           <>
+            {(d.allowance.carriedIn ?? 0) > 0 && (
+              <Row label="Carried unused forward">+<Amount value={d.allowance.carriedIn!} currency={o.currency} /></Row>
+            )}
             <Row label="Eligible booked spend"><Amount value={d.allowance.actualSpent} currency={o.currency} /></Row>
             {d.allowance.pendingAmount > 0 && <Row label="Pending authorizations"><Amount value={d.allowance.pendingAmount} currency={o.currency} /></Row>}
+            {(d.allowance.pendingDeducted ?? 0) > 0 && (
+              <Row label="Pending auto-deducted">−<Amount value={d.allowance.pendingDeducted!} currency={o.currency} /></Row>
+            )}
           </>
         )}
         {!d.allowance && d.paidAmount > 0 && <Row label="Already paid"><Amount value={d.paidAmount} currency={o.currency} /></Row>}
@@ -163,14 +175,46 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
         <section className="mt-4" aria-label="Allowance spending evidence">
           {d.allowance.evidenceTxIds.length > 0 && (
             <>
-              <h3 className="type-caption text-muted">Eligible booked activity</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="type-caption text-muted">Eligible booked activity</h3>
+                {d.allowance.mode === 'manual' && !isClosed && onBatchReconcileAllowance && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedBatchTxIds(prev =>
+                        prev.length === d.allowance!.evidenceTxIds.length ? [] : [...d.allowance!.evidenceTxIds],
+                      )
+                    }
+                    className="type-caption cursor-pointer font-medium text-primary hover:underline"
+                  >
+                    {selectedBatchTxIds.length === d.allowance.evidenceTxIds.length ? 'Clear selection' : 'Select all'}
+                  </button>
+                )}
+              </div>
               <ul className="divide-y divide-line">
                 {d.allowance.evidenceTxIds.map(id => {
                   const tx = txById.get(id);
                   if (!tx) return null;
+                  const canBatch = d.allowance!.mode === 'manual' && !isClosed && !!onBatchReconcileAllowance;
+                  const isChecked = selectedBatchTxIds.includes(id);
                   return (
                     <li key={id} className="flex items-center justify-between gap-3 py-2">
-                      <span className="type-body min-w-0 truncate text-ink">{shortDay(tx.date)} · {tx.merchant || tx.description}</span>
+                      <span className="flex min-w-0 items-center gap-2">
+                        {canBatch && (
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${tx.merchant || tx.description} for batch reconciliation`}
+                            checked={isChecked}
+                            onChange={() =>
+                              setSelectedBatchTxIds(prev =>
+                                prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id],
+                              )
+                            }
+                            className="size-4 shrink-0 accent-[var(--primary)] cursor-pointer"
+                          />
+                        )}
+                        <span className="type-body min-w-0 truncate text-ink">{shortDay(tx.date)} · {tx.merchant || tx.description}</span>
+                      </span>
                       <span className="flex items-center gap-2">
                         <Amount value={tx.amount} currency={tx.currency} />
                         {onToggleAllowanceExclusion && o.series && (
@@ -181,6 +225,33 @@ const EventDetailSheet: React.FC<EventDetailSheetProps> = ({ occurrence: o, acco
                   );
                 })}
               </ul>
+              {d.allowance.mode === 'manual' && !isClosed && onBatchReconcileAllowance && selectedBatchTxIds.length > 0 && (() => {
+                const chosenAmounts = selectedBatchTxIds
+                  .map(id => txById.get(id)?.amount)
+                  .filter((amt): amt is number => typeof amt === 'number');
+                const batch = batchReconcileAllowanceAmount(d.expectedAmount, chosenAmounts);
+                return (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] bg-inset px-3 py-2">
+                    <span className="type-caption text-muted">
+                      Deduct {selectedBatchTxIds.length} selected ({formatCurrency(batch.deductedTotal, o.currency)}) →{' '}
+                      <strong className="text-ink">{formatCurrency(batch.remainingAmount, o.currency)}</strong> remaining
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() =>
+                        onBatchReconcileAllowance(
+                          o,
+                          batch.remainingAmount,
+                          `Manual batch reconciliation (${selectedBatchTxIds.length} transactions)`,
+                        )
+                      }
+                    >
+                      Apply batch deduction
+                    </Button>
+                  </div>
+                );
+              })()}
             </>
           )}
           {d.allowance.excludedTxIds.length > 0 && (

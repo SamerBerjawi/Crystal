@@ -153,6 +153,43 @@ const SpendingAllowancePanel: React.FC<SpendingAllowancePanelProps> = ({
     toast.success(action.type === 'close' ? 'Allowance period closed' : 'Allowance occurrence skipped');
   };
 
+  const handleBatchReconcile = (occ: Occurrence, nextAmount: number, reason: string) => {
+    const existing = recurringTransactionOverrides.find(
+      o => o.recurringTransactionId === occ.sourceId && o.originalDate === occ.originalDate,
+    );
+    const source = occ.sourceValues ?? { amount: occ.originalAmount ?? occ.amount, date: occ.date, accountId: occ.accountId };
+    const result = applyOccurrenceAction(
+      existing,
+      { sourceId: occ.sourceId, originalDate: occ.originalDate, source },
+      { type: 'edit', amount: nextAmount, reason },
+      new Date(),
+      existing?.revision ?? 0,
+    );
+    if (result.ok === false) {
+      toast.error(result.conflict);
+      return;
+    }
+    if (result.override) onSaveOverride(result.override);
+    else onDeleteOverride(occ.sourceId, occ.originalDate);
+    toast.success('Manual batch reconciliation saved');
+  };
+
+  const upcomingTimeline = useMemo(
+    () =>
+      occurrences
+        .filter(
+          o =>
+            o.allowanceState &&
+            !o.allowanceState.closedPeriod &&
+            o.status !== 'skipped' &&
+            !o.suppressed &&
+            o.allowanceState.periodEndExclusive > todayStr,
+        )
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .slice(0, 6),
+    [occurrences, todayStr],
+  );
+
   const modalVisible = isModalOpen || !!externalPrefill;
 
   return (
@@ -215,8 +252,8 @@ const SpendingAllowancePanel: React.FC<SpendingAllowancePanelProps> = ({
                         {isPaused ? 'Paused' : cfg.mode === 'auto' ? 'Auto-reconcile' : 'Manual'}
                       </Badge>
                       {series.category && <Badge tone="neutral">{series.category}</Badge>}
-                      {state?.overrun && state.overrun > 0 && (
-                        <Badge tone="negative">Over by <Amount value={state.overrun} currency={series.currency} /></Badge>
+                      {(state?.overrun ?? 0) > 0 && (
+                        <Badge tone="negative">Over by <Amount value={state!.overrun} currency={series.currency} /></Badge>
                       )}
                       {state?.overlapWarning && <Badge tone="attention">Overlap warning</Badge>}
                       {state?.lockConflict && <Badge tone="attention">Lock conflict</Badge>}
@@ -304,7 +341,12 @@ const SpendingAllowancePanel: React.FC<SpendingAllowancePanelProps> = ({
                   <div className="grid grid-cols-2 gap-3 rounded-[var(--radius-md)] bg-inset/60 px-3 py-2 sm:grid-cols-4">
                     <div>
                       <span className="type-caption block text-muted">Period ({shortDay(state.periodStart)}–{shortDay(state.periodEnd)})</span>
-                      <span className="type-figure-row text-ink"><Amount value={state.sourceAmount} currency={series.currency} /></span>
+                      <span className="type-figure-row text-ink">
+                        <Amount value={state.sourceAmount} currency={series.currency} />
+                        {(state.carriedIn ?? 0) > 0 && (
+                          <span className="type-caption ml-1 text-money-in">+<Amount value={state.carriedIn!} currency={series.currency} /> carry</span>
+                        )}
+                      </span>
                     </div>
                     <div>
                       <span className="type-caption block text-muted">Eligible booked</span>
@@ -324,6 +366,47 @@ const SpendingAllowancePanel: React.FC<SpendingAllowancePanelProps> = ({
             );
           })}
         </ul>
+      )}
+
+      {upcomingTimeline.length > 0 && (
+        <div className="border-t border-line pt-4" aria-label="Upcoming allowance timeline">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="type-body-strong text-ink">Upcoming period timeline</h3>
+            <span className="type-caption text-muted">Select any period to inspect evidence or batch reconcile</span>
+          </div>
+          <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {upcomingTimeline.map(occ => {
+              const st = occ.allowanceState!;
+              const pool = st.sourceAmount + (st.carriedIn ?? 0);
+              const pct = pool > 0 ? Math.min(100, Math.round((st.actualSpent / pool) * 100)) : 0;
+              return (
+                <button
+                  key={occ.key}
+                  type="button"
+                  onClick={() => setDetailOccKey(occ.key)}
+                  className="cursor-pointer rounded-[var(--radius-md)] border border-line bg-inset/50 px-3 py-2 text-left transition-colors hover:border-line-strong hover:bg-inset"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="type-caption font-medium text-ink truncate">{occ.description}</span>
+                    <span className="type-caption shrink-0 text-muted">
+                      {st.periodStart <= todayStr && todayStr < st.periodEndExclusive ? 'Current' : shortDay(occ.date)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                    <span className="type-figure-row text-ink"><Amount value={st.remainingEstimate} currency={occ.currency} /></span>
+                    <span className="type-caption text-muted">{pct}% used</span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-solid">
+                    <div
+                      className={`h-full rounded-full ${st.overrun > 0 ? 'bg-amber' : 'bg-primary'}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
 
       {modalVisible && (
@@ -370,6 +453,10 @@ const SpendingAllowancePanel: React.FC<SpendingAllowancePanelProps> = ({
           onCloseAllowancePeriod={occ => {
             setDetailOccKey(null);
             applyQuickAction(occ, { type: 'close' });
+          }}
+          onBatchReconcileAllowance={(occ, nextAmount, reason) => {
+            setDetailOccKey(null);
+            handleBatchReconcile(occ, nextAmount, reason);
           }}
         />
       )}

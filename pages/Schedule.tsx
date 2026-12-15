@@ -180,11 +180,20 @@ const SchedulePage: React.FC = () => {
   ) : [], [tab, transactions, recurringTransactions, todayStr, invoices]);
 
   const summary = useMemo(() => summarize(occurrences, today, convert, 30, OVERDUE_DAYS), [occurrences, today, convert]);
-  // The status layer only changes what the calendar shows; matching and balances use every occurrence.
-  const shownOccurrences = useMemo(
-    () => occurrences.filter(o => inStatusLayer(o, statusLayer) && (sourceFilter === 'all' || o.source === sourceFilter)),
-    [occurrences, statusLayer, sourceFilter],
-  );
+  // The status layer and search filter only change what the calendar shows; matching and balances use every occurrence.
+  const shownOccurrences = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return occurrences.filter(o => {
+      if (!inStatusLayer(o, statusLayer)) return false;
+      if (sourceFilter !== 'all' && o.source !== sourceFilter) return false;
+      if (!query) return true;
+      const hay = [o.description, o.series?.merchant, o.category, accountName(o.accountId), accountName(o.toAccountId)]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(query);
+    });
+  }, [occurrences, statusLayer, sourceFilter, search, accounts]);
   const grid = useMemo(() => monthGrid(month.year, month.month, shownOccurrences, convert), [month, shownOccurrences, convert]);
   const series = useMemo(() => seriesGroups(recurringTransactions, syntheticSeries(accounts, transactions, loanPaymentOverrides), accounts, today, convert), [recurringTransactions, accounts, transactions, loanPaymentOverrides, today, convert]);
 
@@ -512,6 +521,16 @@ const SchedulePage: React.FC = () => {
     toast.success('Allowance period closed');
   };
 
+  const batchReconcileAllowance = (o: Occurrence, nextAmount: number, reason: string) => {
+    const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === o.sourceId && item.originalDate === o.originalDate);
+    const source = o.sourceValues ?? { amount: o.originalAmount ?? o.amount, date: o.date, accountId: o.accountId };
+    const result = applyOccurrenceAction(existing, { sourceId: o.sourceId, originalDate: o.originalDate, source }, { type: 'edit', amount: nextAmount, reason }, new Date(), existing?.revision ?? 0);
+    if (result.ok === false) { toast.error(result.conflict); return; }
+    if (result.override) saveRecurringOverride(result.override);
+    else deleteRecurringOverride(o.sourceId, o.originalDate);
+    toast.success('Manual batch reconciliation saved');
+  };
+
   const seriesMenu = (row: SeriesRow) => [
     { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => {
       if (isSpendingAllowance(row.series)) {
@@ -537,7 +556,14 @@ const SchedulePage: React.FC = () => {
     <section aria-label={longDay(selected)} className="surface-card min-w-0 rounded-[var(--radius-xl)] p-5">
       {selected === todayStr && <p className="type-label text-primary">Today</p>}
       <h2 className="type-card-title text-ink">{longDay(selected)}</h2>
-      {selectedDay && <FlowTotal day={selectedDay} />}
+      {selectedDay && (
+        <div>
+          {forecastAccounts.length > 0 && (
+            <p className="type-caption text-muted">Scheduled across all accounts</p>
+          )}
+          <FlowTotal day={selectedDay} />
+        </div>
+      )}
       {selectedProjection && forecastAccounts.length > 0 && (
         <dl className="mt-2 grid grid-cols-2 gap-2 rounded-[var(--radius-md)] bg-inset p-3" aria-label={`Cash in ${forecastAccounts.length} selected ${forecastAccounts.length === 1 ? 'account' : 'accounts'}`}>
           <div><dt className="type-caption text-muted">Opening cash</dt><dd className="type-body-strong text-ink"><Amount value={selectedProjection.opening} currency={getMainCurrency()} /></dd></div>
@@ -691,6 +717,7 @@ const SchedulePage: React.FC = () => {
       {tab === 'calendar' && (
         <>
           <div className="flex flex-wrap items-start gap-3">
+          <TextInput className="w-52 max-sm:w-full" label="Find" placeholder="Item, category, account" value={search} onChange={setSearch} />
           <Select className="w-44 max-sm:w-full" label="Show" options={STATUS_LAYERS} value={statusLayer} onChange={id => setStatusLayer(id as StatusLayer)} />
           <Select className="w-44 max-sm:w-full" label="Source" options={SOURCE_OPTIONS} value={sourceFilter} onChange={setSourceFilter} />
           <MultiSelect
@@ -1239,6 +1266,7 @@ const SchedulePage: React.FC = () => {
           payments={invoiceTermPayments ?? detailPayments}
           onToggleAllowanceExclusion={toggleAllowanceExclusion}
           onCloseAllowancePeriod={o => { setDetailItem(null); closeAllowancePeriod(o); }}
+          onBatchReconcileAllowance={(o, nextAmount, reason) => { setDetailItem(null); batchReconcileAllowance(o, nextAmount, reason); }}
         />
       )}
 

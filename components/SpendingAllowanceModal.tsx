@@ -26,7 +26,7 @@ import CategoryPicker from './CategoryPicker';
 import { Button, IconButton } from './ui/Actions';
 import { AmountPad } from './ui/AmountPad';
 import { Badge } from './ui/Display';
-import { DateInput, TextInput } from './ui/Fields';
+import { DateInput, Switch, TextInput } from './ui/Fields';
 import { Amount } from './ui/Money';
 import { SidePanel } from './ui/Overlays';
 import { Combobox, MultiSelect, Select, type PickerOption } from './ui/Pickers';
@@ -153,6 +153,9 @@ const SpendingAllowanceModal: React.FC<SpendingAllowanceModalProps> = ({
   );
   const [carryPolicy, setCarryPolicy] = useState<AllowanceCarryPolicy>(
     source?.spendingAllowance?.carryPolicy ?? 'none',
+  );
+  const [includePendingInAuto, setIncludePendingInAuto] = useState<boolean>(
+    source?.spendingAllowance?.includePendingInAuto ?? false,
   );
   const [eligibleAccountIds, setEligibleAccountIds] = useState<string[]>(
     source?.spendingAllowance?.eligibleAccountIds ?? [],
@@ -386,6 +389,7 @@ const SpendingAllowanceModal: React.FC<SpendingAllowanceModalProps> = ({
         kind: 'allowance',
         mode,
         carryPolicy,
+        includePendingInAuto: mode === 'auto' && includePendingInAuto ? true : undefined,
         accountAllocations: finalAllocations,
         eligibleAccountIds: eligibleAccountIds.length ? eligibleAccountIds : undefined,
         eligibleCategories: eligibleCategories.length ? eligibleCategories : undefined,
@@ -558,6 +562,13 @@ const SpendingAllowanceModal: React.FC<SpendingAllowanceModalProps> = ({
               ? 'Manual mode keeps your full estimate and warns if eligible spending occurs.'
               : 'Auto-reconcile deducts eligible booked spending in the same period once, down to zero.'}
           </p>
+          {mode === 'auto' && (
+            <div className="mt-2">
+              <Switch isSelected={includePendingInAuto} onChange={setIncludePendingInAuto}>
+                Deduct pending authorizations in auto mode
+              </Switch>
+            </div>
+          )}
         </div>
 
         <Select
