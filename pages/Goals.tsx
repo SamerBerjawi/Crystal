@@ -28,13 +28,13 @@ import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useInvoicesContext, useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
-import { useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { useCategoryContext, useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { AccountLogo, accountIcon } from '../components/AccountCard';
 import { LogoTile } from '../components/EntityIcon';
 import { buildEffectiveMerchantLogoOverrides, getAccountBrandfetchUrl, getMerchantLogoUrl } from '../utils/brandfetch';
 import { goalViews } from '../utils/budgetModel';
 import { RingChart, Ring, RingCenter, RingGrid, RingLabels } from '../src/components/charts';
-import { defaultForecastAccounts, forecastFromData, goalCategoryOf, horizonEnd, mergeWarrantTaxBills, nextGoalEvent, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
+import { defaultForecastAccounts, forecastFromData, goalCategoryOf, horizonEnd, mergeWarrantTaxBills, nextGoalEvent, NO_ASSUMPTIONS, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
 import { iso, parseAmountInput } from '../utils/scheduleModel';
 import {
   GOAL_PRIORITY_LABELS,
@@ -106,15 +106,17 @@ const Goals: React.FC = () => {
 
   const today = useLocalDate();
   const sensors = useSensors(useSensor(PointerSensor), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
+  const { expenseCategories } = useCategoryContext();
 
   const projectGoals = useCallback((overrides = recurringTransactionOverrides) => {
     const selected = defaultForecastAccounts(accounts);
     return forecastFromData(
-      { accounts, transactions, recurring: recurringTransactions, overrides,
+      { accounts, transactions, recurring: recurringTransactions, overrides, categories: expenseCategories,
         invoices, bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
-      selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain,
+      selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain, NO_ASSUMPTIONS,
+      { goalOrder, globalCushion: preferences?.safeToSpendCushion ?? 0, cushionPolicy: preferences?.goalReserveCushionPolicy },
     );
-  }, [accounts, transactions, recurringTransactions, recurringTransactionOverrides, invoices, billsAndPayments, warrants, loanPaymentOverrides, financialGoals, activeGoalIds, today]);
+  }, [accounts, transactions, recurringTransactions, recurringTransactionOverrides, expenseCategories, invoices, billsAndPayments, warrants, loanPaymentOverrides, financialGoals, activeGoalIds, today, goalOrder, preferences?.safeToSpendCushion, preferences?.goalReserveCushionPolicy]);
   const goalProjection = useMemo(() => projectGoals(), [projectGoals]);
   const contributionLedger = useMemo(() => (contributingGoalId || financialGoals.some(goal => goal.bookedContributions?.length))
     ? goalContributionLedger(accounts, transactions, [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices, goalProjection.goalReceiptClaims)

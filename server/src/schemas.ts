@@ -200,6 +200,12 @@ export const preferencesSchema = z.object({
     recurringWorkflows: z.array(entityRecordSchema).max(25).optional(),
     workflowCompletionHistory: z.array(entityRecordSchema).max(500).optional(),
     actionNotificationShowAmounts: z.boolean().optional(),
+    forecastSnapshots: z.array(entityRecordSchema).max(100).optional(),
+    forecastSnapshotConfig: z.object({
+        cadence: z.enum(['off', 'weekly', 'monthly']),
+        maxRetained: finiteNumberSchema,
+        lastAutoSnapshotDate: dateString.optional(),
+    }).passthrough().optional(),
 }).passthrough();
 
 export const recurringTransactionOverrideSchema = z.object({

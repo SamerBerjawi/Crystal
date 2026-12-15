@@ -111,7 +111,7 @@ const AskCrystalPanel: React.FC<AskCrystalPanelProps> = ({ isOpen, onClose, onOp
   const { warrants } = useWarrantsContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const { budgets } = useBudgetsContext();
-  const { financialGoals } = useGoalsContext();
+  const { financialGoals, goalOrder } = useGoalsContext();
   const { invoices } = useInvoicesContext();
   const { recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
 
@@ -119,7 +119,7 @@ const AskCrystalPanel: React.FC<AskCrystalPanelProps> = ({ isOpen, onClose, onOp
   const dataRef = useRef<Omit<AssistantData, 'today'> | undefined>(undefined);
   dataRef.current = {
     accounts, transactions, incomeCategories, expenseCategories, budgets, recurringTransactions, recurringOverrides: recurringTransactionOverrides,
-    bills: billsAndPayments, invoices, loanPaymentOverrides, warrants, goals: financialGoals, preferences,
+    bills: billsAndPayments, invoices, loanPaymentOverrides, warrants, goals: financialGoals, goalOrder, preferences,
   };
 
   const [readiness, setReadiness] = useState<Readiness>('loading');

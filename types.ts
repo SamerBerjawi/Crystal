@@ -964,6 +964,10 @@ export interface AppPreferences {
   workflowCompletionHistory?: WorkflowCompletionRecord[];
   /** Privacy default for workflow/action notifications: false (no monetary amounts in banners by default, P7-02). */
   actionNotificationShowAmounts?: boolean;
+  /** Immutable, versioned as-of forecast snapshots (P7-03). */
+  forecastSnapshots?: ForecastSnapshot[];
+  /** Explicit auto-snapshot cadence and retention configuration (P7-03). */
+  forecastSnapshotConfig?: ForecastSnapshotConfig;
   /** How goal virtual reserves combine with global `safeToSpendCushion`: stack both or avoid double-counting emergency overlap. */
   goalReserveCushionPolicy?: 'stack' | 'overlap';
   /** Account-level flag (kept with the data, not the browser) so onboarding does not reappear on a new device. */
@@ -1293,6 +1297,50 @@ export interface WorkflowCompletionRecord {
   completedDate: string; // YYYY-MM-DD
   completedAt: string; // ISO timestamp
   periodKey: string;
+}
+
+export type ForecastSnapshotCadence = 'off' | 'weekly' | 'monthly';
+
+export interface ForecastSnapshotConfig {
+  cadence: ForecastSnapshotCadence;
+  maxRetained: number;
+  lastAutoSnapshotDate?: string;
+}
+
+export interface ForecastSnapshot {
+  id: string;
+  version: number;
+  createdAt: string;
+  asOfDate: string;
+  targetEndDate: string;
+  horizonDays: number;
+  scopeAccountIds: string[];
+  currency: Currency;
+  scenarioId: string;
+  scenarioName: string;
+  modeLabel: string;
+  assumptions: {
+    incomeChange: number;
+    excludeConditionalIncome?: boolean;
+    excludeSpendingAllowances?: boolean;
+    allowanceChange?: number;
+    marketReturn: number;
+    inflation: number;
+    creditedInterestOnly?: boolean;
+  };
+  conversionRatesSnapshot: Record<string, number>;
+  baselineRevision: string;
+  openingCash: number;
+  projectedClosingCash: number;
+  projectedLowestCash: number;
+  projectedLowestDate: string;
+  committedInflows: number;
+  committedOutflows: number;
+  estimatedAllowancesTotal: number;
+  goalTransfersTotal: number;
+  eventCount: number;
+  sourceType: 'explicit' | 'scheduled';
+  immutable: true;
 }
 
 export interface Warrant {

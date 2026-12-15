@@ -40,9 +40,11 @@ import AccountLiquidityPanel from '../components/AccountLiquidityPanel';
 import ForecastWaterfall from '../components/ForecastWaterfall';
 import AnnualPlannerPanel from '../components/AnnualPlannerPanel';
 import ScenarioStudioPanel from '../components/ScenarioStudioPanel';
+import { ForecastSnapshotsPanel } from '../components/ForecastSnapshotsPanel';
 import type { AnnualDraftIntention } from '../utils/annualPlanner';
 import { computeAccountLiquidity } from '../utils/forecastLiquidity';
-import { evaluateScenarioProjection } from '../utils/scenarioStudio';
+import { appendForecastSnapshot, createForecastSnapshot, shouldCaptureAutoSnapshot } from '../utils/forecastSnapshots';
+import { computeScenarioBaselineRevision, evaluateScenarioProjection } from '../utils/scenarioStudio';
 import {
   aggregateForecastBuckets, assumptionsForMode, buildForecastWaterfall, CHART_GRANULARITIES, computeCommandDiagnostics, FORECAST_MODE_DETAILS, FORECAST_MODES,
   type ChartGranularity, type ForecastMode,
@@ -58,6 +60,7 @@ const SUBVIEWS = [
   { id: 'liquidity', label: 'Liquidity & health' },
   { id: 'annual', label: 'Annual plan' },
   { id: 'scenarios', label: 'Scenarios' },
+  { id: 'accuracy', label: 'Snapshots & accuracy' },
 ];
 const VIEWS = [{ id: 'chart', label: 'Chart' }, { id: 'list', label: 'List' }];
 const LEGEND = [
@@ -94,7 +97,7 @@ const Forecasting: React.FC = () => {
 
   const [accountScope, setSelectedAccountIds] = useState<string[]>();
   const [range, setRange] = useState<ForecastRange>(rangeFromDuration(preferences.defaultForecastPeriod));
-  const [subview, setSubview] = useLocalStorage<'overview' | 'liquidity' | 'annual' | 'scenarios'>('crystal-forecast-subview', 'overview');
+  const [subview, setSubview] = useLocalStorage<'overview' | 'liquidity' | 'annual' | 'scenarios' | 'accuracy'>('crystal-forecast-subview', 'overview');
   const [forecastMode, setForecastMode] = useLocalStorage<ForecastMode>('crystal-forecast-mode', 'expected');
   const [activeScenarioId, setActiveScenarioId] = useLocalStorage<string | null>('crystal-forecast-active-scenario', null);
   const [granularity, setGranularity] = useLocalStorage<ChartGranularity>('crystal-forecast-granularity', 'daily');
@@ -129,7 +132,8 @@ const Forecasting: React.FC = () => {
   const safeMode: ForecastMode = forecastMode === 'committed' || forecastMode === 'expected' || forecastMode === 'conservative' || forecastMode === 'custom'
     ? forecastMode
     : 'expected';
-  const safeSubview: 'overview' | 'liquidity' | 'annual' | 'scenarios' = subview === 'liquidity' || subview === 'annual' || subview === 'scenarios' ? subview : 'overview';
+  const safeSubview: 'overview' | 'liquidity' | 'annual' | 'scenarios' | 'accuracy' =
+    subview === 'liquidity' || subview === 'annual' || subview === 'scenarios' || subview === 'accuracy' ? subview : 'overview';
   const activeScenario = useMemo(
     () => (activeScenarioId ? forecastScenarios.find(s => s.id === activeScenarioId) ?? null : null),
     [activeScenarioId, forecastScenarios],
@@ -192,6 +196,51 @@ const Forecasting: React.FC = () => {
   }, [activeScenario, safeMode, assumptions, baselineProjection, recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, convert, goalOrder, cushion, preferences.goalReserveCushionPolicy]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
+  const baselineRevision = useMemo(
+    () =>
+      computeScenarioBaselineRevision({
+        accounts,
+        recurringTransactions,
+        recurringTransactionOverrides,
+        billsAndPayments: allBills,
+        financialGoals,
+        activeGoalIds,
+        rates: preferences.conversionRates,
+      }),
+    [accounts, recurringTransactions, recurringTransactionOverrides, allBills, financialGoals, activeGoalIds, preferences.conversionRates],
+  );
+
+  // Bounded in-app scheduled snapshot capture when cadence is explicitly configured (P7-03)
+  useEffect(() => {
+    const cfg = preferences.forecastSnapshotConfig;
+    const existing = preferences.forecastSnapshots ?? [];
+    if (!shouldCaptureAutoSnapshot(cfg, existing, today)) return;
+    if (selectedAccounts.length === 0) return;
+    const snap = createForecastSnapshot({
+      projection,
+      scopeAccounts: selectedAccounts,
+      recurringTransactions,
+      scenarioId: activeScenario?.id ?? 'baseline',
+      scenarioName: activeScenario?.name ?? 'Baseline',
+      modeLabel: FORECAST_MODE_DETAILS[safeMode].label,
+      assumptions,
+      baselineRevision,
+      conversionRates: preferences.conversionRates,
+      today,
+      targetEndDate: end,
+      sourceType: 'scheduled',
+    });
+    const next = appendForecastSnapshot(existing, snap, cfg?.maxRetained ?? 24);
+    setPreferences(prev => ({
+      ...prev,
+      forecastSnapshots: next,
+      forecastSnapshotConfig: {
+        cadence: cfg?.cadence ?? 'off',
+        maxRetained: cfg?.maxRetained ?? 24,
+        lastAutoSnapshotDate: iso(today),
+      },
+    }));
+  }, [preferences.forecastSnapshotConfig, preferences.forecastSnapshots, preferences.conversionRates, today, selectedAccounts, projection, recurringTransactions, activeScenario, safeMode, assumptions, baselineRevision, end, setPreferences]);
   const bridge = useMemo(() => accountingBridge(projection, selectedAccounts, undefined, convert), [projection, selectedAccounts, convert]);
   const waterfall = useMemo(() => buildForecastWaterfall(projection, selectedAccounts, bridge), [projection, selectedAccounts, bridge]);
   const liquidity = useMemo(
@@ -818,7 +867,7 @@ const Forecasting: React.FC = () => {
           )}
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
-          <SegmentedControl items={SUBVIEWS} activeId={safeSubview} onChange={id => setSubview(id as 'overview' | 'liquidity' | 'annual' | 'scenarios')} scrollable />
+          <SegmentedControl items={SUBVIEWS} activeId={safeSubview} onChange={id => setSubview(id as 'overview' | 'liquidity' | 'annual' | 'scenarios' | 'accuracy')} scrollable />
           {!isPhone && safeSubview === 'overview' && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
           {safeSubview !== 'annual' && (
             <SegmentedControl items={FORECAST_RANGES} activeId={range} onChange={id => setRange(id as ForecastRange)} scrollable />
@@ -982,6 +1031,33 @@ const Forecasting: React.FC = () => {
             setFormDate(defaultDate);
             setFormMode('one-time');
           }}
+        />
+      ) : safeSubview === 'accuracy' ? (
+        <ForecastSnapshotsPanel
+          projection={projection}
+          accounts={accounts}
+          scopeAccounts={selectedAccounts}
+          transactions={transactions}
+          recurringTransactions={recurringTransactions}
+          overrides={recurringTransactionOverrides}
+          scenarioId={activeScenario?.id ?? 'baseline'}
+          scenarioName={activeScenario?.name ?? 'Baseline'}
+          isScenarioOverlay={Boolean(activeScenario)}
+          modeLabel={FORECAST_MODE_DETAILS[safeMode].label}
+          assumptions={assumptions}
+          baselineRevision={baselineRevision}
+          conversionRates={preferences.conversionRates}
+          today={today}
+          targetEndDate={end}
+          snapshots={preferences.forecastSnapshots ?? []}
+          config={preferences.forecastSnapshotConfig}
+          onUpdateSnapshots={(nextSnapshots, nextCfg) =>
+            setPreferences(prev => ({
+              ...prev,
+              forecastSnapshots: nextSnapshots,
+              ...(nextCfg ? { forecastSnapshotConfig: nextCfg } : {}),
+            }))
+          }
         />
       ) : safeSubview === 'scenarios' ? (
         <ScenarioStudioPanel

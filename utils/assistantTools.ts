@@ -7,7 +7,7 @@ import {
   getMainCurrency, parseLocalDate, resolveAccountBalance, round2, safeAdd, toLocalISOString,
 } from '../utils';
 import { netWorthHistory } from './challengesModel';
-import { biggestAhead, defaultForecastAccounts, forecastFromData, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, mergeWarrantTaxBills, type Projection } from './forecastModel';
+import { biggestAhead, defaultForecastAccounts, forecastFromData, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, mergeWarrantTaxBills, NO_ASSUMPTIONS, type Projection } from './forecastModel';
 import { budgetAgainstActual, categoryMatches, expensesIn, groupedSpend, inScope, isCounted, type ReportFilters } from './reportsModel';
 import { computeSafeToSpend } from './safeToSpend';
 import { isDigitalOrService, serviceStatus, serviceTotals, services } from './subscriptionsModel';
@@ -46,6 +46,7 @@ export interface AssistantData {
   loanPaymentOverrides: LoanPaymentOverrides;
   warrants: Warrant[];
   goals: FinancialGoal[];
+  goalOrder?: string[];
   preferences: AppPreferences;
   today: Date;
 }
@@ -171,8 +172,9 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
   const project = (end: Date) => {
     const selected = forecastAccounts();
     return forecastFromData(
-      { recurring: data.recurringTransactions, overrides: data.recurringOverrides, invoices: data.invoices, bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
-      selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, (amount, native) => convertCurrency(amount, native, currency, data.preferences.conversionRates),
+      { recurring: data.recurringTransactions, overrides: data.recurringOverrides, invoices: data.invoices, categories: [...data.expenseCategories, ...data.incomeCategories], bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
+      selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, (amount, native) => convertCurrency(amount, native, currency, data.preferences.conversionRates), NO_ASSUMPTIONS,
+      { goalOrder: data.goalOrder, globalCushion: cushion, cushionPolicy: data.preferences.goalReserveCushionPolicy },
     );
   };
 
