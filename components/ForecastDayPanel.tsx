@@ -59,6 +59,12 @@ const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balan
                   <p className="type-caption mt-0.5 flex flex-wrap items-center gap-1.5 text-muted">
                     {KIND_LABEL[event.kind]}
                     {event.overdue && <Badge tone="attention">Overdue</Badge>}
+                    {event.transferInfo?.inTransitDelta && event.transferInfo.inTransitDelta > 0 && (
+                      <Badge tone="attention">In transit until {event.transferInfo.toDate}</Badge>
+                    )}
+                    {event.transferInfo?.feeAmount && event.transferInfo.feeAmount > 0 && (
+                      <Badge tone="neutral">Fee <Amount value={event.transferInfo.feeAmount} currency={getMainCurrency()} /></Badge>
+                    )}
                   </p>
                 </div>
                 <div className="shrink-0 text-right">

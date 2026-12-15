@@ -63,6 +63,18 @@ export const hasAssumptions = (a: Assumptions) => a.incomeChange !== 0 || a.mark
 export type EventKind = 'recurring' | 'bill' | 'loan' | 'card' | 'property' | 'goal' | 'ledger';
 export type OverduePolicy = 'window' | 'all' | 'none';
 
+export interface ForecastTransferInfo {
+  transferId: string;
+  status: 'sent' | 'settled' | 'in-transit';
+  internalToScope: boolean;
+  fromAccountId?: string;
+  toAccountId?: string;
+  fromDate?: string;
+  toDate?: string;
+  inTransitDelta?: number;
+  feeAmount?: number;
+}
+
 export interface ForecastEvent {
   key: string;
   /** Where the money moves on the projection (overdue items move to today). */
@@ -92,6 +104,8 @@ export interface ForecastEvent {
   lifecycle?: EventLifecycle;
   /** Reporting-currency rates applied to this movement's selected legs. */
   fx?: ForecastRateBasis[];
+  /** Cross-day / fee transfer reconciliation metadata (A43). */
+  transferInfo?: ForecastTransferInfo;
   /** Where the event comes from, for provenance and navigation. */
   sourceDomain?: 'ledger' | 'recurring' | 'bill' | 'warrant-tax' | 'loan' | 'card' | 'property' | 'goal';
   sourceId?: string;
@@ -134,6 +148,8 @@ export interface ForecastDay {
   marketValuation?: number;
   /** `total` less `valuation`: what cash floors, lows and safe-to-spend use (D-09). */
   cash?: number;
+  /** Funds currently in transit between two in-scope accounts on this day (A43). */
+  inTransit?: number;
 }
 
 export interface Projection {
@@ -159,6 +175,10 @@ export interface Projection {
   valuation?: number;
   accruedInterest?: number;
   marketValuation?: number;
+  /** Transfer reconciliation bridge totals (A43). */
+  inTransitStart?: number;
+  inTransitEnd?: number;
+  transferFees?: number;
 }
 
 /** Currency gaps affecting the selected projection, including movements with no account. */
@@ -186,12 +206,14 @@ export { firstGoalContributionDate, goalCategoryOf, goalMovements } from './goal
 
 export interface ProjectInput {
   accounts: Account[];
+  allAccounts?: readonly Account[];
   knownAccountIds?: ReadonlySet<string>;
   /** Today's balance of each selected account, display currency. */
   startBalances: Record<string, number>;
   occurrences: Occurrence[];
   /** Confirmed future-dated Ledger transactions (`date > today`), projected once on their effective date (FIX-005). */
   futureTransactions?: Transaction[];
+  allTransactions?: readonly Transaction[];
   goals: FinancialGoal[];
   activeGoalIds: string[];
   goalOverrides?: OccurrenceInput['overrides'];
@@ -238,9 +260,103 @@ export const projectBalances = (input: ProjectInput): Projection => {
   // Obligations already carry the domain engines' remaining components. Ledger legs
   // still move cash and principal on their own effective dates.
   const effectiveFutureTxs = confirmedFutureTransactions(input.futureTransactions ?? [], todayStr, endStr);
+  const transferCorpus = input.allTransactions ?? effectiveFutureTxs;
+  const corpusReversedIds = collectReversedTransactionIds(transferCorpus);
+  const corpusSplitParents = collectSplitParentIds(transferCorpus);
+  const allTransferGroups = new Map<string, Transaction[]>();
+  for (const tx of transferCorpus) {
+    if (!tx.transferId || tx.transferId.startsWith('spare-')) continue;
+    if (isRestatedForBalance(tx, corpusSplitParents) || corpusReversedIds.has(tx.id)) continue;
+    const list = allTransferGroups.get(tx.transferId) ?? [];
+    list.push(tx);
+    allTransferGroups.set(tx.transferId, list);
+  }
+
+  let initialInTransit = 0;
+  let initialTransferFees = 0;
+  const transferMetaByTxId = new Map<string, ForecastTransferInfo>();
+  const transferMetaById = new Map<string, ForecastTransferInfo>();
+  const allAccountsById = new Map((input.allAccounts ?? accounts).map(a => [a.id, a]));
+
+  for (const [transferId, fullGroup] of allTransferGroups) {
+    if (fullGroup.length === 0) continue;
+    const fromLegs = fullGroup.filter(t => t.type === 'expense' || t.amount < 0);
+    const toLegs = fullGroup.filter(t => t.type === 'income' || t.amount > 0);
+    const primaryFrom = fromLegs[0];
+    const primaryTo = toLegs[0];
+    const fromDate = primaryFrom?.date.slice(0, 10);
+    const toDate = primaryTo?.date.slice(0, 10);
+    const hasFutureSelectedLeg = fullGroup.some(
+      t => t.date.slice(0, 10) > todayStr && t.date.slice(0, 10) <= walkEnd && accountsById.has(t.accountId),
+    );
+    const fromInScope = !!primaryFrom && accountsById.has(primaryFrom.accountId);
+    const toInScope = !!primaryTo && accountsById.has(primaryTo.accountId);
+    const internalToScope = fromInScope && toInScope;
+
+    let feeDisplay = 0;
+    if (primaryFrom && primaryTo && primaryFrom.currency === primaryTo.currency) {
+      const totalOut = fromLegs.reduce((s, t) => safeAdd(s, Math.abs(t.amount)), 0);
+      const totalIn = toLegs.reduce((s, t) => safeAdd(s, Math.abs(t.amount)), 0);
+      const feeNative = round2(Math.max(0, totalOut - totalIn));
+      if (feeNative > 0.005) {
+        feeDisplay = round2(convert(feeNative, primaryFrom.currency));
+      }
+    }
+
+    const toDisplay = toLegs.reduce((s, t) => {
+      const acc = accountsById.get(t.accountId) ?? allAccountsById.get(t.accountId);
+      return acc ? round2(safeAdd(s, convert(effectiveBalanceEffect(t, acc), acc.currency))) : s;
+    }, 0);
+
+    const isCrossDayInternal = internalToScope && !!fromDate && !!toDate && fromDate < toDate;
+    if (isCrossDayInternal && fromDate! <= todayStr && toDate! > todayStr && toDate! <= endStr) {
+      initialInTransit = round2(safeAdd(initialInTransit, toDisplay));
+      if (feeDisplay > 0) initialTransferFees = round2(safeAdd(initialTransferFees, feeDisplay));
+    }
+
+    if (!hasFutureSelectedLeg && !(isCrossDayInternal && fromDate! <= todayStr && toDate! > todayStr)) continue;
+
+    transferMetaById.set(transferId, {
+      transferId,
+      status: 'settled',
+      internalToScope,
+      fromAccountId: primaryFrom?.accountId,
+      toAccountId: primaryTo?.accountId,
+      fromDate,
+      toDate,
+      ...(feeDisplay > 0 ? { feeAmount: feeDisplay } : {}),
+    });
+
+    for (const leg of fromLegs) {
+      transferMetaByTxId.set(leg.id, {
+        transferId,
+        status: isCrossDayInternal ? 'sent' : 'settled',
+        internalToScope,
+        fromAccountId: leg.accountId,
+        toAccountId: primaryTo?.accountId,
+        fromDate,
+        toDate,
+        ...(isCrossDayInternal && leg.id === primaryFrom?.id ? { inTransitDelta: toDisplay } : {}),
+        ...(feeDisplay > 0 && leg.id === primaryFrom?.id ? { feeAmount: feeDisplay } : {}),
+      });
+    }
+    for (const leg of toLegs) {
+      transferMetaByTxId.set(leg.id, {
+        transferId,
+        status: 'settled',
+        internalToScope,
+        fromAccountId: primaryFrom?.accountId,
+        toAccountId: leg.accountId,
+        fromDate,
+        toDate,
+        ...(isCrossDayInternal && leg.id === primaryTo?.id ? { inTransitDelta: -toDisplay } : {}),
+      });
+    }
+  }
+
   if (effectiveFutureTxs.length) {
     // Group future transfer pairs ONLY when all legs share the same effective date.
-    // Future transfer legs with different effective dates (funds in transit) stay on their own dates (Section 2).
+    // Future transfer legs with different effective dates (funds in transit) stay on their own dates (Section 2, A43).
     const processedTxIds = new Set<string>();
     const transferGroups = new Map<string, Transaction[]>();
     for (const tx of effectiveFutureTxs) {
@@ -255,7 +371,10 @@ export const projectBalances = (input: ProjectInput): Projection => {
       if (processedTxIds.has(tx.id)) continue;
       const date = tx.date.slice(0, 10);
       const group = tx.transferId ? (transferGroups.get(tx.transferId) ?? [tx]) : null;
-      const sameDayTransfer = !!group && group.length > 1 && group.every(item => item.date.slice(0, 10) === date);
+      const fullGroup = tx.transferId ? (allTransferGroups.get(tx.transferId) ?? group) : null;
+      const sameDayTransfer = !!group && group.length > 1
+        && group.every(item => item.date.slice(0, 10) === date)
+        && (!fullGroup || fullGroup.length === group.length);
 
       if (tx.transferId && sameDayTransfer && group) {
         group.forEach(item => processedTxIds.add(item.id));
@@ -270,6 +389,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
         }
         const fromLeg = group.find(item => item.type === 'expense') ?? group[0];
         const toLeg = group.find(item => item.type === 'income');
+        const info = transferMetaById.get(tx.transferId);
         push({
           key: `ledger|${tx.transferId}`,
           ledgerTransactionIds: group.map(leg => leg.id),
@@ -284,6 +404,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
           accountId: fromLeg.accountId,
           toAccountId: toLeg?.accountId,
           overdue: false,
+          ...(info ? { transferInfo: info } : {}),
         }, currencies);
       } else {
         processedTxIds.add(tx.id);
@@ -291,6 +412,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
         if (!acc) continue;
         const nativeEff = effectiveBalanceEffect(tx, acc);
         const value = round2(convert(nativeEff, acc.currency));
+        const info = tx.transferId ? transferMetaByTxId.get(tx.id) : undefined;
         push({
           key: `ledger|${tx.id}`,
           ledgerTransactionIds: [tx.id],
@@ -303,7 +425,9 @@ export const projectBalances = (input: ProjectInput): Projection => {
           legs: [{ accountId: acc.id, amount: value }],
           native: { amount: nativeEff, currency: acc.currency },
           accountId: acc.id,
+          ...(info?.toAccountId && info.toAccountId !== acc.id ? { toAccountId: info.toAccountId } : {}),
           overdue: false,
+          ...(info ? { transferInfo: info } : {}),
         });
       }
     }
@@ -442,6 +566,8 @@ export const projectBalances = (input: ProjectInput): Projection => {
   let accruedInterest = 0;
   let marketValuation = 0;
   let valuation = 0;
+  let inTransit = initialInTransit;
+  let transferFees = initialTransferFees;
   const marketDaily = assumptions.marketReturn ? Math.pow(1 + assumptions.marketReturn / 100, 1 / 365) - 1 : 0;
   const days: ForecastDay[] = [];
   const events: ForecastEvent[] = [];
@@ -482,6 +608,12 @@ export const projectBalances = (input: ProjectInput): Projection => {
         if (leg.accountId) byAccount[leg.accountId] = round2((byAccount[leg.accountId] ?? 0) + leg.amount);
         else unassigned = round2(unassigned + leg.amount);
       }
+      if (e.transferInfo?.inTransitDelta) {
+        inTransit = round2(Math.max(0, safeAdd(inTransit, e.transferInfo.inTransitDelta)));
+      }
+      if (e.transferInfo?.feeAmount) {
+        transferFees = round2(safeAdd(transferFees, e.transferInfo.feeAmount));
+      }
       total = round2(total + e.amount);
       net = safeAdd(net, e.amount);
       const full = { ...e, balanceAfter: total };
@@ -491,11 +623,15 @@ export const projectBalances = (input: ProjectInput): Projection => {
     days.push({
       date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents,
       unassigned, valuation, accruedInterest, marketValuation, cash: round2(total - valuation),
+      ...(inTransit > 0 ? { inTransit } : {}),
     });
   }
   return {
     start, startByAccount, days, events, excludedOverdueOccurrences, overdueGoals, excludedGoals,
     unassigned, valuation, accruedInterest, marketValuation,
+    ...(initialInTransit > 0 ? { inTransitStart: initialInTransit } : {}),
+    ...(inTransit > 0 ? { inTransitEnd: inTransit } : {}),
+    ...(transferFees > 0 ? { transferFees } : {}),
     ...(missingCommitmentAccounts.size ? { missingCommitmentAccountIds: [...missingCommitmentAccounts].sort() } : {}), ...(endStr > capStr ? { truncatedAt: capStr } : {}),
   };
 };
@@ -1145,10 +1281,12 @@ export const forecastFromData = (
   const schedule = buildOccurrencesWithClaims({ ...data, from: today, to: parseLocalDate(matchEnd), today, overdueDays, settlementThrough });
   const projection = projectBalances({
     accounts: selected,
+    allAccounts: data.accounts,
     knownAccountIds: new Set(data.accounts.map(account => account.id)),
     startBalances,
     occurrences: schedule.occurrences,
     futureTransactions,
+    allTransactions,
     goals: goalsWithBookedProgress(goals, data.accounts, allTransactions, data.bills, data.invoices ?? [], todayStr, schedule.usedTxIds),
     activeGoalIds,
     goalOverrides: data.overrides,
@@ -1363,6 +1501,10 @@ export interface AccountingBridge {
   marketValuation: number;
   valuation: number;
   unassigned: number;
+  /** Transfer reconciliation disclosures across the walk (A43). */
+  inTransitStart: number;
+  inTransitEnd: number;
+  transferFees: number;
   closingCash: number;
   closingTotal: number;
   /** Unused credit card capacity across open cards with a limit, separate from owned cash. */
@@ -1423,6 +1565,9 @@ export const accountingBridge = (
     marketValuation,
     valuation,
     unassigned,
+    inTransitStart: round2(projection.inTransitStart ?? 0),
+    inTransitEnd: round2(projection.inTransitEnd ?? 0),
+    transferFees: round2(projection.transferFees ?? 0),
     closingCash,
     closingTotal,
     availableCredit,

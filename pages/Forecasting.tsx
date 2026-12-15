@@ -37,7 +37,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
 import {
-  forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, previewSeriesEdit, recurrenceScopeCounts, rangeEnd, rangeFromDuration, transferSuggestions,
+  accountingBridge, forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, previewSeriesEdit, recurrenceScopeCounts, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
 import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
@@ -124,6 +124,8 @@ const Forecasting: React.FC = () => {
   }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions, convert]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
+  const bridge = useMemo(() => accountingBridge(projection, selectedAccounts, 0, convert), [projection, selectedAccounts, convert]);
+  const peakInTransit = useMemo(() => round2(Math.max(0, ...projection.days.map(day => day.inTransit ?? 0))), [projection.days]);
   const isWeekly = projection.days.length > WEEKLY_AFTER_DAYS;
   const bubbles = useMemo(() => forecastBubbles(projection.events, isWeekly, today), [projection.events, isWeekly, today]);
   const movers = useMemo(() => drivers(projection.events, 5), [projection.events]);
@@ -598,6 +600,11 @@ const Forecasting: React.FC = () => {
         onChange={excludeConditionalIncome => setAssumptions(prev => ({ ...prev, excludeConditionalIncome }))}>
         Exclude conditional income
       </Switch>
+      <Switch isSelected={!!assumptions.creditedInterestOnly}
+        onChange={creditedInterestOnly => setAssumptions(prev => ({ ...prev, creditedInterestOnly }))}>
+        Credited interest only
+      </Switch>
+      <p className="type-caption text-muted">Omit daily savings APY accrual until interest is actually credited.</p>
     </div>
   );
 
@@ -919,6 +926,42 @@ const Forecasting: React.FC = () => {
                   ))}
                 </ul>
               )}
+            </section>
+
+            <section aria-label="Cash and valuation bridge" className="surface-card rounded-[var(--radius-xl)] p-5">
+              <h2 className="type-card-title text-ink">Cash &amp; valuation bridge</h2>
+              <p className="type-caption text-muted">Separates liquid cash from accrued yield, market growth, and non-cash credit.</p>
+              <dl className="mt-3 space-y-1.5">
+                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Opening cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.openingTotal} currency={getMainCurrency()} /></dd></div>
+                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Net cash flow</dt><dd className="type-figure-row"><Amount value={bridge.netCash} currency={getMainCurrency()} tone="flow" /></dd></div>
+                {bridge.creditedInterest > 0 && (
+                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Includes credited interest</dt><dd className="type-figure-row text-muted"><Amount value={bridge.creditedInterest} currency={getMainCurrency()} /></dd></div>
+                )}
+                {bridge.transferFees > 0 && (
+                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Transfer fees</dt><dd className="type-figure-row text-money-out"><Amount value={-bridge.transferFees} currency={getMainCurrency()} tone="flow" /></dd></div>
+                )}
+                <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-body-strong text-ink">Closing cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.closingCash} currency={getMainCurrency()} /></dd></div>
+                {(bridge.accruedInterest !== 0 || bridge.marketValuation !== 0) && (
+                  <>
+                    {bridge.accruedInterest !== 0 && (
+                      <div className="flex justify-between gap-3"><dt className="type-body text-muted">Accrued APY interest</dt><dd className="type-figure-row text-ink"><Amount value={bridge.accruedInterest} currency={getMainCurrency()} tone="flow" /></dd></div>
+                    )}
+                    {bridge.marketValuation !== 0 && (
+                      <div className="flex justify-between gap-3"><dt className="type-body text-muted">Market valuation</dt><dd className="type-figure-row text-ink"><Amount value={bridge.marketValuation} currency={getMainCurrency()} tone="flow" /></dd></div>
+                    )}
+                    <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-body-strong text-ink">Closing total</dt><dd className="type-figure-row text-ink"><Amount value={bridge.closingTotal} currency={getMainCurrency()} /></dd></div>
+                  </>
+                )}
+                {(peakInTransit > 0 || bridge.inTransitStart > 0 || bridge.inTransitEnd > 0) && (
+                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Funds in transit (peak)</dt><dd className="type-figure-row text-attention-text"><Amount value={peakInTransit} currency={getMainCurrency()} /></dd></div>
+                )}
+                {bridge.unassigned !== 0 && (
+                  <div className="flex justify-between gap-3"><dt className="type-caption text-attention-text">Unassigned exposure</dt><dd className="type-figure-row text-attention-text"><Amount value={bridge.unassigned} currency={getMainCurrency()} tone="flow" /></dd></div>
+                )}
+                {bridge.availableCredit > 0 && (
+                  <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-caption text-muted">Available credit (not cash)</dt><dd className="type-figure-row text-muted"><Amount value={bridge.availableCredit} currency={getMainCurrency()} /></dd></div>
+                )}
+              </dl>
             </section>
             {!showChart && biggestCard}
           </aside>

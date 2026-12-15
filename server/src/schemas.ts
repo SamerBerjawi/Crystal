@@ -149,6 +149,23 @@ export const preferencesSchema = z.object({
     hiddenMerchants: z.array(z.string()).optional(),
 }).passthrough();
 
+export const recurringTransactionOverrideSchema = z.object({
+    recurringTransactionId: nonEmptyId,
+    originalDate: dateString,
+    amount: finiteNumberSchema.optional(),
+    date: dateString.optional(),
+    expectedDate: dateString.optional(),
+    accountId: z.string().optional(),
+    description: z.string().optional(),
+    isSkipped: z.boolean().optional(),
+    suppressed: z.boolean().optional(),
+    manualResolution: z.boolean().optional(),
+    closedPeriod: z.boolean().optional(),
+    revision: finiteNumberSchema.optional(),
+    updatedAt: z.string().optional(),
+    reason: z.string().optional(),
+}).passthrough();
+
 const deltaEligibleKeySet = new Set<string>(DELTA_ELIGIBLE_KEYS);
 
 export const financialDataSchema = z.object({
@@ -161,7 +178,7 @@ export const financialDataSchema = z.object({
     transactions: z.array(transactionSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     investmentTransactions: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     recurringTransactions: z.array(recurringTransactionSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
-    recurringTransactionOverrides: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
+    recurringTransactionOverrides: z.array(recurringTransactionOverrideSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     financialGoals: z.array(financialGoalSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     budgets: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
     tasks: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH).optional(),
