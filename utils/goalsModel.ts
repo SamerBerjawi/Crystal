@@ -1,4 +1,4 @@
-import type { Account, Currency, FinancialGoal, GoalCategory, GoalFundingSource, GoalKind, GoalPriority, GoalProjectionStatus, RecurrenceFrequency, RecurringTransactionOverride } from '../types';
+import type { Account, Currency, FinancialGoal, GoalCategory, GoalFundingSource, GoalKind, GoalMilestone, GoalPriority, GoalProjectionStatus, GoalSourceLink, RecurrenceFrequency, RecurringTransactionOverride } from '../types';
 import { advanceRecurrenceDate, parseLocalDate, round2, safeAdd } from '../utils';
 import { addDays, iso, parseAmountInput, type Converter } from './scheduleModel';
 import type { ForecastDay } from './forecastModel';
@@ -212,6 +212,8 @@ export interface GoalDraft {
   reserveAccountId: string;
   isEmergencyCushion: boolean;
   fundingSources: GoalFundingSource[];
+  milestones: GoalMilestone[];
+  sourceLinks: GoalSourceLink[];
   notes: string;
   name: string;
   amount: string;
@@ -230,7 +232,7 @@ export interface GoalDraft {
 
 export const emptyGoalDraft = (currency: Currency, today: Date, parentId = ''): GoalDraft => ({
   category: 'savings', priority: 'protected', isVirtualReserve: false, reserveAccountId: '', isEmergencyCushion: false,
-  fundingSources: [], notes: '', name: '', amount: '', saved: '', currency, timing: 'by-date', date: iso(addDays(today, 365)), frequency: 'monthly',
+  fundingSources: [], milestones: [], sourceLinks: [], notes: '', name: '', amount: '', saved: '', currency, timing: 'by-date', date: iso(addDays(today, 365)), frequency: 'monthly',
   startDate: iso(today), contribution: '', dayOfMonth: '', paymentAccountId: '', destinationAccountId: '', parentId,
 });
 
@@ -242,6 +244,8 @@ export const draftFromGoal = (g: FinancialGoal): GoalDraft => ({
   reserveAccountId: g.reserveAccountId ?? '',
   isEmergencyCushion: !!g.isEmergencyCushion,
   fundingSources: g.fundingSources ? g.fundingSources.map(s => ({ ...s })) : [],
+  milestones: g.milestones ? g.milestones.map(m => ({ ...m })) : [],
+  sourceLinks: g.sourceLinks ? g.sourceLinks.map(l => ({ ...l })) : [],
   notes: g.notes ?? '',
   name: g.name,
   amount: g.isBucket ? '' : String(g.amount),
@@ -292,7 +296,13 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
   const cleanedFunding = draft.fundingSources
     .filter(s => s.accountId && ((s.sharePct ?? 0) > 0 || (s.amount ?? 0) > 0))
     .map(s => ({ accountId: s.accountId, ...(s.sharePct !== undefined ? { sharePct: round2(s.sharePct) } : {}), ...(s.amount !== undefined ? { amount: round2(s.amount) } : {}) }));
-  const nextGoalKind = draft.goalKind ?? (draft.isVirtualReserve ? (draft.category === 'expense' ? 'expense-milestone' : 'virtual-reserve') : undefined);
+  const cleanedMilestones = draft.milestones
+    .filter(m => m.name.trim() && m.date && m.amount > 0)
+    .map(m => ({ ...m, name: m.name.trim(), amount: round2(m.amount) }));
+  const cleanedSourceLinks = draft.sourceLinks.filter(l => l.id && l.kind);
+  const nextGoalKind = draft.goalKind
+    ?? (cleanedMilestones.length ? 'project' : undefined)
+    ?? (draft.isVirtualReserve ? (draft.category === 'expense' ? 'expense-milestone' : 'virtual-reserve') : undefined);
   return {
     ok: true,
     goal: {
@@ -314,6 +324,8 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
         : undefined,
       isEmergencyCushion: draft.isEmergencyCushion || undefined,
       fundingSources: cleanedFunding.length ? cleanedFunding : undefined,
+      milestones: cleanedMilestones.length ? cleanedMilestones : undefined,
+      sourceLinks: cleanedSourceLinks.length ? cleanedSourceLinks : undefined,
       notes: draft.notes.trim() || undefined,
       parentId: draft.parentId || undefined,
       paymentAccountId: draft.paymentAccountId || undefined,

@@ -186,6 +186,24 @@ const GoalCard: React.FC<GoalCardProps> = props => {
         </div>
       )}
 
+      {goal.milestones && goal.milestones.length > 0 && (
+        <div className="rounded-[var(--radius-md)] border border-line/70 px-3 py-2">
+          <p className="type-caption text-muted">
+            {goal.milestones.filter(m => m.paid).length}/{goal.milestones.length} milestones settled
+            {(() => {
+              const nextMs = goal.milestones.find(m => !m.paid);
+              return nextMs ? ` · Next: ${nextMs.name} (${shortDate(nextMs.date)})` : '';
+            })()}
+          </p>
+        </div>
+      )}
+
+      {goal.sourceLinks && goal.sourceLinks.length > 0 && (
+        <p className="type-caption text-muted">
+          Linked to {goal.sourceLinks.length} scheduled {goal.sourceLinks.length === 1 ? 'obligation' : 'obligations'} (projected once via Schedule).
+        </p>
+      )}
+
       {goal.isBucket && (
         <div className="border-t border-line pt-1">
           <button type="button" aria-expanded={isOpen} onClick={() => setOpen(open => !open)} className="flex min-h-11 w-full cursor-pointer items-center justify-between text-left">

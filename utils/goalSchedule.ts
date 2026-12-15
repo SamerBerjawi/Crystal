@@ -1,4 +1,4 @@
-import type { FinancialGoal, RecurrenceFrequency, RecurringTransactionOverride } from '../types';
+import type { Currency, FinancialGoal, GoalMilestone, GoalSourceLink, RecurrenceFrequency, RecurringTransactionOverride } from '../types';
 import { advanceRecurrenceDate, parseLocalDate, round2 } from '../utils';
 import { addDays, iso } from './scheduleModel';
 
@@ -20,7 +20,7 @@ export const isActiveGoal = (g: FinancialGoal, goalsById: Map<string, FinancialG
 
 export const goalCategoryOf = (g: FinancialGoal) => g.goalCategory || (g.transactionType === 'income' ? 'income' : 'savings');
 
-type GoalMovementKind = 'contribution' | 'target';
+type GoalMovementKind = 'contribution' | 'target' | 'milestone';
 
 export interface GoalMovement {
   id: string;
@@ -30,15 +30,20 @@ export interface GoalMovement {
   sourceAmount: number;
   date: string;
   amount: number;
+  currency?: Currency;
   accountId?: string;
   kind: GoalMovementKind;
+  milestoneId?: string;
+  milestoneName?: string;
+  milestoneKind?: GoalMilestone['kind'];
   override?: RecurringTransactionOverride;
   excluded: boolean;
 }
 
-export const goalOccurrenceSource = (goalId: string, kind: GoalMovementKind) => `goal:${encodeURIComponent(goalId)}:${kind}`;
-// A goal has one target; its lookup key survives changes to the source due date.
-const goalOccurrenceDate = (kind: GoalMovementKind, date: string) => kind === 'target' ? '1970-01-01' : date;
+export const goalOccurrenceSource = (goalId: string, kind: string) => `goal:${encodeURIComponent(goalId)}:${kind}`;
+// A target or milestone has one identity; its lookup key survives edits to source due date.
+const goalOccurrenceDate = (kind: GoalMovementKind, date: string) => (kind === 'target' || kind === 'milestone') ? '1970-01-01' : date;
+export const sourceLinkKey = (link: Pick<GoalSourceLink, 'kind' | 'id'>) => `${link.kind}:${link.id}`;
 const calendarDay = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
 export const contributionDay = (g: Pick<FinancialGoal, 'frequency' | 'dueDateOfMonth' | 'startDate'>) =>
   g.dueDateOfMonth || (g.frequency === 'yearly' && g.startDate ? parseLocalDate(g.startDate).getDate() : 1);
@@ -73,14 +78,59 @@ export const firstGoalContributionDate = (g: Pick<FinancialGoal, 'frequency' | '
  * reached or its date, then (one-time goals) what is still missing on the date. Amounts in the goal's currency.
  */
 export const goalMovements = (
-  g: FinancialGoal, today: Date, end: Date, overrides: readonly RecurringTransactionOverride[] = [],
+  g: FinancialGoal,
+  today: Date,
+  end: Date,
+  overrides: readonly RecurringTransactionOverride[] = [],
+  scheduledLinkKeys?: ReadonlySet<string>,
 ): GoalMovement[] => {
   const todayStr = iso(today);
   const endStr = iso(end);
   if (g.isBucket || g.completed || g.disabled) return [];
+  if (scheduledLinkKeys?.size && g.sourceLinks?.some(link => scheduledLinkKeys.has(sourceLinkKey(link)))) {
+    return [];
+  }
   const hasTransferDest = !!(g.destinationAccountId && g.paymentAccountId && g.destinationAccountId !== g.paymentAccountId);
   // Pure virtual account reservations earmark cash via `reservedCash` without creating bank withdrawals.
   if (g.goalKind === 'virtual-reserve' && !hasTransferDest) return [];
+  const prefix = `goal:${encodeURIComponent(g.id)}:`;
+  const relevant = overrides.filter(override => override.recurringTransactionId.startsWith(prefix));
+  const byKey = new Map(relevant.map(override => [`${override.recurringTransactionId}|${override.originalDate}`, override]));
+
+  // Project goals with explicit dated milestones use each unpaid milestone directly (without double-counting linked bills/trips).
+  if (g.milestones?.length) {
+    const milestoneMovements: GoalMovement[] = [];
+    for (const m of g.milestones) {
+      if (m.paid || m.amount <= 0.005) continue;
+      if (m.sourceLink && scheduledLinkKeys?.has(sourceLinkKey(m.sourceLink))) continue;
+      const sourceId = goalOccurrenceSource(g.id, `milestone:${encodeURIComponent(m.id)}`);
+      const originalDate = '1970-01-01';
+      const id = `${sourceId}|${originalDate}`;
+      const override = byKey.get(id);
+      const date = override?.date ?? m.date;
+      const amount = override?.amount ?? round2(m.amount);
+      if (date > endStr) continue;
+      milestoneMovements.push({
+        id,
+        sourceId,
+        originalDate,
+        sourceDate: m.date,
+        sourceAmount: round2(m.amount),
+        date,
+        amount,
+        currency: m.currency ?? g.currency,
+        accountId: override?.accountId ?? m.accountId ?? g.paymentAccountId,
+        kind: 'milestone',
+        milestoneId: m.id,
+        milestoneName: m.name,
+        milestoneKind: m.kind,
+        override,
+        excluded: !!(override?.suppressed || override?.isSkipped || override?.manualResolution || amount <= 0.005),
+      });
+    }
+    return milestoneMovements.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  }
+
   const reservedExpense = !!g.isVirtualReserve && (g.goalKind === 'expense-milestone' || g.goalCategory === 'expense') && !hasTransferDest;
   let remaining = reservedExpense
     ? round2(Math.max(0, g.amount - Math.max(0, g.expenseSettledAmount ?? 0)))
@@ -88,9 +138,6 @@ export const goalMovements = (
   if (remaining <= 0.005) return [];
   const out: GoalMovement[] = [];
   const contributionId = goalOccurrenceSource(g.id, 'contribution');
-  const targetId = goalOccurrenceSource(g.id, 'target');
-  const relevant = overrides.filter(override => override.recurringTransactionId === contributionId || override.recurringTransactionId === targetId);
-  const byKey = new Map(relevant.map(override => [`${override.recurringTransactionId}|${override.originalDate}`, override]));
   const add = (sourceDate: string, sourceAmount: number, kind: GoalMovementKind) => {
     const sourceId = goalOccurrenceSource(g.id, kind);
     const originalDate = goalOccurrenceDate(kind, sourceDate);
@@ -99,7 +146,7 @@ export const goalMovements = (
     const date = override?.date ?? sourceDate;
     const amount = override?.amount ?? sourceAmount;
     if (date > endStr) return;
-    out.push({ id, sourceId, originalDate, sourceDate, sourceAmount, date, amount, kind, override,
+    out.push({ id, sourceId, originalDate, sourceDate, sourceAmount, date, amount, currency: g.currency, kind, override,
       accountId: override?.accountId ?? g.paymentAccountId,
       excluded: !!(override?.suppressed || override?.isSkipped || override?.manualResolution || amount <= 0.005),
     });

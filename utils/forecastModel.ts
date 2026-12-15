@@ -538,6 +538,14 @@ export const projectBalances = (input: ProjectInput): Projection => {
   });
   const reserveReleaseByDate = new Map<string, number>();
   const releasedReserveGoalIds = new Set<string>();
+  const scheduledLinkKeys = new Set<string>();
+  for (const o of occurrences) {
+    if (!isOpen(o)) continue;
+    if (o.source === 'bill') scheduledLinkKeys.add(`bill:${o.sourceId}`);
+    if (o.source === 'recurring') scheduledLinkKeys.add(`recurring:${o.sourceId}`);
+    if (o.invoiceId) scheduledLinkKeys.add(`invoice:${o.invoiceId}`);
+    if (o.bill?.tripId) scheduledLinkKeys.add(`trip:${o.bill.tripId}`);
+  }
   // Goals.
   const activeIds = new Set(input.activeGoalIds);
   const goalsById = new Map(goals.map(g => [g.id, g]));
@@ -546,16 +554,18 @@ export const projectBalances = (input: ProjectInput): Projection => {
     const category = goalCategoryOf(g);
     const to = category === 'savings' ? g.destinationAccountId : undefined;
     const hasMultiSources = category !== 'income' && (g.fundingSources?.length ?? 0) > 0;
-    for (const m of goalMovements(g, today, end, input.goalOverrides)) {
+    for (const m of goalMovements(g, today, end, input.goalOverrides, scheduledLinkKeys)) {
+      const mCurrency = m.currency ?? g.currency;
+      const mCategory: 'savings' | 'expense' | 'income' = m.milestoneKind === 'income' ? 'income' : category;
       const from = m.accountId;
       const sourceMatch = !hasMultiSources
         ? (!from || selected.has(from) || !!(to && selected.has(to)))
         : (!!(to && selected.has(to)) || g.fundingSources!.some(s => selected.has(s.accountId)));
       if (!sourceMatch) continue;
-      const value = round2(convert(m.amount, g.currency));
+      const value = round2(convert(m.amount, mCurrency));
       const legs: { accountId: string | null; amount: number }[] = [];
-      if (category === 'income') legs.push({ accountId: from && selected.has(from) ? from : null, amount: value });
-      else if (hasMultiSources && !m.override?.accountId) {
+      if (mCategory === 'income') legs.push({ accountId: from && selected.has(from) ? from : null, amount: value });
+      else if (hasMultiSources && !m.override?.accountId && m.kind !== 'milestone') {
         for (const splitLeg of allocateGoalFundingLegs(g, value)) {
           if (!splitLeg.accountId) legs.push({ accountId: null, amount: -splitLeg.amount });
           else if (selected.has(splitLeg.accountId)) legs.push({ accountId: splitLeg.accountId, amount: -splitLeg.amount });
@@ -564,16 +574,18 @@ export const projectBalances = (input: ProjectInput): Projection => {
       } else {
         if (!from) legs.push({ accountId: null, amount: -value });
         else if (selected.has(from)) legs.push({ accountId: from, amount: -value });
-        if (to && to !== from && selected.has(to)) legs.push({ accountId: to, amount: value });
-        if (to && to === from) legs.length = 0; // saving inside the same account moves nothing (F-08)
+        if (to && to !== from && selected.has(to) && m.kind !== 'milestone') legs.push({ accountId: to, amount: value });
+        if (to && to === from && m.kind !== 'milestone') legs.length = 0; // saving inside the same account moves nothing (F-08)
       }
       const sourceValues = { amount: m.sourceAmount, date: m.sourceDate, accountId: g.paymentAccountId };
-      const description = m.kind === 'contribution' ? `${g.name} (contribution)` : g.name;
+      const description = m.milestoneName
+        ? `${g.name} · ${m.milestoneName}`
+        : (m.kind === 'contribution' ? `${g.name} (contribution)` : g.name);
       const goalOccurrence: Occurrence = {
         key: m.id, source: 'bill', goalId: g.id, sourceId: m.sourceId, originalDate: m.originalDate,
-        date: m.date, amount: m.amount, currency: g.currency, description, accountId: from, toAccountId: to,
-        flow: to ? 'move' : category === 'income' ? 'in' : 'out',
-        type: to ? 'transfer' : category === 'income' ? 'deposit' : 'payment',
+        date: m.date, amount: m.amount, currency: mCurrency, description, accountId: from, toAccountId: m.kind === 'milestone' ? undefined : to,
+        flow: m.kind !== 'milestone' && to ? 'move' : mCategory === 'income' ? 'in' : 'out',
+        type: m.kind !== 'milestone' && to ? 'transfer' : mCategory === 'income' ? 'deposit' : 'payment',
         status: m.excluded ? 'skipped' : m.date < todayStr ? 'overdue' : m.date === todayStr ? 'today' : 'upcoming',
         isReadOnly: true, isOverride: !!m.override, override: m.override, sourceValues,
         conflicts: overrideConflicts(m.override, sourceValues), suppressed: m.override?.suppressed,
@@ -583,13 +595,13 @@ export const projectBalances = (input: ProjectInput): Projection => {
         key: m.id, date: m.date, dueDate: m.sourceDate, kind: 'goal', seriesKey: `goal:${g.id}`,
         description, goalOccurrence,
         amount: round2(legs.reduce((s, l) => s + l.amount, 0)), legs,
-        native: { amount: category === 'income' ? m.amount : -m.amount, currency: g.currency },
-        accountId: from, toAccountId: to, overdue: m.date < todayStr, goalId: g.id,
+        native: { amount: mCategory === 'income' ? m.amount : -m.amount, currency: mCurrency },
+        accountId: from, toAccountId: m.kind === 'milestone' ? undefined : to, overdue: m.date < todayStr, goalId: g.id,
       };
       if (m.excluded || !event.legs.length) excludedGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
       else if (event.overdue) overdueGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
       else {
-        if (m.kind === 'target' && isVirtualReserveGoal(g) && event.amount < 0 && !releasedReserveGoalIds.has(g.id)) {
+        if ((m.kind === 'target' || m.kind === 'milestone') && isVirtualReserveGoal(g) && event.amount < 0 && !releasedReserveGoalIds.has(g.id)) {
           const allocatedReserve = reserveSummary.byGoal.get(g.id)?.allocated ?? 0;
           if (allocatedReserve > 0.005) {
             const released = round2(Math.min(allocatedReserve, Math.abs(event.amount)));

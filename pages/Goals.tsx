@@ -14,6 +14,7 @@ import { convertToMain, getMainCurrency } from '../utils';
 import { sortAccountsByType } from '../utils/accountsModel';
 import { GoalEventDetailSheet } from '../components/EventDetailSheet';
 import GoalCard, { progressAccentColor } from '../components/GoalCard';
+import GoalOptimizerPanel from '../components/GoalOptimizerPanel';
 import GoalScenarioModal from '../components/GoalScenarioModal';
 import GoalTable from '../components/GoalTable';
 import PageHeader, { type PageStat } from '../components/PageHeader';
@@ -114,9 +115,10 @@ const Goals: React.FC = () => {
       selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain,
     );
   }, [accounts, transactions, recurringTransactions, recurringTransactionOverrides, invoices, billsAndPayments, warrants, loanPaymentOverrides, financialGoals, activeGoalIds, today]);
+  const goalProjection = useMemo(() => projectGoals(), [projectGoals]);
   const contributionLedger = useMemo(() => (contributingGoalId || financialGoals.some(goal => goal.bookedContributions?.length))
-    ? goalContributionLedger(accounts, transactions, [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices, projectGoals().goalReceiptClaims)
-    : null, [accounts, transactions, billsAndPayments, warrants, invoices, financialGoals, contributingGoalId, projectGoals]);
+    ? goalContributionLedger(accounts, transactions, [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices, goalProjection.goalReceiptClaims)
+    : null, [accounts, transactions, billsAndPayments, warrants, invoices, financialGoals, contributingGoalId, goalProjection]);
   const progress = useMemo(() => contributionLedger ? reconcileGoalProgress(financialGoals, contributionLedger, iso(today)) : null,
     [contributionLedger, financialGoals, today]);
   const displayGoals = useMemo(() => progress ? financialGoals.map(goal => goal.bookedContributions?.length
@@ -135,8 +137,8 @@ const Goals: React.FC = () => {
   const coverageWarnings = useMemo(() => {
     const todayBalances: Record<string, number> = {};
     for (const acc of accounts) todayBalances[acc.id] = convertToMain(acc.balance, acc.currency);
-    return accountCoverage(visibleGoals, [], todayBalances, convertToMain);
-  }, [visibleGoals, accounts]);
+    return accountCoverage(visibleGoals, goalProjection.days, todayBalances, convertToMain);
+  }, [visibleGoals, accounts, goalProjection.days]);
   const reserveSummary = useMemo(() => {
     const todayBalances: Record<string, number> = {};
     for (const acc of accounts) todayBalances[acc.id] = convertToMain(acc.balance, acc.currency);
@@ -337,7 +339,7 @@ const Goals: React.FC = () => {
                   const accountName = accounts.find(a => a.id === warning.accountId)?.name || 'Linked account';
                   return (
                     <li key={warning.accountId} className="type-body text-ink">
-                      Savings goals on <span className="font-semibold">{accountName}</span> total <Amount value={warning.goalsTotal} currency={getMainCurrency()} />, which exceeds its current balance of <Amount value={warning.projected} currency={getMainCurrency()} />.
+                      Savings goals on <span className="font-semibold">{accountName}</span> total <Amount value={warning.goalsTotal} currency={getMainCurrency()} />, which exceeds its projected balance of <Amount value={warning.projected} currency={getMainCurrency()} />{warning.byDate ? ` by ${warning.byDate}` : ''}.
                     </li>
                   );
                 })}
@@ -499,6 +501,19 @@ const Goals: React.FC = () => {
             <EmptyState icon="target-01" title="No goals for this account" description="Choose all accounts to see the rest." />
           )}
 
+          <GoalOptimizerPanel
+            goals={displayGoals}
+            activeGoalIds={activeGoalIds}
+            accounts={accounts}
+            days={goalProjection.days}
+            today={today}
+            globalCushion={preferences.safeToSpendCushion ?? 0}
+            reserveSummary={reserveSummary}
+            goalOrder={goalOrder || []}
+            convert={convertToMain}
+            onApplyGoalChange={saveFinancialGoal}
+          />
+
           <section aria-label="Monthly targets" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-line/60">
               <div>
@@ -648,6 +663,9 @@ const Goals: React.FC = () => {
           financialGoals={financialGoals}
           parentId={parentForNew}
           accounts={accounts}
+          bills={billsAndPayments}
+          recurringTransactions={recurringTransactions}
+          invoices={invoices}
         />
       )}
 

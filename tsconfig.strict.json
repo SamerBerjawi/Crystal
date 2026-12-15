@@ -21,6 +21,7 @@
     "utils/forecastModel.ts",
     "utils/goalsModel.ts",
     "utils/goalReserves.ts",
+    "utils/goalOptimizer.ts",
     "utils/spendingAllowances.ts",
     "utils/spendingIntelligence.ts"
   ]
