@@ -51,6 +51,10 @@ export interface Assumptions {
   incomeChange: number;
   /** Opt-in comparison. Only explicitly conditional scheduled income is omitted. */
   excludeConditionalIncome?: boolean;
+  /** Exclude explicit user spending allowances (Committed mode, P5-01). */
+  excludeSpendingAllowances?: boolean;
+  /** % stress change applied to explicit spending allowances (e.g. +10 in Conservative mode). */
+  allowanceChange?: number;
   /** % a year, on investment accounts. */
   marketReturn: number;
   /** % a year, compounding on money going out. */
@@ -59,7 +63,7 @@ export interface Assumptions {
   creditedInterestOnly?: boolean;
 }
 export const NO_ASSUMPTIONS: Assumptions = { incomeChange: 0, marketReturn: 0, inflation: 0 };
-export const hasAssumptions = (a: Assumptions) => a.incomeChange !== 0 || a.marketReturn !== 0 || a.inflation !== 0 || !!a.excludeConditionalIncome || !!a.creditedInterestOnly;
+export const hasAssumptions = (a: Assumptions) => a.incomeChange !== 0 || a.marketReturn !== 0 || a.inflation !== 0 || !!a.excludeConditionalIncome || !!a.excludeSpendingAllowances || !!(a.allowanceChange && a.allowanceChange !== 0) || !!a.creditedInterestOnly;
 
 export type EventKind = 'recurring' | 'bill' | 'loan' | 'card' | 'property' | 'goal' | 'ledger';
 export type OverduePolicy = 'window' | 'all' | 'none';
@@ -262,9 +266,14 @@ export const projectBalances = (input: ProjectInput): Projection => {
     byDate.set(e.date, list);
   };
   const years = (date: string) => (parseLocalDate(date).getTime() - today.getTime()) / (365.25 * 86400000);
-  const scale = (value: number, sign: 1 | -1, date: string) => {
+  const scale = (value: number, sign: 1 | -1, date: string, isAllowance = false) => {
     if (sign > 0 && assumptions.incomeChange) return value * (1 + assumptions.incomeChange / 100);
-    if (sign < 0 && assumptions.inflation) return value * Math.pow(1 + assumptions.inflation / 100, Math.max(0, years(date)));
+    if (sign < 0) {
+      let next = value;
+      if (isAllowance && assumptions.allowanceChange) next *= (1 + assumptions.allowanceChange / 100);
+      if (assumptions.inflation) next *= Math.pow(1 + assumptions.inflation / 100, Math.max(0, years(date)));
+      return next;
+    }
     return value;
   };
 
@@ -451,6 +460,8 @@ export const projectBalances = (input: ProjectInput): Projection => {
   for (const o of occurrences) {
     if (!isOpen(o)) continue;
     if (o.allowanceState?.closedPeriod) continue;
+    const isAllowance = !!(o.series && isSpendingAllowance(o.series));
+    if (assumptions.excludeSpendingAllowances && isAllowance) continue;
     if (assumptions.excludeConditionalIncome && scheduledIncomeDetails(o)?.conditional) continue;
     if (o.date > endStr) continue;
     const isOverdue = o.date < todayStr;
@@ -498,7 +509,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
       }
     } else if (splitAllocations?.length) {
       const sign: 1 | -1 = o.flow === 'in' ? 1 : -1;
-      const totalScaled = round2(scale(base, sign, date) * sign);
+      const totalScaled = round2(scale(base, sign, date, isAllowance) * sign);
       const splitLegs = splitAmountAcrossAllocations(Math.abs(totalScaled), splitAllocations);
       for (const splitLeg of splitLegs) {
         if (selected.has(splitLeg.accountId)) {
@@ -507,7 +518,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
       }
     } else {
       const sign: 1 | -1 = o.flow === 'in' ? 1 : -1;
-      const value = round2(scale(base, sign, date) * sign);
+      const value = round2(scale(base, sign, date, isAllowance) * sign);
       if (o.accountId) { if (selected.has(o.accountId)) legs.push({ accountId: o.accountId, amount: value }); }
       else legs.push({ accountId: null, amount: value }); // a bill with no account counts on the total
     }

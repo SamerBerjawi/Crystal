@@ -20,6 +20,8 @@
     "utils/scheduleModel.ts",
     "utils/forecastModel.ts",
     "utils/forecastLiquidity.ts",
+    "utils/forecastCommandModel.ts",
+    "utils/annualPlanner.ts",
     "utils/goalsModel.ts",
     "utils/goalReserves.ts",
     "utils/goalOptimizer.ts",

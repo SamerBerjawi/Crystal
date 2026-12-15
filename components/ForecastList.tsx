@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { parseLocalDate, getMainCurrency } from '../utils';
 import { addDays, iso } from '../utils/scheduleModel';
-import type { ForecastDay, ForecastEvent } from '../utils/forecastModel';
+import type { EventCertainty, EventKind, ForecastDay, ForecastEvent } from '../utils/forecastModel';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { cn } from '../lib/utils';
 import { Badge, ShowMore } from './ui/Display';
-import { TextInput } from './ui/Fields';
+import { Switch, TextInput } from './ui/Fields';
 import { Amount } from './ui/Money';
+import { Select } from './ui/Pickers';
 
 const PAGE = 60;
 const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal', ledger: 'Booked' };
@@ -49,11 +50,42 @@ const MARK_STYLE: Record<Exclude<Mark, null>, string> = {
  * The forecast as a ledger, grouped by month: date, where it comes from, what it is, the amount, the balance after
  * it, and what kind of item it is. The lowest balance overall and in each month are marked (FCT-07).
  */
+const CERTAINTY_LABELS: Record<EventCertainty, string> = {
+  confirmed: 'Booked',
+  contractual: 'Contractual',
+  scheduled: 'Scheduled',
+  planned: 'Goal plan',
+  conditional: 'Conditional',
+  estimated: 'Estimate',
+};
+
+const CERTAINTY_TONES: Record<EventCertainty, 'positive' | 'blue' | 'neutral' | 'attention'> = {
+  confirmed: 'positive',
+  contractual: 'blue',
+  scheduled: 'neutral',
+  planned: 'blue',
+  conditional: 'attention',
+  estimated: 'attention',
+};
+
 const ForecastList: React.FC<ForecastListProps> = ({ days, cushion = 0, accountName, onOpen, onMove }) => {
+  const mainCurrency = getMainCurrency();
   const isPhone = useIsMobile();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ListFilter>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | EventKind>('all');
+  const [certaintyFilter, setCertaintyFilter] = useState<'all' | EventCertainty>('all');
+  const [currencyFilter, setCurrencyFilter] = useState<string>('all');
+  const [overriddenOnly, setOverriddenOnly] = useState(false);
   const [limit, setLimit] = useState(PAGE);
+
+  const availableCurrencies = useMemo(() => {
+    const set = new Set<string>();
+    for (const day of days) {
+      for (const e of day.events) set.add(e.native.currency);
+    }
+    return [...set].sort();
+  }, [days]);
 
   const { months, overall } = useMemo(() => {
     const lows = new Map<string, ForecastDay>();
@@ -66,11 +98,15 @@ const ForecastList: React.FC<ForecastListProps> = ({ days, cushion = 0, accountN
     }
     const text = search.trim().toLowerCase();
     const matchesFilter = (event: ForecastEvent) => {
-      if (filter === 'income') return event.amount > 0;
-      if (filter === 'expenses') return event.amount < 0 && event.kind !== 'goal';
-      if (filter === 'goals') return event.kind === 'goal';
-      if (filter === 'overdue') return event.overdue;
-      if (filter === 'dips') return event.balanceAfter < cushion;
+      if (filter === 'income' && event.amount <= 0) return false;
+      if (filter === 'expenses' && !(event.amount < 0 && event.kind !== 'goal')) return false;
+      if (filter === 'goals' && event.kind !== 'goal') return false;
+      if (filter === 'overdue' && !event.overdue) return false;
+      if (filter === 'dips' && !(event.balanceAfter < cushion)) return false;
+      if (sourceFilter !== 'all' && event.kind !== sourceFilter) return false;
+      if (certaintyFilter !== 'all' && event.certainty !== certaintyFilter) return false;
+      if (currencyFilter !== 'all' && event.native.currency !== currencyFilter) return false;
+      if (overriddenOnly && !event.overridden) return false;
       return true;
     };
     const grouped = new Map<string, Month>();
@@ -89,7 +125,7 @@ const ForecastList: React.FC<ForecastListProps> = ({ days, cushion = 0, accountN
       grouped.set(key, month);
     }
     return { months: [...grouped.values()], overall: global };
-  }, [days, search, filter, cushion]);
+  }, [days, search, filter, sourceFilter, certaintyFilter, currencyFilter, overriddenOnly, cushion]);
 
   let remaining = limit;
   const visible = months.map(month => {
@@ -119,7 +155,7 @@ const ForecastList: React.FC<ForecastListProps> = ({ days, cushion = 0, accountN
 
   return (
     <section aria-label="Forecast list" className="surface-card rounded-[var(--radius-xl)] p-5 max-md:p-4">
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
         <TextInput className="w-full max-w-sm" label="Search the forecast" value={search} onChange={value => { setSearch(value); setLimit(PAGE); }} />
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter forecast items">
           {FILTERS.map(item => (
@@ -139,6 +175,56 @@ const ForecastList: React.FC<ForecastListProps> = ({ days, cushion = 0, accountN
           ))}
         </div>
       </div>
+      <div className="mb-4 flex flex-wrap items-end gap-3 border-b border-line pb-3">
+        <Select
+          className="w-40"
+          label="Source"
+          value={sourceFilter}
+          onChange={v => { setSourceFilter(String(v) as 'all' | EventKind); setLimit(PAGE); }}
+          options={[
+            { id: 'all', label: 'All sources' },
+            { id: 'recurring', label: 'Recurring' },
+            { id: 'bill', label: 'One-time bills' },
+            { id: 'loan', label: 'Loans' },
+            { id: 'card', label: 'Cards' },
+            { id: 'property', label: 'Property' },
+            { id: 'goal', label: 'Goals' },
+            { id: 'ledger', label: 'Booked future' },
+          ]}
+        />
+        <Select
+          className="w-40"
+          label="Certainty"
+          value={certaintyFilter}
+          onChange={v => { setCertaintyFilter(String(v) as 'all' | EventCertainty); setLimit(PAGE); }}
+          options={[
+            { id: 'all', label: 'All certainty' },
+            { id: 'confirmed', label: 'Booked' },
+            { id: 'contractual', label: 'Contractual' },
+            { id: 'scheduled', label: 'Scheduled' },
+            { id: 'estimated', label: 'Estimate' },
+            { id: 'conditional', label: 'Conditional' },
+            { id: 'planned', label: 'Goal plan' },
+          ]}
+        />
+        {availableCurrencies.length > 1 && (
+          <Select
+            className="w-32"
+            label="Currency"
+            value={currencyFilter}
+            onChange={v => { setCurrencyFilter(String(v)); setLimit(PAGE); }}
+            options={[
+              { id: 'all', label: 'All FX' },
+              ...availableCurrencies.map(c => ({ id: c, label: c })),
+            ]}
+          />
+        )}
+        <div className="pb-1.5">
+          <Switch isSelected={overriddenOnly} onChange={v => { setOverriddenOnly(v); setLimit(PAGE); }}>
+            Overridden only
+          </Switch>
+        </div>
+      </div>
       {visible.length === 0 ? (
         <p className="type-body text-muted">Nothing matches.</p>
       ) : (
@@ -156,8 +242,11 @@ const ForecastList: React.FC<ForecastListProps> = ({ days, cushion = 0, accountN
                         {mark && <span className="mt-1 inline-block">{markBadge(mark)}</span>}
                       </span>
                       <span className="shrink-0 text-right">
-                        <span className="type-figure-row block text-ink"><Amount value={event.amount} currency={getMainCurrency()} tone="flow" /></span>
-                        <span className="type-caption block text-muted">Leaves <Amount value={event.balanceAfter} currency={getMainCurrency()} /></span>
+                        <span className="type-figure-row block text-ink"><Amount value={event.amount} currency={mainCurrency} tone="flow" /></span>
+                        {event.native.currency !== mainCurrency && (
+                          <span className="type-caption block text-muted"><Amount value={event.native.amount} currency={event.native.currency} tone="flow" /></span>
+                        )}
+                        <span className="type-caption block text-muted">Leaves <Amount value={event.balanceAfter} currency={mainCurrency} /></span>
                       </span>
                     </button>
                   </li>
@@ -194,12 +283,21 @@ const ForecastList: React.FC<ForecastListProps> = ({ days, cushion = 0, accountN
                         <td className="h-14 border-t border-line px-3 type-body whitespace-nowrap text-ink">{shortDate(event.date)}</td>
                         <td className="h-14 truncate border-t border-line px-3 type-body text-muted">{origin(event)}</td>
                         <td className="h-14 border-t border-line px-3">
-                          <button type="button" onClick={e => { e.stopPropagation(); onOpen(event); }} className="type-body-strong block w-full min-w-0 cursor-pointer truncate text-left text-ink outline-hidden focus-visible:outline-2 focus-visible:outline-[var(--focus)]">
-                            {event.description}
-                            {event.overdue && <span className="type-caption ml-2 font-normal text-muted">Overdue</span>}
+                          <button type="button" onClick={e => { e.stopPropagation(); onOpen(event); }} className="type-body-strong flex w-full min-w-0 cursor-pointer items-center gap-1.5 truncate text-left text-ink outline-hidden focus-visible:outline-2 focus-visible:outline-[var(--focus)]">
+                            <span className="truncate">{event.description}</span>
+                            {event.overridden && <Badge tone="attention">Override</Badge>}
+                            {event.certainty && (event.certainty === 'estimated' || event.certainty === 'conditional' || event.certainty === 'confirmed') && (
+                              <Badge tone={CERTAINTY_TONES[event.certainty]}>{CERTAINTY_LABELS[event.certainty]}</Badge>
+                            )}
+                            {event.overdue && <Badge tone="attention">Overdue</Badge>}
                           </button>
                         </td>
-                        <td className="type-figure-row h-12 border-t border-line px-3 text-right whitespace-nowrap text-ink"><Amount value={event.amount} currency={getMainCurrency()} tone="flow" /></td>
+                        <td className="type-figure-row h-12 border-t border-line px-3 text-right whitespace-nowrap text-ink">
+                          <span className="block"><Amount value={event.amount} currency={mainCurrency} tone="flow" /></span>
+                          {event.native.currency !== mainCurrency && (
+                            <span className="type-caption block text-muted"><Amount value={event.native.amount} currency={event.native.currency} tone="flow" /></span>
+                          )}
+                        </td>
                         <td className="h-14 border-t border-line px-3 text-right">
                           <span className="type-figure-row block whitespace-nowrap text-ink"><Amount value={event.balanceAfter} currency={getMainCurrency()} /></span>
                           {mark && <span className="mt-0.5 inline-flex">{markBadge(mark)}</span>}
