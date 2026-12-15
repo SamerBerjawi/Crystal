@@ -32,6 +32,10 @@ const LINKED_SECTION_OPTIONS: PickerOption[] = [
   { id: 'Budget', label: 'Budget' },
   { id: 'Goals', label: 'Goals' },
   { id: 'Schedule & Bills', label: 'Schedule & Bills' },
+  { id: 'Forecasting', label: 'Forecast' },
+  { id: 'Debt Payoff', label: 'Debt Payoff' },
+  { id: 'FIRE', label: 'FIRE' },
+  { id: 'Tax Pack', label: 'Tax Pack' },
   { id: 'Subscriptions', label: 'Subscriptions' },
   { id: 'Investments', label: 'Investments' },
 ];
@@ -137,6 +141,7 @@ const TaskModal: React.FC<TaskModalProps> = ({ task, onClose, onSave, onDelete }
     onSave({
       ...draft,
       id: task?.id,
+      sourceIssueKey: task?.sourceIssueKey,
       title: draft.title.trim(),
       description: draft.description.trim(),
       reminderDate: draft.dueDate ? draft.reminderDate : '',

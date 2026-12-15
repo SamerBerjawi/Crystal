@@ -195,6 +195,11 @@ export const preferencesSchema = z.object({
     activeGoalIds: z.array(z.string()).optional(),
     knownGoalIds: z.array(z.string()).optional(),
     hiddenMerchants: z.array(z.string()).optional(),
+    actionIssueDismissals: z.record(z.string(), z.string()).optional(),
+    actionIssueSnoozes: z.record(z.string(), z.string()).optional(),
+    recurringWorkflows: z.array(entityRecordSchema).max(25).optional(),
+    workflowCompletionHistory: z.array(entityRecordSchema).max(500).optional(),
+    actionNotificationShowAmounts: z.boolean().optional(),
 }).passthrough();
 
 export const recurringTransactionOverrideSchema = z.object({

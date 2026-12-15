@@ -73,6 +73,7 @@ import { useIdleLock } from './hooks/useIdleLock';
 import { DEFAULT_AUTO_LOCK_MINUTES } from './utils/lockModel';
 import { migrateRules } from './utils/rulesMigration';
 import NotificationCenter, { type SmartAlertItem } from './components/NotificationCenter';
+import { buildPrivacySafeWorkflowAlerts, resolveWorkflowConfigs } from './utils/financialActionCenter';
 const OnboardingModal = lazyWithRetry(() => import('./components/OnboardingModal'));
 const AddTransactionModal = lazyWithRetry(() => import('./components/AddTransactionModal'));
 import { FinancialDataProvider } from './contexts/FinancialDataContext';
@@ -1209,8 +1210,18 @@ const App: React.FC = () => {
       });
     });
 
+    buildPrivacySafeWorkflowAlerts({
+      workflows: resolveWorkflowConfigs(preferences.recurringWorkflows, nowDate),
+      issues: [],
+      dismissedIds: dismissedBillNotifications,
+      showAmounts: preferences.actionNotificationShowAmounts ?? false,
+      today: nowDate,
+    }).forEach(wfAlert => {
+      out.push(wfAlert);
+    });
+
     return out;
-  }, [accounts, budgets, dismissedBillNotifications, enableBankingConnections, expenseCategories, transactions]);
+  }, [accounts, budgets, dismissedBillNotifications, enableBankingConnections, expenseCategories, preferences.actionNotificationShowAmounts, preferences.recurringWorkflows, transactions]);
 
   const handleClearAllNotifications = useCallback(() => {
     clearAllNotifications();
@@ -1297,7 +1308,7 @@ const App: React.FC = () => {
       case 'EnableBankingCallback': return <EnableBankingCallbackPage connections={enableBankingConnections} setConnections={setEnableBankingConnections} onSync={handleSyncEnableBankingConnection} setCurrentPage={setCurrentPage} />;
       case 'Integrations': return <IntegrationsPage preferences={preferences} setPreferences={setPreferences} setCurrentPage={setCurrentPage} enableBankingConnections={enableBankingConnections} accounts={accounts} onCreateConnection={handleCreateEnableBankingConnection} onFetchBanks={handleFetchEnableBankingBanks} onDeleteConnection={handleDeleteEnableBankingConnection} onResetDeletedTransactions={handleResetDeletedBankTransactions} onLinkAccount={handleLinkEnableBankingAccount} onTriggerSync={handleSyncEnableBankingConnection} />;
       case 'Investments': return renderInvestments();
-      case 'Tasks': return <TasksPage tasks={tasks} saveTask={handleSaveTask} deleteTask={handleDeleteTask} taskOrder={taskOrder} setTaskOrder={setTaskOrder} />;
+      case 'Tasks': return <TasksPage tasks={tasks} saveTask={handleSaveTask} deleteTask={handleDeleteTask} taskOrder={taskOrder} setTaskOrder={setTaskOrder} setCurrentPage={setCurrentPage} enableBankingConnections={enableBankingConnections} />;
       case 'Documentation': return <Documentation setCurrentPage={setCurrentPage} />;
       case 'Subscriptions': return <SubscriptionsPage />;
       case 'Debt Payoff': return <DebtPayoffPage />;

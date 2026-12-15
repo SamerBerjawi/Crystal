@@ -29,6 +29,7 @@
     "utils/goalReserves.ts",
     "utils/goalOptimizer.ts",
     "utils/spendingAllowances.ts",
-    "utils/spendingIntelligence.ts"
+    "utils/spendingIntelligence.ts",
+    "utils/financialActionCenter.ts"
   ]
 }

@@ -954,6 +954,16 @@ export interface AppPreferences {
   dashboardHiddenWidgets?: Record<string, string[]>;
   /** Held back from Safe to spend, in EUR. */
   safeToSpendCushion?: number;
+  /** Financial Action Center (P7-01) user dismissals: issueKey -> ISO timestamp when dismissed. */
+  actionIssueDismissals?: Record<string, string>;
+  /** Financial Action Center (P7-01) user snoozes: issueKey -> wake YYYY-MM-DD date. */
+  actionIssueSnoozes?: Record<string, string>;
+  /** Optional recurring planning workflow configurations (P7-02). */
+  recurringWorkflows?: RecurringWorkflowConfig[];
+  /** Completion history for recurring planning workflows (P7-02). */
+  workflowCompletionHistory?: WorkflowCompletionRecord[];
+  /** Privacy default for workflow/action notifications: false (no monetary amounts in banners by default, P7-02). */
+  actionNotificationShowAmounts?: boolean;
   /** How goal virtual reserves combine with global `safeToSpendCushion`: stack both or avoid double-counting emergency overlap. */
   goalReserveCushionPolicy?: 'stack' | 'overlap';
   /** Account-level flag (kept with the data, not the browser) so onboarding does not reappear on a new device. */
@@ -1253,6 +1263,36 @@ export interface Task {
   linkedEntityType?: 'goal' | 'bill' | 'account';
   linkedEntityId?: string;
   linkedEntityName?: string;
+  /** Optional reference to a deterministic Financial Action Center issue key (P7-01). Completing the task never marks the financial obligation settled (A79). */
+  sourceIssueKey?: string;
+}
+
+export type RecurringWorkflowTemplateId =
+  | 'monthly-review'
+  | 'annual-plan'
+  | 'tax-prep'
+  | 'insurance-renewal'
+  | 'subscription-review'
+  | 'loan-verification';
+
+export type RecurringWorkflowCadence = 'monthly' | 'quarterly' | 'semi-annual' | 'yearly';
+
+export interface RecurringWorkflowConfig {
+  id: RecurringWorkflowTemplateId;
+  title: string;
+  cadence: RecurringWorkflowCadence;
+  targetPage: Page;
+  enabled: boolean;
+  nextDueDate: string; // YYYY-MM-DD
+  lastCompletedAt?: string;
+}
+
+export interface WorkflowCompletionRecord {
+  id: string;
+  workflowId: RecurringWorkflowTemplateId;
+  completedDate: string; // YYYY-MM-DD
+  completedAt: string; // ISO timestamp
+  periodKey: string;
 }
 
 export interface Warrant {
