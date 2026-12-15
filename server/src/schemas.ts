@@ -145,6 +145,20 @@ export const recurringTransactionSchema = z.object({
         })).optional(),
         originBudgetCategory: z.string().optional(),
     }).passthrough().optional(),
+    subscriptionDetails: z.object({
+        cancellationDeadline: dateString.optional(),
+        accessEndsOn: dateString.optional(),
+        noticeDays: finiteNumberSchema.refine(val => val >= 0 && val <= 365).optional(),
+        billingTerm: z.enum(['monthly', 'quarterly', 'semiannual', 'annual', 'custom']).optional(),
+        prepaidNonRefundable: z.boolean().optional(),
+        priceHistory: z.array(z.object({
+            id: nonEmptyId,
+            effectiveDate: dateString,
+            amount: finiteNumberSchema.refine(val => val >= 0),
+            status: z.enum(['confirmed', 'estimated']),
+            note: z.string().optional(),
+        }).passthrough()).optional(),
+    }).passthrough().optional(),
 }).passthrough();
 
 const entityRecordSchema = z.record(z.string(), z.any());

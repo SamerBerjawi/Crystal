@@ -181,6 +181,24 @@ export const monthlyEquivalent = (rt: Pick<RecurringTransaction, 'amount' | 'fre
 
 interface RawOccurrence { originalDate: string; date: string; amount: number; baseAmount: number; description: string; isOverride: boolean; isSkipped: boolean; override?: RecurringTransactionOverride; scheduledDate: string }
 
+/** Returns the effective unsigned amount for a series occurrence on `occurrenceDate` (A61 effective-dated price changes). */
+export const effectiveSeriesAmountForDate = (
+  rt: Pick<RecurringTransaction, 'amount' | 'subscriptionDetails'>,
+  occurrenceDate: string,
+): number => {
+  const history = rt.subscriptionDetails?.priceHistory;
+  if (!history?.length) return round2(Math.abs(rt.amount));
+  let matchedDate = '';
+  let matchedAmount: number | undefined;
+  for (const rev of history) {
+    if (rev.effectiveDate <= occurrenceDate && rev.effectiveDate >= matchedDate) {
+      matchedDate = rev.effectiveDate;
+      matchedAmount = round2(Math.abs(rev.amount));
+    }
+  }
+  return matchedAmount !== undefined ? matchedAmount : round2(Math.abs(rt.amount));
+};
+
 /** Every occurrence of one series between `fromStr` and `toStr` by effective date, skipped ones included. */
 const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, overrides: Map<string, RecurringTransactionOverride>): RawOccurrence[] => {
   const result: RawOccurrence[] = [];
@@ -200,7 +218,9 @@ const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, 
     const override = overrides.get(`${rt.id}|${raw}`);
     const scheduledDate = adjustDateForWeekend(raw, rt.weekendAdjustment, rt.nonBusinessDates);
     const date = override?.date || scheduledDate;
-    const baseAmount = isSpendingAllowance(rt) ? effectiveAllowanceAmount(rt, raw) : Math.abs(rt.amount);
+    const baseAmount = isSpendingAllowance(rt)
+      ? effectiveAllowanceAmount(rt, raw)
+      : effectiveSeriesAmountForDate(rt, raw);
     if (date >= fromStr && date <= toStr) {
       result.push({
         originalDate: raw,
@@ -1541,6 +1561,7 @@ export interface SeriesDraft {
   notifyDaysBefore: string;
   overdueGraceDays: string;
   trialEndsOn: string;
+  subscriptionDetails?: RecurringTransaction['subscriptionDetails'];
 }
 
 export const emptySeriesDraft = (accountId: string, currency: Currency, today: Date): SeriesDraft => ({
@@ -1558,6 +1579,7 @@ export const draftFromSeries = (rt: RecurringTransaction): SeriesDraft => ({
   dueDateOfMonth: rt.dueDateOfMonth ? String(rt.dueDateOfMonth) : '', weekendAdjustment: rt.weekendAdjustment, nonBusinessDates: Array.isArray(rt.nonBusinessDates) ? rt.nonBusinessDates.join('\n') : undefined, endDate: rt.endDate ?? '',
   autopay: !!rt.autopay, paymentUrl: rt.paymentUrl ?? '', notifyDaysBefore: rt.notifyDaysBefore != null ? String(rt.notifyDaysBefore) : '',
   overdueGraceDays: rt.overdueGraceDays != null ? String(rt.overdueGraceDays) : '', trialEndsOn: rt.trialEndsOn ?? '',
+  subscriptionDetails: rt.subscriptionDetails,
 });
 
 export const draftFromBill = (bill: BillPayment): SeriesDraft => ({
@@ -1717,6 +1739,7 @@ export const planSeries = (draft: SeriesDraft, existingId?: string, existingBill
       notifyDaysBefore,
       overdueGraceDays,
       trialEndsOn: draft.trialEndsOn || undefined,
+      subscriptionDetails: draft.subscriptionDetails,
     },
   };
 };

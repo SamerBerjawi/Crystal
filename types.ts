@@ -304,6 +304,23 @@ export interface ScheduledIncomeDetails {
   conditional?: boolean;
 }
 
+export interface SubscriptionPriceRevision {
+  id: string;
+  effectiveDate: string;
+  amount: number;
+  status: 'confirmed' | 'estimated';
+  note?: string;
+}
+
+export interface SubscriptionLifecycleDetails {
+  cancellationDeadline?: string;
+  accessEndsOn?: string;
+  noticeDays?: number;
+  billingTerm?: 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'custom';
+  prepaidNonRefundable?: boolean;
+  priceHistory?: SubscriptionPriceRevision[];
+}
+
 export interface RecurringTransaction {
   /** Evidence for an existing occurrence when its explicitly linked booked receipt disappears. */
   deletedReceiptIds?: Record<string, string>;
@@ -312,6 +329,8 @@ export interface RecurringTransaction {
   /** Keep this scheduled payment out of automatic date suggestions. */
   fixedPaymentDate?: boolean;
   incomeDetails?: ScheduledIncomeDetails;
+  /** Optional subscription lifecycle metadata & effective-dated price revisions (P4-07, A61, A62). */
+  subscriptionDetails?: SubscriptionLifecycleDetails;
   /** Optional explicit spending allowance semantics (P3-03 / P3-04). */
   spendingAllowance?: SpendingAllowanceConfig;
   id: string;

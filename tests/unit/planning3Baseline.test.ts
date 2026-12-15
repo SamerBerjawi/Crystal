@@ -110,7 +110,7 @@ test('PLN-14 / A49 older exposure stays visible without changing forecast cash',
   assert.equal(projection.events.some(event => event.occurrence?.invoiceId === 'old' || event.dueDate < '2026-12-01'), false);
 });
 
-test('PLN-18 / A58 one merchant prefix with two services yields separate candidates', { todo: 'P4-06' }, () => {
+test('PLN-18 / A58 one merchant prefix with two services yields separate candidates', () => {
   const txs: Transaction[] = [];
   for (const m of ['2026-08-05', '2026-09-05', '2026-10-05', '2026-11-05']) txs.push(tx({ date: m, merchant: 'APPLE BILL iCloud', amount: -2.99 }));
   for (const m of ['2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20']) txs.push(tx({ date: m, merchant: 'APPLE BILL TV', amount: -9.99 }));
@@ -118,7 +118,7 @@ test('PLN-18 / A58 one merchant prefix with two services yields separate candida
   assert.equal(found.length, 2, `found ${found.map(f => f.key).join(', ')}`);
 });
 
-test('PLN-19 / A60 pending, future and reversed rows are not settled subscription history', { todo: 'P4-06' }, () => {
+test('PLN-19 / A60 pending, future and reversed rows are not settled subscription history', () => {
   const txs = [
     tx({ date: '2026-10-01', merchant: 'Streamco', amount: -12, isPending: true }),
     tx({ date: '2026-11-01', merchant: 'Streamco', amount: -12, isReversed: true }),
@@ -128,7 +128,7 @@ test('PLN-19 / A60 pending, future and reversed rows are not settled subscriptio
   assert.equal(detectSubscriptions(txs, [], [], TODAY).length, 0);
 });
 
-test('PLN-20 / A59 a quarterly charge is detected', { todo: 'P4-06' }, () => {
+test('PLN-20 / A59 a quarterly charge is detected', () => {
   const txs = ['2026-03-10', '2026-06-10', '2026-09-10', '2026-12-07'].map(date => tx({ date, merchant: 'Domainhost', amount: -30 }));
   assert.equal(detectSubscriptions(txs, [], [], TODAY).length, 1);
 });

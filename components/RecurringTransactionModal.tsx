@@ -4,7 +4,7 @@ import { Amount } from './ui/Money';
 import ScheduledIncomeFields from './ScheduledIncomeFields';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import type { Account, BillPayment, Category, RecurrenceFrequency, RecurringTransaction, WeekendAdjustment, Transaction } from '../types';
+import type { Account, BillPayment, Category, RecurrenceFrequency, RecurringTransaction, SubscriptionPriceRevision, WeekendAdjustment, Transaction } from '../types';
 import { FREQUENCIES, LIQUID_ACCOUNT_TYPES, WEEKEND_ADJUSTMENTS } from '../constants';
 import { formatCurrency } from '../utils';
 import { draftFromBill, draftFromSeries, emptySeriesDraft, planSeries, type SeriesDraft } from '../utils/scheduleModel';
@@ -608,6 +608,125 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
                   onChange={trialEndsOn => update({ trialEndsOn })}
                   dateFormat={userDateFormat}
                 />
+                {draft.type === 'expense' && (
+                  <section aria-label="Subscription lifecycle and price changes" className="space-y-3 rounded-[var(--radius-md)] border border-line bg-inset/40 p-3">
+                    <span className="type-label text-ink">Subscription renewal &amp; price changes</span>
+                    <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1">
+                      <DateInput
+                        label="Cancellation deadline"
+                        value={draft.subscriptionDetails?.cancellationDeadline ?? ''}
+                        onChange={cancellationDeadline =>
+                          update({
+                            subscriptionDetails: {
+                              ...(draft.subscriptionDetails ?? {}),
+                              cancellationDeadline: cancellationDeadline || undefined,
+                            },
+                          })
+                        }
+                        dateFormat={userDateFormat}
+                      />
+                      <DateInput
+                        label="Access ends on"
+                        value={draft.subscriptionDetails?.accessEndsOn ?? ''}
+                        onChange={accessEndsOn =>
+                          update({
+                            subscriptionDetails: {
+                              ...(draft.subscriptionDetails ?? {}),
+                              accessEndsOn: accessEndsOn || undefined,
+                            },
+                          })
+                        }
+                        dateFormat={userDateFormat}
+                      />
+                    </div>
+                    <Switch
+                      isSelected={!!draft.subscriptionDetails?.prepaidNonRefundable}
+                      onChange={prepaidNonRefundable =>
+                        update({
+                          subscriptionDetails: {
+                            ...(draft.subscriptionDetails ?? {}),
+                            prepaidNonRefundable,
+                          },
+                        })
+                      }
+                    >
+                      Prepaid non-refundable term (no refund if cancelled mid-term)
+                    </Switch>
+                    <div className="space-y-2 border-t border-line/60 pt-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="type-caption font-medium text-ink">Effective-dated price changes</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon="add-01"
+                          onPress={() => {
+                            const nextRev: SubscriptionPriceRevision = {
+                              id: `rev-${Date.now()}`,
+                              effectiveDate: draft.startDate,
+                              amount: Number(draft.amount) || 0,
+                              status: 'confirmed',
+                            };
+                            update({
+                              subscriptionDetails: {
+                                ...(draft.subscriptionDetails ?? {}),
+                                priceHistory: [...(draft.subscriptionDetails?.priceHistory ?? []), nextRev],
+                              },
+                            });
+                          }}
+                        >
+                          Add price change
+                        </Button>
+                      </div>
+                      {(draft.subscriptionDetails?.priceHistory ?? []).map((rev, idx) => (
+                        <div key={rev.id} className="grid grid-cols-[1fr_100px_115px_auto] items-end gap-2 max-sm:grid-cols-1">
+                          <DateInput
+                            label="Effective from"
+                            value={rev.effectiveDate}
+                            onChange={effectiveDate => {
+                              const list = [...(draft.subscriptionDetails?.priceHistory ?? [])];
+                              list[idx] = { ...rev, effectiveDate };
+                              update({ subscriptionDetails: { ...(draft.subscriptionDetails ?? {}), priceHistory: list } });
+                            }}
+                            dateFormat={userDateFormat}
+                          />
+                          <TextInput
+                            label="New amount"
+                            inputMode="decimal"
+                            value={rev.amount ? String(rev.amount) : ''}
+                            onChange={val => {
+                              const list = [...(draft.subscriptionDetails?.priceHistory ?? [])];
+                              list[idx] = { ...rev, amount: Number(val) || 0 };
+                              update({ subscriptionDetails: { ...(draft.subscriptionDetails ?? {}), priceHistory: list } });
+                            }}
+                          />
+                          <Select
+                            label="Status"
+                            options={[
+                              { id: 'confirmed', label: 'Confirmed' },
+                              { id: 'estimated', label: 'Estimated' },
+                            ]}
+                            value={rev.status}
+                            onChange={status => {
+                              const list = [...(draft.subscriptionDetails?.priceHistory ?? [])];
+                              list[idx] = { ...rev, status: status as 'confirmed' | 'estimated' };
+                              update({ subscriptionDetails: { ...(draft.subscriptionDetails ?? {}), priceHistory: list } });
+                            }}
+                          />
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => {
+                              const list = (draft.subscriptionDetails?.priceHistory ?? []).filter((_, i) => i !== idx);
+                              update({ subscriptionDetails: { ...(draft.subscriptionDetails ?? {}), priceHistory: list.length ? list : undefined } });
+                            }}
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </>
             )}
           </>

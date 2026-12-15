@@ -30,6 +30,7 @@ import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import { subscriptionAudit } from '../utils/subscriptionAudit';
 import {
   cancelService,
+  cancelServiceAtPeriodEnd,
   detectSubscriptions,
   expiringCards,
   isDigitalOrService,
@@ -42,8 +43,12 @@ import {
   serviceStatus,
   serviceTotals,
   services,
+  simulateSubscriptionScenario,
+  subscriptionAccountSummary,
+  subscriptionCashProjection,
   type DetectedSubscription,
   type SubscriptionPriceChange,
+  type SubscriptionScenarioAction,
 } from '../utils/subscriptionsModel';
 import { cn } from '../lib/utils';
 
@@ -79,6 +84,8 @@ const Subscriptions: React.FC = () => {
   const [cardToEdit, setCardToEdit] = useState<Membership | null>(null);
   const [stopping, setStopping] = useState<RecurringTransaction | null>(null);
   const [deletingCard, setDeletingCard] = useState<Membership | null>(null);
+  const [scenarioActions, setScenarioActions] = useState<SubscriptionScenarioAction[]>([]);
+  const [scenarioTargetId, setScenarioTargetId] = useState<string>('');
 
   const detected = useMemo(
     () => detectSubscriptions(transactions, recurringTransactions, ignored, today),
@@ -112,8 +119,14 @@ const Subscriptions: React.FC = () => {
   const coming = useMemo(() => renewals(active, today, convert, 30, renewalOptions), [active, today, renewalOptions]);
   const saved = useMemo(() => savedByPausing(paused, convert), [paused]);
   const expiring = useMemo(() => expiringCards(memberships, today), [memberships, today]);
-  const changes = useMemo(() => priceChanges(active, transactions, ignored), [active, transactions, ignored]);
+  const changes = useMemo(() => priceChanges(active, transactions, ignored, today), [active, transactions, ignored, today]);
   const audit = useMemo(() => subscriptionAudit(active, transactions, today, convert, ignored), [active, transactions, today, ignored]);
+  const cashProjection = useMemo(() => subscriptionCashProjection(active, today, convert, renewalOptions), [active, today, renewalOptions]);
+  const byAccount = useMemo(() => subscriptionAccountSummary(active, accounts, today, convert, renewalOptions), [active, accounts, today, renewalOptions]);
+  const scenarioResult = useMemo(
+    () => (scenarioActions.length > 0 ? simulateSubscriptionScenario(active, today, convert, scenarioActions, renewalOptions) : null),
+    [active, today, scenarioActions, renewalOptions],
+  );
 
   // Category breakdown for active subscriptions
   const categoryBreakdown = useMemo(() => {
@@ -231,13 +244,20 @@ const Subscriptions: React.FC = () => {
   };
 
   const cancel = (service: RecurringTransaction) => {
-    saveRecurringTransaction(cancelService(service, today));
-    toast.success(`${service.merchant || service.description} marked as cancelled`, {
-      action: {
-        label: 'Undo',
-        onClick: () => saveRecurringTransaction({ ...service, endDate: undefined }),
+    const isPrepaid = !!service.subscriptionDetails?.prepaidNonRefundable || service.frequency === 'yearly';
+    const next = isPrepaid ? cancelServiceAtPeriodEnd(service, today) : cancelService(service, today);
+    saveRecurringTransaction(next);
+    toast.success(
+      isPrepaid
+        ? `${service.merchant || service.description} marked non-renewing (access retained until period end; no refund assumed)`
+        : `${service.merchant || service.description} marked as cancelled`,
+      {
+        action: {
+          label: 'Undo',
+          onClick: () => saveRecurringTransaction({ ...service, endDate: service.endDate, subscriptionDetails: service.subscriptionDetails }),
+        },
       },
-    });
+    );
   };
 
   const handleUpdatePrice = (change: SubscriptionPriceChange) => {
@@ -328,6 +348,107 @@ const Subscriptions: React.FC = () => {
 
           {/* 2. Renewal Timeline (Horizon view) */}
           <RenewalTimeline items={coming} today={today} isPhone={isPhone} onOpen={item => (item.occurrence ? setDetailItem(item.occurrence) : openForm(item.service))} />
+
+          {/* 2b. Dated Cash Projection & What-if Scenario Planner (P4-08) */}
+          {active.length > 0 && (
+            <section aria-label="Projected charges and what-if planner" className="surface-card rounded-[var(--radius-xl)] border border-line p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="type-card-title text-ink font-semibold">Projected charges &amp; what-if planner</h2>
+                  <p className="type-caption text-muted mt-0.5">
+                    Actual scheduled renewals across 30, 90, and 365 days vs normalized monthly equivalent.
+                  </p>
+                </div>
+                {byAccount.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {byAccount.slice(0, 4).map(row => (
+                      <Badge key={row.accountId} tone="neutral">
+                        {row.accountName}: <Amount value={row.charges365d} currency={getMainCurrency()} />/yr
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl border border-line/60 bg-inset/70 p-3">
+                  <span className="type-caption block text-[11px] font-semibold uppercase tracking-wider text-muted">Next 30 days (dated)</span>
+                  <span className="type-figure-lg mt-0.5 block text-ink"><Amount value={cashProjection.charges30d} currency={getMainCurrency()} /></span>
+                </div>
+                <div className="rounded-xl border border-line/60 bg-inset/70 p-3">
+                  <span className="type-caption block text-[11px] font-semibold uppercase tracking-wider text-muted">Next 90 days (dated)</span>
+                  <span className="type-figure-lg mt-0.5 block text-ink"><Amount value={cashProjection.charges90d} currency={getMainCurrency()} /></span>
+                </div>
+                <div className="rounded-xl border border-line/60 bg-inset/70 p-3">
+                  <span className="type-caption block text-[11px] font-semibold uppercase tracking-wider text-muted">Next 365 days (dated)</span>
+                  <span className="type-figure-lg mt-0.5 block text-ink"><Amount value={cashProjection.charges365d} currency={getMainCurrency()} /></span>
+                </div>
+                <div className="rounded-xl border border-line/60 bg-inset/70 p-3">
+                  <span className="type-caption block text-[11px] font-semibold uppercase tracking-wider text-muted">Monthly average equiv.</span>
+                  <span className="type-figure-lg mt-0.5 block text-ink"><Amount value={cashProjection.monthlyEquivalent} currency={getMainCurrency()} /></span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-line/60 pt-3">
+                <select
+                  aria-label="Choose subscription for what-if scenario"
+                  value={scenarioTargetId || active[0]?.id || ''}
+                  onChange={e => setScenarioTargetId(e.target.value)}
+                  className={cn(controlStyles, 'h-9 text-xs px-2.5')}
+                >
+                  {active.map(s => (
+                    <option key={s.id} value={s.id}>{s.merchant || s.description}</option>
+                  ))}
+                </select>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
+                    const id = scenarioTargetId || active[0]?.id;
+                    if (!id) return;
+                    setScenarioActions(prev => [...prev.filter(a => a.serviceId !== id), { serviceId: id, kind: 'cancel' }]);
+                  }}
+                >
+                  Simulate cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
+                    const id = scenarioTargetId || active[0]?.id;
+                    const s = active.find(x => x.id === id);
+                    if (!s) return;
+                    setScenarioActions(prev => [...prev.filter(a => a.serviceId !== s.id), { serviceId: s.id, kind: 'downgrade', newAmount: round2(s.amount * 0.5) }]);
+                  }}
+                >
+                  Simulate 50% downgrade
+                </Button>
+                {scenarioActions.length > 0 && (
+                  <Button size="sm" variant="ghost" onPress={() => setScenarioActions([])}>
+                    Clear what-if
+                  </Button>
+                )}
+              </div>
+
+              {scenarioResult && (
+                <div className="rounded-[var(--radius-md)] border border-line bg-inset/60 p-3 text-xs space-y-1">
+                  <p className="type-body-strong text-ink">
+                    What-if comparison ({scenarioActions.length} simulated {scenarioActions.length === 1 ? 'change' : 'changes'} — not applied)
+                  </p>
+                  <p className="type-caption text-muted">
+                    30d saved: <span className="font-semibold text-ink"><Amount value={scenarioResult.datedCashSaved30d} currency={getMainCurrency()} /></span>
+                    {' · '}90d saved: <span className="font-semibold text-ink"><Amount value={scenarioResult.datedCashSaved90d} currency={getMainCurrency()} /></span>
+                    {' · '}365d saved: <span className="font-semibold text-ink"><Amount value={scenarioResult.datedCashSaved365d} currency={getMainCurrency()} /></span>
+                  </p>
+                  {scenarioResult.prepaidNoticeCount > 0 && (
+                    <p className="type-caption text-attention-text">
+                      Includes prepaid/annual subscription(s): already-paid cycles assume no mid-term refund; savings start at next renewal.
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* 3. Category Spend Breakdown Strip */}
           {active.length > 0 && categoryBreakdown.categories.length > 1 && (
