@@ -1297,6 +1297,16 @@ export interface ScraperConfig {
   options: ScraperOptions;
 }
 
+export interface DebtContractTerms {
+  effectiveRateChanges?: { effectiveMonth: number; newRate: number }[];
+  paymentHolidays?: number[];
+  balloonAmount?: number;
+  balloonMonth?: number;
+  earlyRepaymentFeePct?: number;
+  earlyRepaymentFeeFlat?: number;
+  payoffCutoffMonths?: number;
+}
+
 /** What you set yourself in the debt payoff planner: extra monthly payment, lump sum, active strategy, excluded debts, and rate/payment overrides. */
 export interface DebtPlanSettings {
   extra?: number;
@@ -1304,6 +1314,12 @@ export interface DebtPlanSettings {
   strategy?: 'avalanche' | 'snowball' | 'minimums';
   excludedIds?: string[];
   overrides?: Record<string, { rate?: number; payment?: number }>;
+  /** Optional Phase 6 contract & advanced strategy preferences (strictly additive). */
+  fundingAccountId?: string;
+  periodicLumpAmount?: number;
+  periodicLumpEveryMonths?: number;
+  targetPayoffMonths?: number;
+  contracts?: Record<string, DebtContractTerms>;
 }
 
 export interface ScheduledPayment {

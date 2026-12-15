@@ -1,4 +1,5 @@
 import { safeMultiply, round2 } from '../utils';
+import type { Account } from '../types';
 
 /*
  * Debt payoff plans: how long, and how much interest, under three ways of paying the same money.
@@ -21,6 +22,17 @@ export interface DebtInput {
   rate: number;
   /** What is paid each month, at least. */
   minimum: number;
+}
+
+export interface PlanDebt extends DebtInput {
+  type: Account['type'];
+  /** Loans bring their rate and payment from the schedule; other debts need them from you. */
+  needsDetails: boolean;
+  nativePayment: number;
+  /** Whether the user temporarily excluded this debt (e.g., a credit card paid in full monthly). */
+  excluded?: boolean;
+  /** Whether a manual rate or payment override is active in settings. */
+  hasOverride?: boolean;
 }
 
 export type Strategy = 'avalanche' | 'snowball' | 'minimums';

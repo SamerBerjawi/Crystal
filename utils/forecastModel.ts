@@ -239,6 +239,7 @@ export interface ProjectInput {
   goalOrder?: readonly string[];
   globalCushion?: number;
   cushionPolicy?: ReserveCushionPolicy;
+  suppressDebtAccountIds?: readonly string[];
 }
 
 /** The projection (E-01…E-05, F-08, F-10, FIX-005, FIX-006). */
@@ -457,8 +458,13 @@ export const projectBalances = (input: ProjectInput): Projection => {
   const overdueLookback = iso(addDays(today, -overdueLookbackDays));
   const excludedOverdueOccurrences: Occurrence[] = [];
   const missingCommitmentAccounts = new Set<string>();
+  const suppressedDebtSet = input.suppressDebtAccountIds?.length ? new Set(input.suppressDebtAccountIds) : null;
   for (const o of occurrences) {
     if (!isOpen(o)) continue;
+    if (suppressedDebtSet && (o.source === 'loan' || o.source === 'card')) {
+      const targetDebtAcc = o.series ? owningAccountId(o.series) : o.toAccountId;
+      if (targetDebtAcc && suppressedDebtSet.has(targetDebtAcc)) continue;
+    }
     if (o.allowanceState?.closedPeriod) continue;
     const isAllowance = !!(o.series && isSpendingAllowance(o.series));
     if (assumptions.excludeSpendingAllowances && isAllowance) continue;
@@ -552,6 +558,10 @@ export const projectBalances = (input: ProjectInput): Projection => {
   const scheduledLinkKeys = new Set<string>();
   for (const o of occurrences) {
     if (!isOpen(o)) continue;
+    if (suppressedDebtSet && (o.source === 'loan' || o.source === 'card')) {
+      const targetDebtAcc = o.series ? owningAccountId(o.series) : o.toAccountId;
+      if (targetDebtAcc && suppressedDebtSet.has(targetDebtAcc)) continue;
+    }
     if (o.source === 'bill') scheduledLinkKeys.add(`bill:${o.sourceId}`);
     if (o.source === 'recurring') scheduledLinkKeys.add(`recurring:${o.sourceId}`);
     if (o.invoiceId) scheduledLinkKeys.add(`invoice:${o.invoiceId}`);
@@ -1381,6 +1391,7 @@ export interface ForecastOptions {
   goalOrder?: readonly string[];
   globalCushion?: number;
   cushionPolicy?: ReserveCushionPolicy;
+  suppressDebtAccountIds?: readonly string[];
 }
 
 /** The one way a forecast is worked out from saved data, so Overview and Forecast can't disagree. */
@@ -1438,6 +1449,7 @@ export const forecastFromData = (
     goalOrder: options?.goalOrder,
     globalCushion: options?.globalCushion,
     cushionPolicy: options?.cushionPolicy,
+    suppressDebtAccountIds: options?.suppressDebtAccountIds,
   });
   projection.goalReceiptClaims = schedule.usedTxIds;
   const selectedIds = new Set(selected.map(account => account.id));
