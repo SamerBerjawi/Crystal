@@ -2,7 +2,6 @@ import type { Account, Currency, Membership, RecurrenceFrequency, RecurringTrans
 import { advanceRecurrenceDate, convertCurrency, parseLocalDate, round2, safeAdd, toLocalISOString } from '../utils';
 import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
 import { addDays, buildOccurrences, isOpen, iso, monthlyEquivalent, type Converter, type Occurrence } from './scheduleModel';
-import { isSpendingAllowance } from './spendingAllowances';
 
 /*
  * Subscriptions model: spotting subscriptions in your transactions, and the figures on the page.
@@ -284,7 +283,7 @@ export const serviceStatus = (rt: Pick<RecurringTransaction, 'pausedAt' | 'endDa
 
 /** Recurring payments you've added yourself (excluding spending allowances), soonest first. */
 export const services = (recurring: RecurringTransaction[]) => recurring
-  .filter(rt => rt.type === 'expense' && !rt.isSynthetic && !isSpendingAllowance(rt))
+  .filter(rt => rt.type === 'expense' && !rt.isSynthetic)
   .sort((a, b) => (a.nextDueDate < b.nextDueDate ? -1 : 1));
 
 export const pauseService = (rt: RecurringTransaction, today: Date): RecurringTransaction => ({ ...rt, pausedAt: iso(today) });

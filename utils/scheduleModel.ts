@@ -15,12 +15,6 @@ import {
 import { collectCreditCardAllocations } from './creditCardModel';
 import { ASSET_TYPES } from '../constants';
 import { overrideConflicts, type SourceValues } from './occurrenceOverrides';
-import {
-  effectiveAllowanceAmount,
-  isSpendingAllowance,
-  reconcileSpendingAllowances,
-  type AllowanceOccurrenceState,
-} from './spendingAllowances';
 
 /*
  * Schedule model. One occurrence engine for recurring
@@ -80,8 +74,6 @@ export interface Occurrence {
   suppressed?: boolean;
   /** Resolved by hand without ledger evidence: closed, but no cash moved. */
   manualResolution?: boolean;
-  /** Explicit spending allowance reconciliation state for this interval (P3-03, P3-04). */
-  allowanceState?: AllowanceOccurrenceState;
 }
 
 export interface OccurrenceInput {
@@ -218,9 +210,7 @@ const expandSeries = (rt: RecurringTransaction, fromStr: string, toStr: string, 
     const override = overrides.get(`${rt.id}|${raw}`);
     const scheduledDate = adjustDateForWeekend(raw, rt.weekendAdjustment, rt.nonBusinessDates);
     const date = override?.date || scheduledDate;
-    const baseAmount = isSpendingAllowance(rt)
-      ? effectiveAllowanceAmount(rt, raw)
-      : effectiveSeriesAmountForDate(rt, raw);
+    const baseAmount = effectiveSeriesAmountForDate(rt, raw);
     if (date >= fromStr && date <= toStr) {
       result.push({
         originalDate: raw,
@@ -736,7 +726,7 @@ export const matchPaidDetailed = (
     // If an occurrence had a partially allocated explicit link, do not blindly full-match an unrelated heuristic tx unless exact remaining amount.
     const rt = series.get(o.sourceId);
     const effType = o.type ?? rt?.type;
-    return effType !== 'transfer' && !isSpendingAllowance(rt);
+    return effType !== 'transfer';
   });
 
   for (const o of remainingNonTransfer) {
@@ -1008,20 +998,7 @@ export const buildOccurrencesWithClaims = (input: OccurrenceInput) => {
     }
   }
 
-  reconcileSpendingAllowances(
-    out,
-    transactions,
-    accounts,
-    input.categories ?? [],
-    new Set([...preAllocatedTxIds, ...invoiceOwnedIds, ...usedTxIds]),
-    todayStr,
-  );
   const allClaimedTxIds = new Set(usedTxIds);
-  for (const o of out) {
-    if (o.allowanceState?.mode === 'auto') {
-      for (const txId of o.allowanceState.evidenceTxIds) allClaimedTxIds.add(txId);
-    }
-  }
   // A late payment still inside its grace period is `today`, not `overdue`, but it must stay listed.
   // Unpaid one-time bills are always listed (unless matched as paid before rangeFrom).
   const kept = out.filter(o => {

@@ -4,12 +4,9 @@ import type { Account, BillPayment, Budget, Category, FinancialGoal, RecurringTr
 import { NO_ASSUMPTIONS, accountingBridge, forecastFromData } from '../../utils/forecastModel';
 import {
   aggregateForecastBuckets,
-  assumptionsForMode,
   buildForecastWaterfall,
-  computeCommandDiagnostics,
 } from '../../utils/forecastCommandModel';
 import { annualHorizonEnd, buildAnnualPlan, type AnnualDraftIntention } from '../../utils/annualPlanner';
-import { computeAccountLiquidity } from '../../utils/forecastLiquidity';
 import type { Trip } from '../../utils/trips';
 import { makeConverter } from '../../utils/scheduleModel';
 
@@ -26,89 +23,6 @@ const CATEGORIES: Category[] = [
   { id: 'cat-groceries', name: 'Groceries', classification: 'expense', icon: 'shopping-cart-01', color: '#000', subCategories: [] },
   { id: 'cat-salary', name: 'Salary', classification: 'income', icon: 'wallet-01', color: '#000', subCategories: [] },
 ];
-
-test('P5-01 & A69: Forecast modes (Committed/Expected/Conservative) isolate allowances & conditional inflows, and Budgets never affect cash', () => {
-  const accounts = makeAccounts();
-  const recurring: RecurringTransaction[] = [
-    {
-      id: 'rt-salary',
-      description: 'Monthly Salary',
-      amount: 3000,
-      type: 'income',
-      currency: 'EUR',
-      category: 'Salary',
-      accountId: 'chk',
-      frequency: 'monthly',
-      startDate: '2026-03-25',
-      nextDueDate: '2026-03-25',
-      dueDateOfMonth: 25,
-      weekendAdjustment: 'on',
-    },
-    {
-      id: 'rt-bonus',
-      description: 'Conditional Quarterly Bonus',
-      amount: 1500,
-      type: 'income',
-      currency: 'EUR',
-      category: 'Salary',
-      accountId: 'chk',
-      frequency: 'monthly',
-      startDate: '2026-03-20',
-      nextDueDate: '2026-03-20',
-      dueDateOfMonth: 20,
-      weekendAdjustment: 'on',
-      incomeDetails: { kind: 'bonus', conditional: true },
-    },
-    {
-      id: 'rt-groceries',
-      description: 'Weekly Groceries Allowance',
-      amount: 100,
-      type: 'expense',
-      currency: 'EUR',
-      category: 'Groceries',
-      accountId: 'chk',
-      frequency: 'weekly',
-      startDate: '2026-03-04',
-      nextDueDate: '2026-03-04',
-      weekendAdjustment: 'on',
-      spendingAllowance: { kind: 'allowance', mode: 'manual' },
-    },
-  ];
-  const bills: BillPayment[] = [
-    { id: 'bill-rent', description: 'Rent', amount: -1200, type: 'payment', currency: 'EUR', dueDate: '2026-03-10', status: 'unpaid', accountId: 'chk' },
-    { id: 'bill-xfer', description: 'Save transfer', amount: -400, type: 'transfer', currency: 'EUR', dueDate: '2026-03-26', status: 'unpaid', accountId: 'chk', toAccountId: 'sav' },
-  ];
-
-  const end = new Date(2026, 2, 31);
-  const run = (assumptions = NO_ASSUMPTIONS) => forecastFromData(
-    { recurring, overrides: [], bills, invoices: [], categories: CATEGORIES, accounts, transactions: [] },
-    accounts, [], [], today, end, convert, assumptions,
-  );
-
-  const expected = run(assumptionsForMode('expected'));
-  const committed = run(assumptionsForMode('committed'));
-  const conservative = run(assumptionsForMode('conservative'));
-
-  // Expected includes Bonus (+1500) + Salary (+3000) - Rent (-1200) - 4×Weekly groceries (-400).
-  assert.equal(expected.events.some(e => e.certainty === 'conditional'), true);
-  assert.equal(expected.events.some(e => e.certainty === 'estimated'), true);
-
-  // Committed excludes both conditional bonus and spending allowance!
-  assert.equal(committed.events.some(e => e.certainty === 'conditional'), false);
-  assert.equal(committed.events.some(e => e.certainty === 'estimated'), false);
-
-  // Conservative (A69) excludes conditional bonus and stresses explicit allowances (+10%) while keeping expected unchanged.
-  assert.equal(conservative.events.some(e => e.certainty === 'conditional'), false);
-  const allowanceEventCons = conservative.events.find(e => e.certainty === 'estimated');
-  const allowanceEventExp = expected.events.find(e => e.certainty === 'estimated');
-  assert.ok(allowanceEventCons && allowanceEventExp);
-  assert.ok(Math.abs(allowanceEventCons.amount) > Math.abs(allowanceEventExp.amount));
-
-  const liquidity = computeAccountLiquidity({ projection: conservative, accounts, convert, globalCushion: 200 });
-  const diag = computeCommandDiagnostics(conservative, expected, liquidity);
-  assert.equal(diag.excludedConditionalCount, 1);
-  assert.equal(diag.excludedConditionalTotal, 1500);
-});
 
 test('P5-02 & A71: Monthly chart aggregation retains intra-period low and waterfall reconciles cash vs valuation & reserves', () => {
   const accounts = makeAccounts().slice(0, 2); // chk (2000) + sav (5000)

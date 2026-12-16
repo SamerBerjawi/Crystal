@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import type { FinancialGoal } from '../types';
 import { convertToMain, parseLocalDate, getMainCurrency } from '../utils';
-import { GOAL_KIND_LABELS, GOAL_PRIORITY_LABELS, goalCardView, goalLifecycleState, planLine, type GoalCardView, type PlanLine } from '../utils/goalsModel';
-import type { GoalReserveAllocation } from '../utils/goalReserves';
+import { goalCardView, planLine, type GoalCardView, type PlanLine } from '../utils/goalsModel';
 import { cn } from '../lib/utils';
 import { Button, IconButton } from './ui/Actions';
 import { Badge, ProgressRing } from './ui/Display';
@@ -65,8 +64,6 @@ interface GoalCardProps {
   onAddItem: (bucketId: string) => void;
   /** Numerical priority ranking (#1, #2, etc.) */
   priorityRank?: number;
-  /** Optional reconciled virtual reserve allocation (P4-03). */
-  reserveAllocation?: GoalReserveAllocation;
   /** Handles shown in reorder mode. */
   reorder?: React.ReactNode;
 }
@@ -102,10 +99,9 @@ const ItemRow: React.FC<{ item: FinancialGoal; today: Date; card: GoalCardProps 
 
 /** A goal as Rivolo draws it: ring, three figures, and what a month gets you (D-042). Buckets expand. */
 const GoalCard: React.FC<GoalCardProps> = props => {
-  const { goal, items, isIncluded, today, onToggleIncluded, onEdit, reorder, reserveAllocation } = props;
+  const { goal, items, isIncluded, today, onToggleIncluded, onEdit, reorder } = props;
   const [isOpen, setOpen] = useState(false);
   const view = goalCardView(goal, items, today, convertToMain);
-  const lifecycle = goal.isBucket ? null : goalLifecycleState(goal);
   const status = GOAL_STATUS[view.status];
   const line = planLine(goal, view, today, convertToMain);
   const months = monthsLeft(view.date, today);
@@ -132,19 +128,12 @@ const GoalCard: React.FC<GoalCardProps> = props => {
           <p className="type-caption text-muted">
             {goal.isBucket
               ? `${items.length} ${items.length === 1 ? 'item' : 'items'}`
-              : `${view.date ? `By ${shortDate(view.date)}` : 'Ongoing'}${lifecycle && goal.goalKind ? ` · ${GOAL_KIND_LABELS[lifecycle.kind]}` : ''}`}
+              : (view.date ? `By ${shortDate(view.date)}` : 'Ongoing')}
           </p>
         </div>
         {reorder ?? (
           <div className="flex shrink-0 flex-col items-end gap-1">
-            <Badge tone={status.tone}>
-              {lifecycle && lifecycle.fundingStatus === 'funded' && lifecycle.expenseStatus === 'unpaid'
-                ? 'Funded · awaiting payment'
-                : status.label}
-            </Badge>
-            {goal.priority && goal.priority !== 'protected' && (
-              <Badge tone="neutral">{GOAL_PRIORITY_LABELS[goal.priority]}</Badge>
-            )}
+            <Badge tone={status.tone}>{status.label}</Badge>
           </div>
         )}
       </header>
@@ -169,22 +158,6 @@ const GoalCard: React.FC<GoalCardProps> = props => {
         <Icon name={planIsGood(line) ? 'check' : 'info'} size={18} className="mt-0.5 shrink-0 text-muted" />
         <span><PlanText line={line} /></span>
       </p>
-
-      {reserveAllocation && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] bg-inset/70 px-3 py-2">
-          <span className="type-caption text-muted">
-            Virtual reserve{' '}
-            <span className="font-semibold text-ink">
-              <Amount value={reserveAllocation.allocated} currency={getMainCurrency()} />
-            </span>
-          </span>
-          {reserveAllocation.shortfall > 0.005 && (
-            <Badge tone="attention">
-              Short <Amount value={reserveAllocation.shortfall} currency={getMainCurrency()} />
-            </Badge>
-          )}
-        </div>
-      )}
 
       {goal.milestones && goal.milestones.length > 0 && (
         <div className="rounded-[var(--radius-md)] border border-line/70 px-3 py-2">

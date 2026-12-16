@@ -1,6 +1,5 @@
 import { useLocalDate } from '../hooks/useLocalDay';
 import React, { useDeferredValue, useMemo, useState } from 'react';
-import { toast } from 'sonner';
 import { toLocalISOString, getMainCurrency, round2 } from '../utils';
 import { balanceHistory, defaultFireAccounts, monthlyCashflow, trailingSavings } from '../utils/fireModel';
 import {
@@ -8,12 +7,11 @@ import {
   type FireDisplayBasis, type FireScenarioMode, type FireSettings, type PlanEvent,
 } from '../utils/fireCone';
 import {
-  buildFireForecastScenario, collectDeduplicatedFireEvents, compareFireScenarios,
+  collectDeduplicatedFireEvents, compareFireScenarios,
   computeFireCashInputs, computeFireSensitivityMatrix, projectFanDisplayBasis,
 } from '../utils/firePlanning3';
 import { forecastFromData, forecastScopeAccounts, isForecastCashAccount, NO_ASSUMPTIONS, rangeEnd } from '../utils/forecastModel';
 import { makeConverter } from '../utils/scheduleModel';
-import { computeScenarioBaselineRevision } from '../utils/scenarioStudio';
 import { useAccountSelector, useInvoicesContext, usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { useInsightsView } from '../contexts/InsightsViewContext';
@@ -109,7 +107,7 @@ const FirePage: React.FC = () => {
   const transactions = useTransactionSelector(t => t);
   const { expenseCategories } = useCategoryContext();
   const { financialGoals, goalOrder, lifeEvents } = useGoalsContext();
-  const { recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides, saveForecastScenario } = useScheduleContext();
+  const { recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
   const { invoices } = useInvoicesContext();
   const { activeGoalIds } = useInsightsView();
   const { preferences, setPreferences } = usePreferencesContext();
@@ -136,9 +134,9 @@ const FirePage: React.FC = () => {
     () => forecastFromData(
       { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: billsAndPayments, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
       scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, NO_ASSUMPTIONS,
-      { goalOrder, globalCushion: cushion, cushionPolicy: preferences.goalReserveCushionPolicy },
+      { goalOrder, globalCushion: cushion },
     ),
-    [recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, goalOrder, cushion, preferences.goalReserveCushionPolicy],
+    [recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, goalOrder, cushion],
   );
 
   const investableSharePct = tweak.investableSharePct ?? 100;
@@ -291,28 +289,6 @@ const FirePage: React.FC = () => {
     set({ events: [...rawEvents, ...added].sort((a, b) => a.date.localeCompare(b.date)) });
   };
 
-  const saveFireToForecastScenario = () => {
-    const baselineRevision = computeScenarioBaselineRevision({
-      accounts,
-      recurringTransactions,
-      recurringTransactionOverrides,
-      billsAndPayments,
-      financialGoals,
-      activeGoalIds,
-      rates: preferences.conversionRates,
-    });
-    const draft = buildFireForecastScenario({
-      name: `FIRE: ${fireMode} (${displayBasis})`,
-      baselineRevision,
-      monthlyContribution: saving,
-      fundingAccountId: cashAccounts.find(a => a.isPrimary)?.id ?? cashAccounts[0]?.id ?? '',
-      events,
-      today,
-    });
-    const saved = saveForecastScenario(draft);
-    toast.success(`Saved "${saved.name}" to Forecast Scenarios (ledger untouched)`);
-  };
-
   if (defaultCounted.length === 0) {
     return (
       <div className="space-y-6 pb-8">
@@ -373,9 +349,6 @@ const FirePage: React.FC = () => {
               activeId={displayBasis}
               onChange={id => set({ displayBasis: id as FireDisplayBasis })}
             />
-            <Button size="sm" variant="primary" icon="add-01" onPress={saveFireToForecastScenario}>
-              Save to Forecast
-            </Button>
           </div>
         }
       />

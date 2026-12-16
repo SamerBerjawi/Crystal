@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { parseLocalDate, round2, safeAdd } from '../utils';
 import type { FinancialGoal, Transaction } from '../types';
 import type { GoalProgress } from '../utils/goalContributions';
-import { goalLifecycleState, isVirtualReserveGoal } from '../utils/goalReserves';
 import { parseAmountInput } from '../utils/scheduleModel';
 import { Button } from './ui/Actions';
 import { AmountInput } from './ui/Fields';
@@ -14,39 +13,25 @@ interface Props {
   goal: FinancialGoal;
   progress: GoalProgress;
   candidates: Transaction[];
-  expenseCandidates?: Transaction[];
-  linkedExpenses?: Transaction[];
   onSave: (goal: FinancialGoal) => void;
   onClose: () => void;
 }
 
 const ledgerDate = (tx: Transaction) => parseLocalDate(tx.date.slice(0, 10)).toLocaleDateString();
 
-export default function GoalContributionDialog({ goal, progress, candidates, expenseCandidates = [], linkedExpenses = [], onSave, onClose }: Props) {
+export default function GoalContributionDialog({ goal, progress, candidates, onSave, onClose }: Props) {
   const [manualAmount, setManualAmount] = useState(goal.monthlyContribution ? String(goal.monthlyContribution) : '');
   const [transactionId, setTransactionId] = useState('');
-  const [expenseTxId, setExpenseTxId] = useState('');
   const [manualOverlap, setManualOverlap] = useState('');
   const [error, setError] = useState('');
   const selected = candidates.find(tx => tx.id === transactionId);
-  const selectedExpense = expenseCandidates.find(tx => tx.id === expenseTxId);
   const money = (amount: number) => <Amount value={amount} currency={goal.currency} />;
-  const lifecycle = goalLifecycleState(goal);
-  const isExpenseLifecycle = lifecycle.kind === 'expense-milestone' || lifecycle.kind === 'project' || isVirtualReserveGoal(goal);
   const recordManual = () => {
     const amount = parseAmountInput(manualAmount);
     if (!Number.isFinite(amount) || round2(amount) <= 0) { setError('Enter a positive contribution amount.'); return; }
     const currentAmount = round2(safeAdd(goal.currentAmount ?? 0, amount));
-    const shouldAutoComplete = lifecycle.kind !== 'expense-milestone' && lifecycle.kind !== 'project';
-    onSave({ ...goal, currentAmount, completed: shouldAutoComplete && currentAmount >= goal.amount ? true : goal.completed });
+    onSave({ ...goal, currentAmount, completed: currentAmount >= goal.amount ? true : goal.completed });
     setManualAmount('');
-    setError('');
-  };
-  const linkExpense = () => {
-    if (!selectedExpense) return;
-    const nextIds = [...new Set([...(goal.expenseTransactionIds ?? []), selectedExpense.id])];
-    onSave({ ...goal, expenseTransactionIds: nextIds });
-    setExpenseTxId('');
     setError('');
   };
   const linkReceipt = () => {
@@ -124,42 +109,6 @@ export default function GoalContributionDialog({ goal, progress, candidates, exp
           <Button variant="secondary" onPress={recordManual}>Add manual contribution</Button>
         </section>
 
-        {isExpenseLifecycle && (
-          <section className="space-y-3 border-t border-line pt-4" aria-label="Reserved expense settlement">
-            <h3 className="type-body-strong">Reserved expense spending (releases virtual reserve)</h3>
-            <p className="type-caption text-muted">Link the actual booked purchase so cash and virtual reserve are consumed once, without double counting.</p>
-            {expenseCandidates.length ? (
-              <>
-                <Select
-                  label="Booked expense transaction"
-                  value={expenseTxId || null}
-                  options={expenseCandidates.map(tx => ({ id: tx.id, label: `${tx.merchant || tx.description} · ${ledgerDate(tx)}`, description: new Intl.NumberFormat(undefined, { style: 'currency', currency: tx.currency }).format(Math.abs(tx.amount)) }))}
-                  onChange={id => setExpenseTxId(id)}
-                  placeholder="Choose an expense"
-                />
-                <Button variant="secondary" isDisabled={!selectedExpense} onPress={linkExpense}>Link spent expense</Button>
-              </>
-            ) : (
-              <p className="type-caption text-muted">No unlinked same-currency booked expenses match yet.</p>
-            )}
-            {linkedExpenses.length > 0 && (
-              <ul className="divide-y divide-line">
-                {linkedExpenses.map(tx => (
-                  <li key={tx.id} className="flex items-center justify-between gap-2 py-2">
-                    <span className="type-caption text-ink">{tx.merchant || tx.description} · {ledgerDate(tx)} · {money(Math.abs(tx.amount))}</span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onPress={() => onSave({ ...goal, expenseTransactionIds: (goal.expenseTransactionIds ?? []).filter(id => id !== tx.id) })}
-                    >
-                      Unlink
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
         {error && <p role="alert" className="type-caption text-money-out">{error}</p>}
       </div>
     </Dialog>

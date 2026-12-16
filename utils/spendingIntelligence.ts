@@ -19,7 +19,6 @@ import {
   type Convert,
   type Month,
 } from './budgetModel';
-import { isSpendingAllowance } from './spendingAllowances';
 
 /*
  * Planning 3.0 Historical Spending Intelligence (P3-05).
@@ -242,7 +241,7 @@ export const analyzeCategorySpending = (options: AnalyzeSpendingOptions): Catego
   const splitParents = collectSplitParentIds(transactions);
   const reversedIds = collectReversedTransactionIds(transactions);
   const fixedRecurringIds = new Set(
-    recurringTransactions.filter(rt => !isSpendingAllowance(rt)).map(rt => rt.id),
+    recurringTransactions.map(rt => rt.id),
   );
   const linkedBillTxIds = collectLinkedBillTxIds(billsAndPayments);
 
@@ -524,7 +523,7 @@ export const suggestSpendingAllowances = (
   dismissedIds: readonly string[] = [],
 ): WeeklyAllowanceSuggestion[] => {
   const dismissed = new Set(dismissedIds);
-  const existingAllowances = recurringTransactions.filter(rt => isSpendingAllowance(rt) && !rt.pausedAt && !rt.isSkipped);
+  const existingAllowances: RecurringTransaction[] = [];
   const fallbackAccount = accounts.find(a => a.status !== 'closed' && a.isPrimary)
     ?? accounts.find(a => a.status !== 'closed' && BUDGET_ACCOUNT_TYPES.includes(a.type));
 
@@ -592,11 +591,9 @@ export const forecastAllowanceCoverage = (
   transactions: Transaction[],
   accounts: Account[],
 ): ForecastAllowanceCoverage => {
-  const activeAllowances = recurringTransactions.filter(rt =>
-    isSpendingAllowance(rt) && !rt.pausedAt && !rt.isSkipped,
-  );
+  const activeAllowances: RecurringTransaction[] = [];
   const eligibleAccounts = budgetAccountIds(accounts);
-  const fixedRecurringIds = new Set(recurringTransactions.filter(rt => !isSpendingAllowance(rt)).map(rt => rt.id));
+  const fixedRecurringIds = new Set(recurringTransactions.map(rt => rt.id));
   const reversedIds = collectReversedTransactionIds(transactions);
   const splitParents = collectSplitParentIds(transactions);
   const variableCategories = new Set<string>();

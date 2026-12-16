@@ -6,13 +6,11 @@ import { comparePlans, type PlanResult, type Strategy } from '../../utils/debtPl
 import { debtsFromAccounts, type PlanDebt } from '../../utils/debtPlanInputs';
 import {
   buildContractAwareDebts,
-  buildDebtForecastScenario,
   integrateDebtPlanWithForecast,
   simulateAdvancedDebtPlan,
   type ContractAwareDebt,
   type ExtendedDebtStrategy,
 } from '../../utils/debtCashFlow';
-import { computeScenarioBaselineRevision } from '../../utils/scenarioStudio';
 import { forecastFromData, forecastScopeAccounts, isForecastCashAccount, NO_ASSUMPTIONS, rangeEnd } from '../../utils/forecastModel';
 import { makeConverter } from '../../utils/scheduleModel';
 import { currencySign, formatCurrency, getMainCurrency, round2 } from '../../utils';
@@ -436,7 +434,7 @@ const DebtRow: React.FC<{
 const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transaction[] }> = ({ accounts, transactions }) => {
   const isPrivate = useContext(PrivacyContext);
   const {
-    recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides, saveForecastScenario,
+    recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides,
   } = useScheduleContext();
   const { invoices } = useInvoicesContext();
   const { financialGoals, goalOrder } = useGoalsContext();
@@ -524,9 +522,8 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
     () => forecastFromData(forecastData, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, NO_ASSUMPTIONS, {
       goalOrder,
       globalCushion: cushion,
-      cushionPolicy: preferences.goalReserveCushionPolicy,
     }),
-    [forecastData, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, goalOrder, cushion, preferences.goalReserveCushionPolicy],
+    [forecastData, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, goalOrder, cushion],
   );
 
   const effectiveExtendedStrategy: ExtendedDebtStrategy =
@@ -574,12 +571,10 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
       fundingAccountId: fundingAccountId || cashAccounts[0]?.id || '',
       globalCushion: cushion,
       goalOrder,
-      cushionPolicy: preferences.goalReserveCushionPolicy,
     }),
     [
       forecastData, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y,
       convert, advancedPlan, planned, fundingAccountId, cashAccounts, cushion, goalOrder,
-      preferences.goalReserveCushionPolicy,
     ],
   );
 
@@ -636,29 +631,6 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
   const totalPayments = planned.reduce((sum, d) => sum + d.minimum, 0);
   const activePlan = comparison[activeStrategy];
   const sliderMax = Math.max(2000, Math.ceil((totalPayments + 500) / 500) * 500, Math.ceil((extra + 500) / 500) * 500);
-
-  const saveDebtToForecastScenario = () => {
-    const baselineRevision = computeScenarioBaselineRevision({
-      accounts,
-      recurringTransactions,
-      recurringTransactionOverrides,
-      billsAndPayments,
-      financialGoals,
-      activeGoalIds,
-      rates: preferences.conversionRates,
-    });
-    const draft = buildDebtForecastScenario({
-      name: `Debt: ${advancedMode === 'avalanche' ? NAMES[activeStrategy] : ADVANCED_MODES.find(m => m.id === advancedMode)?.label ?? advancedMode}`,
-      baselineRevision,
-      planResult: advancedPlan,
-      fundingAccountId: fundingAccountId || cashAccounts[0]?.id || '',
-      fixedExtra: advancedPlan.requiredExtraForTarget ?? extra,
-      replaceDebtIds: planned.map(d => d.id),
-      today,
-    });
-    const saved = saveForecastScenario(draft);
-    toast.success(`Saved "${saved.name}" to Forecast Scenarios (ledger & loan contracts untouched)`);
-  };
 
   const moveCustomPriority = (debtId: string, dir: -1 | 1) => {
     const orderList = customOrderIds.length ? [...customOrderIds] : planned.map(d => d.id);
@@ -892,9 +864,6 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
                   options={cashAccounts.map(a => ({ id: a.id, label: a.name }))}
                 />
               )}
-              <Button size="sm" variant="primary" icon="add-01" onPress={saveDebtToForecastScenario}>
-                Save as Forecast scenario
-              </Button>
             </div>
           </div>
 

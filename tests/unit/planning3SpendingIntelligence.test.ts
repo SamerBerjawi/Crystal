@@ -4,7 +4,6 @@ import type { Account, BillPayment, Category, RecurringTransaction, Transaction 
 import {
   analyzeCategorySpending,
   backtestWeeklyEstimate,
-  forecastAllowanceCoverage,
   suggestSpendingAllowances,
 } from '../../utils/spendingIntelligence';
 import { forecastFromData } from '../../utils/forecastModel';
@@ -280,38 +279,4 @@ test('suggestSpendingAllowances is advisory-only (A03) and supports dismiss & re
   assert.equal(dismissed.length, 0);
   const restored = suggestSpendingAllowances(insights, recurring, [checking], convert, []);
   assert.equal(restored.length, 1);
-});
-
-test('forecastAllowanceCoverage distinguishes covered, missing allowances with history, and empty expenditure data (A87)', () => {
-  const empty = forecastAllowanceCoverage([], [], [checking]);
-  assert.equal(empty.status, 'no-expenditure-data');
-  assert.equal(empty.hasActiveAllowances, false);
-  assert.equal(empty.hasHistoricalVariableSpend, false);
-
-  const withHistory = forecastAllowanceCoverage(
-    [],
-    [{ id: 't1', accountId: 'chk-1', date: '2026-06-10', description: 'Market', amount: -50, category: 'Food & Groceries', type: 'expense', currency: 'EUR' }],
-    [checking],
-  );
-  assert.equal(withHistory.status, 'no-allowances');
-  assert.equal(withHistory.hasActiveAllowances, false);
-  assert.equal(withHistory.hasHistoricalVariableSpend, true);
-
-  const allowance: RecurringTransaction = {
-    id: 'alw-1',
-    accountId: 'chk-1',
-    description: 'Groceries allowance',
-    amount: 120,
-    category: 'Food & Groceries',
-    type: 'expense',
-    currency: 'EUR',
-    frequency: 'weekly',
-    startDate: '2026-07-01',
-    nextDueDate: '2026-07-08',
-    weekendAdjustment: 'on',
-    spendingAllowance: { kind: 'allowance', mode: 'manual' },
-  };
-  const covered = forecastAllowanceCoverage([allowance], [], [checking]);
-  assert.equal(covered.status, 'covered');
-  assert.equal(covered.activeCount, 1);
 });

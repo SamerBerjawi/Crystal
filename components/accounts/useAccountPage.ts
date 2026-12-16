@@ -62,7 +62,6 @@ export function useAccountProjection(account: Account, todayBalance: number, day
   const { recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments } = useScheduleContext();
   const conversionRates = usePreferencesSelector(p => p.conversionRates);
   const globalCushion = usePreferencesSelector(p => p.safeToSpendCushion ?? 0);
-  const cushionPolicy = usePreferencesSelector(p => p.goalReserveCushionPolicy);
 
   return useMemo(() => {
     const today = new Date();
@@ -86,7 +85,7 @@ export function useAccountProjection(account: Account, todayBalance: number, day
       end,
       makeConverter(account.currency, conversionRates),
       NO_ASSUMPTIONS,
-      { goalOrder, globalCushion, cushionPolicy },
+      { goalOrder, globalCushion },
     );
     const shift = todayBalance - (projection.startByAccount[account.id] ?? 0);
     const todayIso = isoDay(start);
@@ -97,5 +96,5 @@ export function useAccountProjection(account: Account, todayBalance: number, day
     const lowest = days.reduce<{ date: string; value: number } | null>((low, day) => (!low || day.value < low.value ? day : low), null);
     const missingRates = forecastRateGaps(projection, [account], conversionRates, account.currency);
     return { days, events, lowest, missingRates };
-  }, [account, accounts, transactions, invoices, warrants, expenseCategories, financialGoals, goalOrder, activeGoalIds, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, conversionRates, globalCushion, cushionPolicy, todayBalance, daysAhead]);
+  }, [account, accounts, transactions, invoices, warrants, expenseCategories, financialGoals, goalOrder, activeGoalIds, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, conversionRates, globalCushion, todayBalance, daysAhead]);
 }

@@ -2,35 +2,30 @@ import React, { useMemo, useState } from 'react';
 import { Button as AriaButton } from 'react-aria-components';
 import { toast } from 'sonner';
 import { useLocalDate } from '../hooks/useLocalDay';
-import { Budget, Category, Transaction, Account, AppPreferences, type RecurringTransaction } from '../types';
+import { Budget, Category, Transaction, Account, AppPreferences } from '../types';
 import { QUICK_CREATE_BUDGET_OPTIONS } from '../constants';
 import { formatCurrency, convertToMain, getMainCurrency, round2 } from '../utils';
 import BudgetModal from '../components/BudgetModal';
 import BudgetRow from '../components/BudgetRow';
 import QuickBudgetPreviewModal from '../components/QuickBudgetPreviewModal';
-import AllowanceReconciliationPreview from '../components/AllowanceReconciliationPreview';
-import SpendingAllowanceModal, { type SpendingAllowanceModalProps } from '../components/SpendingAllowanceModal';
-import SpendingAllowancePanel from '../components/SpendingAllowancePanel';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import { EntityGlyph } from '../components/EntityIcon';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Badge, ProgressRing } from '../components/ui/Display';
-import { AmountInput, Switch } from '../components/ui/Fields';
+import { Switch } from '../components/ui/Fields';
 import { Menu, type MenuAction } from '../components/ui/Menu';
 import Icon from '../components/ui/Icon';
 import { Amount } from '../components/ui/Money';
 import { ConfirmDialog } from '../components/ui/Overlays';
-import { MultiSelect, Select, type PickerOption } from '../components/ui/Pickers';
+import { MultiSelect, type PickerOption } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
-import { useAccountsContext, useInvoicesContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
+import { useAccountsContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
-import { addDays, buildOccurrences, makeConverter, parseAmountInput } from '../utils/scheduleModel';
-import { isSpendingAllowance } from '../utils/spendingAllowances';
+import { buildOccurrences, makeConverter } from '../utils/scheduleModel';
 import {
   analyzeCategorySpending,
   suggestSpendingAllowances,
-  type WeeklyAllowanceSuggestion,
 } from '../utils/spendingIntelligence';
 import {
   allocation,
@@ -47,7 +42,6 @@ import {
   monthOf,
   monthPace,
   scheduledCategoryContext,
-  simulateBudgetAdjustment,
   sortLines,
   spendByCategory,
   spendByCategoryAndAccount,
@@ -67,9 +61,9 @@ interface BudgetingProps {
 }
 
 type Filter = 'all' | 'attention' | 'none';
-type BudgetView = 'monthly' | 'annual' | 'allowances';
+type BudgetView = 'monthly' | 'annual';
 
-const VIEWS = [{ id: 'monthly', label: 'Monthly' }, { id: 'annual', label: 'Annual' }, { id: 'allowances', label: 'Allowances' }];
+const VIEWS = [{ id: 'monthly', label: 'Monthly' }, { id: 'annual', label: 'Annual' }];
 const FILTERS = [{ id: 'all', label: 'All' }, { id: 'attention', label: 'Near or over' }, { id: 'none', label: 'No cap' }];
 const SORTS = [{ id: 'used', label: '% used' }, { id: 'left', label: 'Left' }, { id: 'name', label: 'A–Z' }];
 
@@ -88,7 +82,6 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const contextAccounts = useAccountsContext();
   const contextPreferences = usePreferencesContext();
   const contextSchedule = useScheduleContext();
-  const { invoices } = useInvoicesContext();
 
   const budgets = propsBudgets || contextBudgets.budgets;
   const transactions = propsTransactions || contextTransactions.transactions;
@@ -111,11 +104,6 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<LineSort>('used');
   const [rolloverEnabled, setRolloverEnabled] = useState(false);
-  const [allowancePrefill, setAllowancePrefill] = useState<SpendingAllowanceModalProps['prefill'] | null>(null);
-  const [editingSuggestedAllowance, setEditingSuggestedAllowance] = useState<RecurringTransaction | null>(null);
-  const [simBudgetId, setSimBudgetId] = useState<string>('');
-  const [simInputText, setSimInputText] = useState<string>('');
-  const [simAdjustments, setSimAdjustments] = useState<Record<string, number>>({});
 
   const handleMonthChange = (offset: number) => {
     setCurrentDate(prev => {
@@ -364,86 +352,6 @@ const Budgeting: React.FC<BudgetingProps> = ({
     toast.success('Dismissed spending suggestions restored');
   };
 
-  const handleReviewSuggestion = (suggestion: WeeklyAllowanceSuggestion) => {
-    if (suggestion.existingAllowanceId) {
-      const existing = contextSchedule.recurringTransactions.find(r => r.id === suggestion.existingAllowanceId);
-      if (existing) {
-        setEditingSuggestedAllowance(existing);
-        setAllowancePrefill({
-          description: existing.description,
-          amount: suggestion.recommendedNativeWeeklyAmount,
-          category: suggestion.categoryName,
-          accountId: suggestion.accountId,
-          frequency: existing.frequency,
-          originBudgetCategory: suggestion.categoryName,
-        });
-        return;
-      }
-    }
-    setEditingSuggestedAllowance(null);
-    setAllowancePrefill({
-      description: `${suggestion.categoryName} weekly allowance`,
-      amount: suggestion.recommendedNativeWeeklyAmount,
-      category: suggestion.categoryName,
-      accountId: suggestion.accountId,
-      frequency: 'weekly',
-      originBudgetCategory: suggestion.categoryName,
-    });
-  };
-
-  const allowancePreviewOccurrences = useMemo(() => {
-    if (view !== 'allowances') return [];
-    const curMonth = monthOf(today);
-    const monthStart = new Date(curMonth.year, curMonth.month, 1);
-    const monthEnd = new Date(curMonth.year, curMonth.month + 1, 0);
-    const from = addDays(today, -14) < monthStart ? addDays(today, -14) : monthStart;
-    const to = addDays(today, 14) > monthEnd ? addDays(today, 14) : monthEnd;
-    return buildOccurrences({
-      recurring: contextSchedule.recurringTransactions,
-      overrides: contextSchedule.recurringTransactionOverrides,
-      bills: contextSchedule.billsAndPayments,
-      invoices,
-      categories: expenseCategories,
-      accounts,
-      transactions,
-      loanPaymentOverrides: contextSchedule.loanPaymentOverrides,
-      from,
-      to,
-      today,
-      overdueDays: 31,
-      includeSynthetic: false,
-    });
-  }, [
-    view,
-    today,
-    contextSchedule.recurringTransactions,
-    contextSchedule.recurringTransactionOverrides,
-    contextSchedule.billsAndPayments,
-    contextSchedule.loanPaymentOverrides,
-    invoices,
-    expenseCategories,
-    accounts,
-    transactions,
-  ]);
-
-  const activeSimBudgetId = simBudgetId && budgets.some(b => b.id === simBudgetId)
-    ? simBudgetId
-    : (budgets[0]?.id ?? '');
-
-  const budgetSimulation = useMemo(
-    () =>
-      simulateBudgetAdjustment(
-        effectiveBudgets,
-        simAdjustments,
-        spendMap,
-        (amount, currency) => convertToMain(amount, currency || mainCurrency),
-        pace,
-        contextSchedule.recurringTransactions.filter(isSpendingAllowance),
-        mainCurrency,
-      ),
-    [effectiveBudgets, simAdjustments, spendMap, mainCurrency, pace, contextSchedule.recurringTransactions],
-  );
-
   const shownLines = useMemo(() => {
     if (filter === 'none') return [];
     const sorted = sortLines(lines, sort);
@@ -574,7 +482,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {view !== 'allowances' && accountOptions.length > 1 && (
+          {accountOptions.length > 1 && (
             <div className="w-52 max-sm:w-full">
               <MultiSelect
                 label="Accounts (analytics)"
@@ -599,131 +507,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
         </p>
       </div>
 
-      {view === 'allowances' ? (
-        <div className="space-y-6">
-          <SpendingAllowancePanel
-            accounts={accounts}
-            transactions={transactions}
-            expenseCategories={expenseCategories}
-            recurringTransactions={contextSchedule.recurringTransactions}
-            recurringTransactionOverrides={contextSchedule.recurringTransactionOverrides}
-            billsAndPayments={contextSchedule.billsAndPayments}
-            invoices={invoices}
-            loanPaymentOverrides={contextSchedule.loanPaymentOverrides}
-            onSaveSeries={contextSchedule.saveRecurringTransaction}
-            onDeleteSeries={contextSchedule.deleteRecurringTransaction}
-            onSaveOverride={contextSchedule.saveRecurringOverride}
-            onDeleteOverride={contextSchedule.deleteRecurringOverride}
-          />
-
-          <AllowanceReconciliationPreview
-            today={today}
-            accounts={accounts}
-            transactions={transactions}
-            categories={expenseCategories}
-            recurringTransactions={contextSchedule.recurringTransactions}
-            occurrences={allowancePreviewOccurrences}
-            displayCurrency={mainCurrency}
-          />
-
-          <section aria-label="Weekly spending suggestions" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="type-card-title text-ink">Weekly spending suggestions</h2>
-                <p className="type-caption text-muted">
-                  Based on past variable spending (fixed scheduled bills excluded). Forecast only updates if you explicitly confirm an allowance.
-                </p>
-              </div>
-              {dismissedSuggestionIds.length > 0 && (
-                <Button size="sm" variant="secondary" onPress={handleResetSuggestions}>
-                  Reset dismissed ({dismissedSuggestionIds.length})
-                </Button>
-              )}
-            </div>
-
-            {weeklySuggestions.length === 0 ? (
-              <p className="type-body mt-4 text-muted">
-                {dismissedSuggestionIds.length > 0
-                  ? 'All current weekly spending suggestions are dismissed. Use Reset dismissed to bring them back.'
-                  : 'Not enough categorized variable expense history yet to suggest weekly spending allowances.'}
-              </p>
-            ) : (
-              <ul className="mt-4 divide-y divide-line">
-                {weeklySuggestions.map(item => {
-                  const matchedCat = categoryOf(item.categoryName);
-                  const uncertaintyTone = item.uncertainty === 'low' ? 'positive' : item.uncertainty === 'medium' ? 'attention' : 'neutral';
-                  return (
-                    <li key={item.id} className="space-y-2 py-3.5 first:pt-0 last:pb-0">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <EntityGlyph icon={matchedCat?.icon} label={item.categoryName} color={matchedCat?.color} size={20} />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="type-body-strong text-ink">{item.categoryName}</span>
-                              <Badge tone={uncertaintyTone}>{item.uncertainty} uncertainty</Badge>
-                              {item.evidence.incompleteHistory && <Badge tone="attention">Incomplete history</Badge>}
-                              {item.evidence.seasonal.peakMonthName && (
-                                <Badge tone="neutral">Peak {item.evidence.seasonal.peakMonthName}</Badge>
-                              )}
-                              {item.existingAllowanceId && <Badge tone="neutral">Active allowance</Badge>}
-                            </div>
-                            <p className="type-caption text-muted">
-                              Suggest <span className="font-medium text-ink"><Amount value={item.recommendedNativeWeeklyAmount} currency={item.currency} />/wk</span> from {item.accountName}
-                              {item.evidence.monthsAvailable > 0 ? ` · ${item.evidence.monthsAvailable}m history` : ' · current month only'}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button size="sm" variant="secondary" onPress={() => handleDismissSuggestion(item.id)}>
-                            Dismiss
-                          </Button>
-                          <Button size="sm" onPress={() => handleReviewSuggestion(item)}>
-                            {item.existingAllowanceId ? 'Review update' : 'Review & create allowance'}
-                          </Button>
-                        </div>
-                      </div>
-
-                      <div className="grid gap-2 rounded-[var(--radius-md)] bg-inset px-3 py-2 text-xs sm:grid-cols-4">
-                        <div>
-                          <span className="type-caption block text-muted">3m / 6m / 12m avg</span>
-                          <span className="type-figure-row text-ink">
-                            <Amount value={item.evidence.avg3m} currency={mainCurrency} /> · <Amount value={item.evidence.avg6m} currency={mainCurrency} /> · <Amount value={item.evidence.avg12m} currency={mainCurrency} />
-                          </span>
-                        </div>
-                        <div>
-                          <span className="type-caption block text-muted">Median / trend</span>
-                          <span className="type-figure-row text-ink">
-                            <Amount value={item.evidence.medianMonthly} currency={mainCurrency} />
-                            {item.evidence.trendPct !== null ? ` (${item.evidence.trendPct >= 0 ? '+' : ''}${item.evidence.trendPct}%)` : ''}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="type-caption block text-muted">No-lookahead backtest</span>
-                          <span className="type-figure-row text-ink">
-                            {item.evidence.backtest.weeksEvaluated > 0
-                              ? `${Math.round(item.evidence.backtest.withinTolerancePct)}% within tol. (MAE ${formatCurrency(item.evidence.backtest.meanAbsError, mainCurrency)})`
-                              : 'Too few weeks'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="type-caption block text-muted">Fixed excluded & accounts</span>
-                          <span className="type-figure-row text-ink">
-                            {item.evidence.excludedFixedCount > 0
-                              ? `${item.evidence.excludedFixedCount} fixed (${formatCurrency(item.evidence.excludedFixedTotal, mainCurrency)}) · `
-                              : ''}
-                            {item.evidence.accountBreakdown.slice(0, 2).map(a => `${a.accountName} ${Math.round(a.sharePct)}%`).join(', ')}
-                          </span>
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-        </div>
-      ) : view === 'annual' ? (
+      {view === 'annual' ? (
         <div className="space-y-6">
           <section aria-label="Annual budget summary" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1042,153 +826,103 @@ const Budgeting: React.FC<BudgetingProps> = ({
                 </ul>
               </section>
             )}
-            {weeklySuggestions.length > 0 && (
-              <section aria-label="Forecast spending allowances" className="surface-card rounded-[var(--radius-xl)] p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h2 className="type-card-title text-ink">Forecast allowances</h2>
-                    <p className="type-caption mt-0.5 text-muted">
-                      {weeklySuggestions.length} weekly spending {weeklySuggestions.length === 1 ? 'suggestion' : 'suggestions'} ready to review for Forecast.
-                    </p>
-                  </div>
-                  <Button size="sm" variant="secondary" onPress={() => setView('allowances')}>Review</Button>
-                </div>
-              </section>
-            )}
           </div>
         )}
       </div>
 
-      {budgets.length > 0 && (
-        <section aria-label="Simulate budget change" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="type-card-title text-ink">Simulate budget change</h2>
-              <p className="type-caption text-muted">
-                Simulation only — does not change your saved budgets or cash-flow forecast until you explicitly confirm each update.
-              </p>
-            </div>
-            {Object.keys(simAdjustments).length > 0 && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onPress={() => {
-                  setSimAdjustments({});
-                  setSimInputText('');
-                }}
-              >
-                Reset simulation
-              </Button>
-            )}
+      <section aria-label="Weekly spending suggestions" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="type-card-title text-ink">Weekly spending suggestions</h2>
+            <p className="type-caption text-muted">
+              Analytics only — based on past variable spending (fixed scheduled bills excluded). Does not alter budgets or forecasts.
+            </p>
           </div>
-
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
-            <Select
-              label="Category budget"
-              options={budgets.map(b => ({ id: b.id, label: b.categoryName }))}
-              value={activeSimBudgetId}
-              onChange={id => {
-                setSimBudgetId(id);
-                const val = simAdjustments[id];
-                setSimInputText(val !== undefined ? String(val) : '');
-              }}
-            />
-            <AmountInput
-              label="Simulated monthly target"
-              currency={mainCurrency}
-              value={simInputText}
-              onChange={val => {
-                setSimInputText(val);
-                const parsed = parseAmountInput(val);
-                if (!activeSimBudgetId) return;
-                if (Number.isFinite(parsed) && parsed >= 0) {
-                  setSimAdjustments(prev => ({ ...prev, [activeSimBudgetId]: parsed }));
-                } else if (val.trim() === '') {
-                  setSimAdjustments(prev => {
-                    const next = { ...prev };
-                    delete next[activeSimBudgetId];
-                    return next;
-                  });
-                }
-              }}
-            />
-            <div className="rounded-[var(--radius-md)] bg-inset px-3.5 py-2.5">
-              <span className="type-caption block text-muted">Baseline → Simulated</span>
-              <span className="type-figure-row text-ink">
-                <Amount value={budgetSimulation.baselineSummary.budgeted} currency={mainCurrency} /> →{' '}
-                <Amount value={budgetSimulation.summary.budgeted} currency={mainCurrency} />
-              </span>
-            </div>
-            <div className="rounded-[var(--radius-md)] bg-inset px-3.5 py-2.5">
-              <span className="type-caption block text-muted">Monthly budget delta</span>
-              <span className={`type-figure-row ${budgetSimulation.deltaBudgeted > 0 ? 'text-money-out' : budgetSimulation.deltaBudgeted < 0 ? 'text-money-in' : 'text-ink'}`}>
-                <Amount value={budgetSimulation.deltaBudgeted} currency={mainCurrency} tone="flow" />
-              </span>
-            </div>
-          </div>
-
-          {budgetSimulation.proposedAllowanceUpdates.length > 0 && (
-            <ul className="mt-4 divide-y divide-line">
-              {budgetSimulation.proposedAllowanceUpdates.map(prop => {
-                const matchedExisting = prop.allowanceId
-                  ? contextSchedule.recurringTransactions.find(r => r.id === prop.allowanceId)
-                  : undefined;
-                const defaultAccount = accounts.find(a => a.status !== 'closed' && a.isPrimary)?.id
-                  ?? accounts.find(a => a.status !== 'closed')?.id;
-                return (
-                  <li key={prop.categoryName} className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
-                    <div className="min-w-0">
-                      <p className="type-body-strong text-ink">{prop.categoryName} · suggested weekly allowance</p>
-                      <p className="type-caption text-muted">
-                        {prop.currentWeeklyAmount !== undefined
-                          ? <>Current <Amount value={prop.currentWeeklyAmount} currency={prop.currency} />/wk → </>
-                          : null}
-                        Propose <Amount value={prop.proposedWeeklyAmount} currency={prop.currency} />/wk (requires explicit review)
-                      </p>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onPress={() => {
-                        setEditingSuggestedAllowance(matchedExisting ?? null);
-                        setAllowancePrefill({
-                          description: matchedExisting?.description ?? `${prop.categoryName} weekly allowance`,
-                          amount: prop.proposedWeeklyAmount,
-                          category: prop.categoryName,
-                          accountId: matchedExisting?.accountId ?? defaultAccount,
-                          frequency: matchedExisting?.frequency ?? 'weekly',
-                          originBudgetCategory: prop.categoryName,
-                        });
-                      }}
-                    >
-                      {matchedExisting ? 'Review allowance update' : 'Review & create allowance'}
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
+          {dismissedSuggestionIds.length > 0 && (
+            <Button size="sm" variant="secondary" onPress={handleResetSuggestions}>
+              Reset dismissed ({dismissedSuggestionIds.length})
+            </Button>
           )}
-        </section>
-      )}
-        </>
-      )}
+        </div>
 
-      {(allowancePrefill || editingSuggestedAllowance) && (
-        <SpendingAllowanceModal
-          onClose={() => {
-            setAllowancePrefill(null);
-            setEditingSuggestedAllowance(null);
-          }}
-          onSave={series => {
-            contextSchedule.saveRecurringTransaction(series);
-            toast.success(series.id ? 'Spending allowance updated' : 'Spending allowance added to forecast');
-          }}
-          accounts={accounts}
-          expenseCategories={expenseCategories}
-          overrides={contextSchedule.recurringTransactionOverrides}
-          allowanceToEdit={editingSuggestedAllowance}
-          prefill={allowancePrefill ?? undefined}
-        />
+        {weeklySuggestions.length === 0 ? (
+          <p className="type-body mt-4 text-muted">
+            {dismissedSuggestionIds.length > 0
+              ? 'All current weekly spending suggestions are dismissed. Use Reset dismissed to bring them back.'
+              : 'Not enough categorized variable expense history yet to suggest weekly spending estimates.'}
+          </p>
+        ) : (
+          <ul className="mt-4 divide-y divide-line">
+            {weeklySuggestions.map(item => {
+              const matchedCat = categoryOf(item.categoryName);
+              const uncertaintyTone = item.uncertainty === 'low' ? 'positive' : item.uncertainty === 'medium' ? 'attention' : 'neutral';
+              return (
+                <li key={item.id} className="space-y-2 py-3.5 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <EntityGlyph icon={matchedCat?.icon} label={item.categoryName} color={matchedCat?.color} size={20} />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="type-body-strong text-ink">{item.categoryName}</span>
+                          <Badge tone={uncertaintyTone}>{item.uncertainty} uncertainty</Badge>
+                          {item.evidence.incompleteHistory && <Badge tone="attention">Incomplete history</Badge>}
+                          {item.evidence.seasonal.peakMonthName && (
+                            <Badge tone="neutral">Peak {item.evidence.seasonal.peakMonthName}</Badge>
+                          )}
+                        </div>
+                        <p className="type-caption text-muted">
+                          Typical <span className="font-medium text-ink"><Amount value={item.recommendedNativeWeeklyAmount} currency={item.currency} />/wk</span> from {item.accountName}
+                          {item.evidence.monthsAvailable > 0 ? ` · ${item.evidence.monthsAvailable}m history` : ' · current month only'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button size="sm" variant="secondary" onPress={() => handleDismissSuggestion(item.id)}>
+                        Dismiss
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-2 rounded-[var(--radius-md)] bg-inset px-3 py-2 text-xs sm:grid-cols-4">
+                    <div>
+                      <span className="type-caption block text-muted">3m / 6m / 12m avg</span>
+                      <span className="type-figure-row text-ink">
+                        <Amount value={item.evidence.avg3m} currency={mainCurrency} /> · <Amount value={item.evidence.avg6m} currency={mainCurrency} /> · <Amount value={item.evidence.avg12m} currency={mainCurrency} />
+                      </span>
+                    </div>
+                    <div>
+                      <span className="type-caption block text-muted">Median / trend</span>
+                      <span className="type-figure-row text-ink">
+                        <Amount value={item.evidence.medianMonthly} currency={mainCurrency} />
+                        {item.evidence.trendPct !== null ? ` (${item.evidence.trendPct >= 0 ? '+' : ''}${item.evidence.trendPct}%)` : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="type-caption block text-muted">No-lookahead backtest</span>
+                      <span className="type-figure-row text-ink">
+                        {item.evidence.backtest.weeksEvaluated > 0
+                          ? `${Math.round(item.evidence.backtest.withinTolerancePct)}% within tol. (MAE ${formatCurrency(item.evidence.backtest.meanAbsError, mainCurrency)})`
+                          : 'Too few weeks'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="type-caption block text-muted">Fixed excluded & accounts</span>
+                      <span className="type-figure-row text-ink">
+                        {item.evidence.excludedFixedCount > 0
+                          ? `${item.evidence.excludedFixedCount} fixed (${formatCurrency(item.evidence.excludedFixedTotal, mainCurrency)}) · `
+                          : ''}
+                        {item.evidence.accountBreakdown.slice(0, 2).map(a => `${a.accountName} ${Math.round(a.sharePct)}%`).join(', ')}
+                      </span>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+        </>
       )}
 
       {isModalOpen && (

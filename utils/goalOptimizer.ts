@@ -1,11 +1,10 @@
-import type { Account, Currency, FinancialGoal, GoalKind, GoalPriority } from '../types';
+import type { Account, Currency, FinancialGoal } from '../types';
 import { parseLocalDate, round2, safeAdd } from '../utils';
 import type { ForecastDay } from './forecastModel';
-import { goalKindOf, goalPriorityOf, type ReserveReconciliationResult } from './goalReserves';
 import { goalCategoryOf, isActiveGoal } from './goalSchedule';
 import { addDays, iso } from './scheduleModel';
 
-export type OptimizerStrategy = 'constant' | 'flexible' | 'priority';
+export type OptimizerStrategy = 'constant' | 'flexible';
 
 export interface GoalTradeoffOptions {
   /** Suggested extended deadline where cash flow covers remaining need at current pace. */
@@ -19,8 +18,6 @@ export interface GoalTradeoffOptions {
 export interface GoalOptimizationItem {
   goalId: string;
   goalName: string;
-  kind: GoalKind;
-  priority: GoalPriority;
   accountId?: string;
   accountName: string;
   deadline?: string;
@@ -63,19 +60,13 @@ export interface GoalScenarioAdjustment {
   amount?: number;
 }
 
-const PRIORITY_RANK: Record<GoalPriority, number> = {
-  mandatory: 0,
-  protected: 1,
-  flexible: 2,
-};
-
 const perYear = (freq: FinancialGoal['frequency'] = 'monthly') =>
   freq === 'daily' ? 365 : freq === 'weekly' ? 52 : freq === 'biweekly' ? 26 : freq === 'yearly' ? 1 : 12;
 
 /**
  * Deterministic goal funding optimizer (P4-05, PLN-07, A57).
- * Evaluates each active goal against real dated `projection.days` account balances, competing virtual
- * reserves, and the global cash floor without mutating saved goals or ledger records.
+ * Evaluates each active goal against real dated `projection.days` account balances and the global cash floor
+ * without mutating saved goals or ledger records.
  */
 export function optimizeGoalFunding(params: {
   goals: readonly FinancialGoal[];
@@ -84,7 +75,6 @@ export function optimizeGoalFunding(params: {
   days: readonly ForecastDay[];
   today: Date;
   globalCushion?: number;
-  reserveSummary?: ReserveReconciliationResult;
   convert: (amount: number, currency: Currency) => number;
   goalOrder?: readonly string[];
   strategy?: OptimizerStrategy;
@@ -98,7 +88,6 @@ export function optimizeGoalFunding(params: {
     days,
     today,
     globalCushion = 0,
-    reserveSummary,
     convert,
     goalOrder = [],
     strategy = 'constant',
@@ -130,8 +119,6 @@ export function optimizeGoalFunding(params: {
     })
     .filter(g => round2(g.amount - (g.currentAmount ?? 0)) > 0.005 || (g.milestones?.some(m => !m.paid) ?? false))
     .sort((a, b) => {
-      const pDiff = PRIORITY_RANK[goalPriorityOf(a)] - PRIORITY_RANK[goalPriorityOf(b)];
-      if (pDiff !== 0) return pDiff;
       const dA = a.type === 'one-time' ? a.date || '9999-12-31' : a.endDate || '9999-12-31';
       const dB = b.type === 'one-time' ? b.date || '9999-12-31' : b.endDate || '9999-12-31';
       if (dA !== dB) return dA.localeCompare(dB);
@@ -139,10 +126,6 @@ export function optimizeGoalFunding(params: {
     });
 
   // Track cumulative claimed monthly / lump-sum cash per funding account so competing goals don't spend the same headroom twice.
-  const claimedReserveByAcc = new Map<string, number>();
-  for (const accSummary of reserveSummary?.byAccount ?? []) {
-    claimedReserveByAcc.set(accSummary.accountId, accSummary.allocated);
-  }
   const claimedNewCashByAcc = new Map<string, number>();
   const items: GoalOptimizationItem[] = [];
   let totalShortfall = 0;
@@ -155,9 +138,7 @@ export function optimizeGoalFunding(params: {
     || accounts.find(a => a.status !== 'closed' && (a.type === 'Checking' || a.type === 'Savings'))?.id;
 
   for (const g of eligible) {
-    const kind = goalKindOf(g, accounts);
-    const priority = goalPriorityOf(g);
-    const accountId = g.paymentAccountId || g.reserveAccountId || fallbackCashId;
+    const accountId = g.paymentAccountId || fallbackCashId;
     const acc = accountId ? accountMap.get(accountId) : undefined;
     const accountName = acc?.name ?? 'Unassigned';
     const deadline = g.type === 'one-time' ? g.date : g.endDate;
@@ -165,8 +146,8 @@ export function optimizeGoalFunding(params: {
     const nativeRemaining = round2(Math.max(0, g.amount - (g.currentAmount ?? 0)));
     const remainingFunding = round2(convert(nativeRemaining, g.currency));
     const category = goalCategoryOf(g);
-    const plannedExpenditure = category === 'expense' || kind === 'expense-milestone' || kind === 'project'
-      ? round2(convert(Math.max(0, g.amount - (g.expenseSettledAmount ?? 0)), g.currency))
+    const plannedExpenditure = category === 'expense' || (g.milestones?.length ?? 0) > 0
+      ? round2(convert(nativeRemaining, g.currency))
       : 0;
 
     const currentNativeMonthly = g.monthlyContribution && g.monthlyContribution > 0
@@ -211,8 +192,7 @@ export function optimizeGoalFunding(params: {
     }
 
     const priorNewClaim = accountId ? (claimedNewCashByAcc.get(accountId) ?? 0) : 0;
-    const accountReserve = accountId ? (claimedReserveByAcc.get(accountId) ?? 0) : 0;
-    const floorRequired = round2(safeAdd(cushion, safeAdd(accountReserve, priorNewClaim)));
+    const floorRequired = round2(safeAdd(cushion, priorNewClaim));
 
     // Estimate available cash headroom above floor; note if projectedBalanceAtDeadline already counts this goal's scheduled transfers/debts, avoid subtracting double!
     const baselineAtDeadline = projectedBalanceAtDeadline ?? 0;
@@ -225,15 +205,8 @@ export function optimizeGoalFunding(params: {
     if (strategy === 'constant') {
       proposedMonthly = constantNeededMonthly;
     } else if (strategy === 'flexible') {
-      // If minimum projected balance hits floor, ease monthly contribution proportionally when priority isn't mandatory.
-      if (canCheckAccount && (projectedAccountMin ?? 0) < floorRequired && priority !== 'mandatory') {
+      if (canCheckAccount && (projectedAccountMin ?? 0) < floorRequired) {
         proposedMonthly = round2(Math.min(constantNeededMonthly, Math.max(0, availableAboveFloor / monthsRemaining)));
-      } else {
-        proposedMonthly = constantNeededMonthly;
-      }
-    } else if (strategy === 'priority') {
-      if (canCheckAccount && availableAboveFloor < remainingFunding && priority === 'flexible') {
-        proposedMonthly = round2(availableAboveFloor / monthsRemaining);
       } else {
         proposedMonthly = constantNeededMonthly;
       }
@@ -282,8 +255,6 @@ export function optimizeGoalFunding(params: {
       tradeoffs.delayDate = iso(addDays(today, Math.min(1825, Math.max(daysToDeadline + 30, sustainableMonths * 30))));
     } else if (strategy === 'flexible' && proposedMonthly < constantNeededMonthly) {
       reason = `Smoothed flexible pace (${proposedMonthly.toFixed(2)}/mo) respects lower mid-horizon cash.`;
-    } else if (strategy === 'priority' && priority === 'mandatory') {
-      reason = `Mandatory priority reserved first (${proposedMonthly.toFixed(2)}/mo).`;
     }
 
     if (accountId && feasible) {
@@ -293,8 +264,6 @@ export function optimizeGoalFunding(params: {
     items.push({
       goalId: g.id,
       goalName: g.name,
-      kind,
-      priority,
       accountId,
       accountName,
       deadline,

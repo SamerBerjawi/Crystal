@@ -1,6 +1,5 @@
 import { parseLocalDate, round2, safeAdd } from '../utils';
 import type { Account } from '../types';
-import type { AccountLiquiditySummary } from './forecastLiquidity';
 import type { AccountingBridge, Assumptions, ForecastDay, ForecastEvent, Projection } from './forecastModel';
 import { NO_ASSUMPTIONS } from './forecastModel';
 
@@ -402,82 +401,4 @@ export interface CommandCenterDiagnostics {
   overriddenCount: number;
   conflictCount: number;
   modeDeltaClosingCash: number;
-}
-
-/**
- * Extracts Command Center operational drivers: uncertain/conditional inflows (included or excluded by mode),
- * estimate volume, reserve breaches, unassigned movements, and override conflict counts (P5-01).
- */
-export function computeCommandDiagnostics(
-  projection: Projection,
-  baselineProjection: Projection | undefined,
-  liquidity: AccountLiquiditySummary,
-): CommandCenterDiagnostics {
-  let includedConditionalCount = 0;
-  let includedConditionalTotal = 0;
-  let estimatedCount = 0;
-  let estimatedTotal = 0;
-  let unassignedCount = 0;
-  let overriddenCount = 0;
-  let conflictCount = 0;
-
-  for (const e of projection.events) {
-    if (e.certainty === 'conditional' && e.amount > 0) {
-      includedConditionalCount += 1;
-      includedConditionalTotal = round2(safeAdd(includedConditionalTotal, e.amount));
-    }
-    if (e.certainty === 'estimated') {
-      estimatedCount += 1;
-      estimatedTotal = round2(safeAdd(estimatedTotal, e.amount));
-    }
-    if (e.legs.some(leg => leg.accountId === null && Math.abs(leg.amount) >= 0.005)) {
-      unassignedCount += 1;
-    }
-    if (e.overridden) overriddenCount += 1;
-    if (e.occurrence?.conflicts?.length || e.goalOccurrence?.conflicts?.length) {
-      conflictCount += 1;
-    }
-  }
-
-  let excludedConditionalCount = 0;
-  let excludedConditionalTotal = 0;
-  if (baselineProjection) {
-    const activeKeys = new Set(projection.events.map(e => e.key));
-    for (const baseEvent of baselineProjection.events) {
-      if (baseEvent.certainty === 'conditional' && baseEvent.amount > 0 && !activeKeys.has(baseEvent.key)) {
-        excludedConditionalCount += 1;
-        excludedConditionalTotal = round2(safeAdd(excludedConditionalTotal, baseEvent.amount));
-      }
-    }
-  }
-
-  const reserveBreachAccounts = liquidity.rows
-    .filter(row => row.belowFloor || row.belowZero)
-    .map(row => ({
-      accountId: row.accountId,
-      accountName: row.accountName,
-      minCash: row.lowestCash,
-      reserved: row.reservedCash,
-    }));
-
-  const currentClosingCash = round2(projection.days.at(-1)?.cash ?? projection.days.at(-1)?.total ?? projection.start);
-  const baselineClosingCash = baselineProjection
-    ? round2(baselineProjection.days.at(-1)?.cash ?? baselineProjection.days.at(-1)?.total ?? baselineProjection.start)
-    : currentClosingCash;
-
-  return {
-    includedConditionalCount,
-    includedConditionalTotal: round2(includedConditionalTotal),
-    excludedConditionalCount,
-    excludedConditionalTotal: round2(excludedConditionalTotal),
-    estimatedCount,
-    estimatedTotal: round2(estimatedTotal),
-    reserveBreachAccounts,
-    unallocatedReserveShortfall: round2(projection.reserveSummary?.totalOverAllocated ?? 0),
-    unassignedCount,
-    unassignedNet: round2(projection.unassigned ?? 0),
-    overriddenCount,
-    conflictCount,
-    modeDeltaClosingCash: round2(safeAdd(currentClosingCash, -baselineClosingCash)),
-  };
 }

@@ -23,11 +23,9 @@ import type {
 } from '../types';
 import { convertCurrency, formatCurrency, generateAmortizationSchedule, getMainCurrency, parseLocalDate, round2, safeAdd, toLocalISOString } from '../utils';
 import { actualAnalyticsTransactions, collectReversedTransactionIds, collectSplitParentIds } from './balanceEngine';
-import { evaluateForecastHealth, type AccountLiquiditySummary } from './forecastLiquidity';
 import type { Projection } from './forecastModel';
 import { goalCategoryOf, isActiveGoal } from './goalSchedule';
 import { projectGoal } from './goalsModel';
-import { isSpendingAllowance, reconcileSpendingAllowances, type AllowanceOccurrenceTarget } from './spendingAllowances';
 import { addDays, iso } from './scheduleModel';
 
 export type FinancialActionCategory =
@@ -200,7 +198,6 @@ export function detectFinancialActionIssues(params: {
   enableBankingConnections?: readonly EnableBankingConnection[];
   loanPaymentOverrides?: LoanPaymentOverrides;
   projection: Projection;
-  liquidity: AccountLiquiditySummary;
   preferences?: Partial<AppPreferences>;
   today: Date;
 }): FinancialActionIssue[] {
@@ -219,7 +216,6 @@ export function detectFinancialActionIssues(params: {
     enableBankingConnections = [],
     loanPaymentOverrides = {},
     projection,
-    liquidity,
     preferences,
     today,
   } = params;
@@ -245,52 +241,40 @@ export function detectFinancialActionIssues(params: {
 
   const openAccountIds = new Set(accounts.filter(a => a.status !== 'closed').map(a => a.id));
 
-  // 1. Shortages & 10a. Forecast Health coverage / stale bank sync (reuse ForecastHealth + Liquidity)
-  for (const row of liquidity.rows) {
-    if (row.belowZero || row.belowFloor) {
-      const deficit = Math.abs(Math.min(0, row.belowZero ? row.lowestCash : row.lowestCash - row.perAccountFloor));
+  // 1. Shortages & 10a. Forecast coverage
+  const globalCushion = Math.max(0, round2(preferences?.safeToSpendCushion ?? 0));
+  for (const acc of accounts) {
+    if (acc.status === 'closed' || (acc.type !== 'Checking' && acc.type !== 'Savings' && !(acc.type === 'Other Assets' && acc.otherSubType === 'Cash'))) continue;
+    let lowestCash = convertCurrency(acc.balance, acc.currency ?? main, main, rates);
+    let lowestDate = todayStr;
+    for (const day of projection.days) {
+      const bal = day.byAccount[acc.id];
+      if (bal !== undefined && bal < lowestCash) {
+        lowestCash = bal;
+        lowestDate = day.date;
+      }
+    }
+    const perAccountFloor = globalCushion;
+    const belowZero = lowestCash < -0.005;
+    const belowFloor = !belowZero && perAccountFloor > 0 && lowestCash < perAccountFloor - 0.005;
+    if (belowZero || belowFloor) {
+      const deficit = Math.abs(Math.min(0, belowZero ? lowestCash : lowestCash - perAccountFloor));
       addIssue({
-        issueKey: row.belowZero ? `shortage:neg:${row.accountId}` : `shortage:cushion:${row.accountId}`,
+        issueKey: belowZero ? `shortage:neg:${acc.id}` : `shortage:cushion:${acc.id}`,
         category: 'shortage',
-        title: row.belowZero ? `${row.accountName} dips below zero` : `${row.accountName} breaches reserve cushion`,
-        detail: row.belowZero
-          ? `Projected low of ${formatCurrency(row.lowestCash, main)} on ${row.lowestDate}.`
-          : `Lowest projected balance ${formatCurrency(row.lowestCash, main)} falls below reserve floor (${formatCurrency(row.perAccountFloor, main)}) on ${row.lowestDate}.`,
+        title: belowZero ? `${acc.name} dips below zero` : `${acc.name} breaches reserve cushion`,
+        detail: belowZero
+          ? `Projected low of ${formatCurrency(lowestCash, main)} on ${lowestDate}.`
+          : `Lowest projected balance ${formatCurrency(lowestCash, main)} falls below reserve floor (${formatCurrency(perAccountFloor, main)}) on ${lowestDate}.`,
         impactAmount: round2(deficit),
         currency: main,
-        dueDate: row.lowestDate,
-        isBlocking: row.belowZero,
+        dueDate: lowestDate,
+        isBlocking: belowZero,
         targetPage: 'Forecasting',
         actionLabel: 'Inspect Forecast',
         entityType: 'account',
-        entityId: row.accountId,
-        entityName: row.accountName,
-      });
-    }
-  }
-
-  const health = evaluateForecastHealth({
-    projection,
-    liquidity,
-    accounts: [...accounts],
-    recurringTransactions: [...recurringTransactions],
-    overrides: [...recurringTransactionOverrides],
-    globalCushion: preferences?.safeToSpendCushion ?? 0,
-    today,
-  });
-  for (const hi of health.issues) {
-    if (hi.category === 'coverage' || hi.category === 'sync') {
-      addIssue({
-        issueKey: `health:${hi.id}`,
-        category: 'stale-data',
-        title: hi.title,
-        detail: hi.detail,
-        impactAmount: 0,
-        currency: main,
-        isBlocking: hi.severity === 'critical',
-        targetPage: hi.targetPage ?? 'Forecasting',
-        actionLabel: hi.actionLabel ?? 'Resolve',
-        forcedSeverity: hi.severity === 'critical' ? 'high' : 'medium',
+        entityId: acc.id,
+        entityName: acc.name,
       });
     }
   }
@@ -410,7 +394,7 @@ export function detectFinancialActionIssues(params: {
   }
 
   for (const rt of recurringTransactions) {
-    if (rt.type === 'income' || rt.pausedAt || isSpendingAllowance(rt)) continue;
+    if (rt.type === 'income' || rt.pausedAt) continue;
     if (!rt.nextDueDate || rt.nextDueDate >= todayStr) continue;
     if (rt.endDate && rt.endDate < rt.nextDueDate) continue;
     const hasRecentMatch = transactions.some(
@@ -571,54 +555,8 @@ export function detectFinancialActionIssues(params: {
     }
   }
 
-  // 6. Spending allowance overruns (P7-01, explicit allowances only)
-  const monthKey = todayStr.slice(0, 7);
-  const currentAllowances = recurringTransactions.filter(isSpendingAllowance);
-  if (currentAllowances.length > 0) {
-    const targets: AllowanceOccurrenceTarget[] = currentAllowances.map(rt => {
-      const occDate = rt.nextDueDate || todayStr;
-      return {
-        key: `${rt.id}|${occDate}`,
-        source: 'recurring',
-        sourceId: rt.id,
-        type: 'expense',
-        originalDate: occDate,
-        date: occDate,
-        amount: -Math.abs(rt.amount),
-        currency: rt.currency ?? main,
-        category: rt.category,
-        accountId: rt.accountId,
-        status: 'upcoming',
-        series: rt,
-      };
-    });
-    const reconciled = reconcileSpendingAllowances(
-      targets,
-      transactions,
-      accounts,
-      expenseCategories,
-      new Set<string>(),
-      todayStr,
-    );
-    for (const occ of reconciled) {
-      const st = occ.allowanceState;
-      if (!st || st.overrun <= 0.01 || !occ.series) continue;
-      const excessMain = round2(convertCurrency(st.overrun, occ.currency, main, rates));
-      addIssue({
-        issueKey: `estimate-overrun:${occ.sourceId}:${monthKey}`,
-        category: 'estimate-overrun',
-        title: `Allowance overrun: ${occ.series.description}`,
-        detail: `Actual ${formatCurrency(st.actualSpent, occ.currency)} vs. allowance ${formatCurrency(st.sourceAmount, occ.currency)} in current period.`,
-        impactAmount: excessMain,
-        currency: main,
-        isBlocking: false,
-        targetPage: 'Budget',
-        actionLabel: 'Review Allowance',
-      });
-    }
-  }
-
   // 7. Budget warnings (analytics-only; explicitly clarifies zero forecast impact)
+  const monthKey = todayStr.slice(0, 7);
   const analyticsTxs = actualAnalyticsTransactions([...transactions], todayStr).filter(
     tx => tx.type === 'expense' && !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment && !tx.isMarketAdjustment && tx.date.startsWith(monthKey),
   );

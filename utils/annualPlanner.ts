@@ -2,7 +2,6 @@ import { parseLocalDate, round2, safeAdd } from '../utils';
 import type { Account, BillPayment, Budget, Currency, FinancialGoal, RecurringTransaction } from '../types';
 import type { ForecastEvent, Projection } from './forecastModel';
 import { addDays, iso, scheduledIncomeDetails, type Converter } from './scheduleModel';
-import { isSpendingAllowance } from './spendingAllowances';
 import type { Trip } from './trips';
 
 export type AnnualHorizonMonths = 12 | 24 | 36;
@@ -240,7 +239,7 @@ export function buildAnnualPlan(params: {
           const rec = e.occurrence?.source === 'recurring' ? recurringById.get(e.occurrence.sourceId) : undefined;
           const destAcc = e.toAccountId ? accountById.get(e.toAccountId) : undefined;
 
-          if ((rec && isSpendingAllowance(rec)) || e.certainty === 'estimated') {
+          if (e.certainty === 'estimated') {
             plannedEverydaySpending = round2(safeAdd(plannedEverydaySpending, absOut));
           } else if (
             e.kind === 'loan'
@@ -346,7 +345,7 @@ export function buildAnnualPlan(params: {
   }
 
   for (const rt of recurringTransactions) {
-    if (rt.pausedAt || rt.isSkipped || isSpendingAllowance(rt)) continue;
+    if (rt.pausedAt || rt.isSkipped) continue;
     if (rt.frequency === 'weekly' || rt.frequency === 'biweekly' || rt.frequency === 'monthly') continue;
     const seriesEvents = projection.events.filter(e => e.sourceId === rt.id && e.kind === 'recurring');
     if (seriesEvents.length === 0) continue;

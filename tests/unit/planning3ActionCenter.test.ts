@@ -12,7 +12,6 @@ import type {
   Transaction,
   Warrant,
 } from '../../types';
-import { computeAccountLiquidity } from '../../utils/forecastLiquidity';
 import { NO_ASSUMPTIONS, forecastFromData, forecastScopeAccounts, rangeEnd } from '../../utils/forecastModel';
 import {
   WORKFLOW_TEMPLATES,
@@ -230,12 +229,6 @@ function buildAllScenarioInputs() {
     NO_ASSUMPTIONS,
     { globalCushion: 0 },
   );
-  const liquidity = computeAccountLiquidity({
-    projection,
-    accounts: scope,
-    globalCushion: 0,
-    convert: CONVERT,
-  });
 
   return {
     accounts,
@@ -250,7 +243,6 @@ function buildAllScenarioInputs() {
     expenseCategories: CATS,
     enableBankingConnections: connections,
     projection,
-    liquidity,
   };
 }
 
@@ -273,7 +265,6 @@ test('P7-01 / A80: detects all 10 source categories cleanly without duplicates a
     'overdue-payment',
     'tax',
     'loan-discrepancy',
-    'estimate-overrun',
     'budget-warning',
     'goal-underfunding',
     'subscription',

@@ -360,12 +360,8 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     cushion: preferences.safeToSpendCushion ?? 0,
     invoices,
     categories: expenseCategories,
-    goals: financialGoals,
-    activeGoalIds,
-    goalOrder,
-    cushionPolicy: preferences.goalReserveCushionPolicy,
     conversionRates,
-  }), [accounts, transactions, allRecurringItems, billsAndPayments, warrants, recurringTransactionOverrides, preferences.safeToSpendCushion, invoices, expenseCategories, financialGoals, activeGoalIds, goalOrder, preferences.goalReserveCushionPolicy, conversionRates]);
+  }), [accounts, transactions, allRecurringItems, billsAndPayments, warrants, recurringTransactionOverrides, preferences.safeToSpendCushion, invoices, expenseCategories, conversionRates]);
 
   const keyRatios = useMemo(() => {
     const { debtRatio, runway, saving, owing } = computeKeyRatioGauges(analyticsAccounts, analyticsTransactions, liquidityRatio, savingsRate);

@@ -174,7 +174,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
     return forecastFromData(
       { recurring: data.recurringTransactions, overrides: data.recurringOverrides, invoices: data.invoices, categories: [...data.expenseCategories, ...data.incomeCategories], bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
       selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, (amount, native) => convertCurrency(amount, native, currency, data.preferences.conversionRates), NO_ASSUMPTIONS,
-      { goalOrder: data.goalOrder, globalCushion: cushion, cushionPolicy: data.preferences.goalReserveCushionPolicy },
+      { goalOrder: data.goalOrder, globalCushion: cushion },
     );
   };
 
@@ -251,10 +251,6 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
           referenceDate: today,
           invoices: data.invoices,
           categories: data.expenseCategories,
-          goals: data.goals,
-          activeGoalIds: data.preferences.activeGoalIds ?? [],
-          goalOrder: data.goalOrder,
-          cushionPolicy: data.preferences.goalReserveCushionPolicy,
           conversionRates: data.preferences.conversionRates,
         });
         return {
@@ -441,10 +437,6 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
           referenceDate: today,
           invoices: data.invoices,
           categories: data.expenseCategories,
-          goals: data.goals,
-          activeGoalIds: data.preferences.activeGoalIds ?? [],
-          goalOrder: data.goalOrder,
-          cushionPolicy: data.preferences.goalReserveCushionPolicy,
           conversionRates: data.preferences.conversionRates,
         });
         return {

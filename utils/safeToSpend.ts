@@ -1,7 +1,6 @@
-import type { Account, BillPayment, Category, FinancialGoal, Invoice, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
+import type { Account, BillPayment, Category, Invoice, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
 import { convertCurrency, convertToMain, getMainCurrency, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
 import { asOfAccountBalance, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect } from './balanceEngine';
-import { reconcileAccountReserves, type ReserveCushionPolicy } from './goalReserves';
 import { buildOccurrences, isOpen, matchPaid, OVERDUE_DAYS } from './scheduleModel';
 
 const INCOME_LOOKAHEAD_DAYS = 62;
@@ -26,7 +25,6 @@ export interface SafeToSpend {
   daysLeft: number;
   accounts: Account[];
   payments: SafeToSpendPayment[];
-  reserved?: number;
 }
 
 const isCash = (account: Account) => account.type === 'Other Assets' && account.otherSubType === 'Cash';
@@ -50,10 +48,6 @@ interface SafeToSpendInput {
   referenceDate?: Date;
   invoices?: Invoice[];
   categories?: Category[];
-  goals?: FinancialGoal[];
-  activeGoalIds?: readonly string[];
-  goalOrder?: readonly string[];
-  cushionPolicy?: ReserveCushionPolicy;
   conversionRates?: Record<string, number>;
 }
 
@@ -67,10 +61,6 @@ export function computeSafeToSpend({
   referenceDate = new Date(),
   invoices = [],
   categories = [],
-  goals,
-  activeGoalIds,
-  goalOrder,
-  cushionPolicy,
   conversionRates,
 }: SafeToSpendInput): SafeToSpend {
   const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
@@ -82,11 +72,9 @@ export function computeSafeToSpend({
   const mainCurrency = getMainCurrency();
   const toMain = (amt: number, cur: string) => (conversionRates ? convertCurrency(amt, cur, mainCurrency, conversionRates) : convertToMain(amt, cur));
 
-  const todayBalances: Record<string, number> = {};
   const cash = spending.reduce((sum, account) => {
     const balance = asOfAccountBalance(account, transactions, todayStr, conversionRates, splitParentIds);
     const converted = toMain(balance, account.currency);
-    todayBalances[account.id] = safeRound(converted, 2);
     return safeAdd(sum, converted);
   }, 0);
 
@@ -197,26 +185,8 @@ export function computeSafeToSpend({
 
   payments.sort((a, b) => a.date.localeCompare(b.date));
 
-  let reserved = 0;
-  if (goals?.length) {
-    const reserveSummary = reconcileAccountReserves({
-      goals,
-      activeGoalIds,
-      accounts: spending,
-      todayBalances,
-      convert: (a, c) => toMain(a, c),
-      goalOrder,
-      globalCushion: cushion,
-      cushionPolicy,
-      transactions,
-      todayStr,
-    });
-    reserved = safeRound(reserveSummary.totalAllocated, 2);
-  }
-  const effectiveFloor = cushionPolicy === 'overlap' ? Math.max(cushion, reserved) : safeAdd(cushion, reserved);
-
   const upcoming = payments.reduce((sum, payment) => safeAdd(sum, payment.amount), 0);
-  const amount = safeRound(safeSubtract(safeSubtract(cash, upcoming), effectiveFloor), 2);
+  const amount = safeRound(safeSubtract(safeSubtract(cash, upcoming), cushion), 2);
   const daysLeft = Math.max(1, Math.round((parseLocalDate(until).getTime() - today.getTime()) / DAY_MS));
 
   return {
@@ -225,7 +195,6 @@ export function computeSafeToSpend({
     cash: safeRound(cash, 2),
     upcoming: safeRound(upcoming, 2),
     cushion,
-    reserved,
     until,
     untilReason,
     daysLeft,

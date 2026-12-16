@@ -5,7 +5,6 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { validateFinancialDataPayload } = require('../../server/src/schemas') as typeof import('../../server/src/schemas');
 import { calendarFeedDates } from '../../utils/calendarFeed';
-import { appendForecastSnapshot, createForecastSnapshot } from '../../utils/forecastSnapshots';
 import { NO_ASSUMPTIONS, forecastFromData, rangeEnd } from '../../utils/forecastModel';
 import { makeConverter } from '../../utils/scheduleModel';
 import { defaultPreferences } from '../../demoData';
@@ -87,21 +86,4 @@ test('P8-03: schema rejects invalid overrides/snapshots and preserves bounded sn
   const feedDates = calendarFeedDates(proj.events, '2026-06-15', '2026-09-15');
   assert.ok(feedDates.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d)));
   assert.ok(!feedDates.some(d => d.includes('Secret') || d.includes('999')));
-
-  // Bounded snapshot append never mutates older snapshot
-  const s1 = createForecastSnapshot({
-    projection: proj,
-    scopeAccounts: [acc],
-    recurringTransactions: [],
-    modeLabel: 'Expected',
-    assumptions: NO_ASSUMPTIONS,
-    baselineRevision: 'rev1',
-    today: TODAY,
-    targetEndDate: rangeEnd('90', TODAY),
-    sourceType: 'explicit',
-  });
-  const s2 = { ...s1, id: 's2-id', projectedClosingCash: 12345 };
-  const stored = appendForecastSnapshot([s1], s2, 24);
-  assert.equal(stored.length, 2);
-  assert.equal(stored[1].projectedClosingCash, s1.projectedClosingCash);
 });

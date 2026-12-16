@@ -19,7 +19,6 @@ import {
   type ForecastData,
   type Projection,
 } from './forecastModel';
-import type { ReserveCushionPolicy } from './goalReserves';
 import { addDays, iso, type Converter } from './scheduleModel';
 
 export type ExtendedDebtStrategy =
@@ -354,7 +353,7 @@ export function simulateAdvancedDebtPlan(input: AdvancedDebtPlanInput): Advanced
       const mKey = monthKey(today, m);
       const monthDays = cashSurplusProjection.days.filter(day => day.date.startsWith(mKey));
       if (monthDays.length === 0) continue;
-      const minInMonth = Math.min(...monthDays.map(day => round2((day.cash ?? day.total) - (day.reservedCash ?? 0))));
+      const minInMonth = Math.min(...monthDays.map(day => round2(day.cash ?? day.total)));
       const safeAboveFloor = Math.max(0, round2(minInMonth - reserveFloor));
       const sweep = round2(safeAboveFloor * Math.min(100, Math.max(0, cashSurplusMaxSharePct)) / 100);
       monthlyCashHeadroom.set(m, sweep);
@@ -567,7 +566,6 @@ export function integrateDebtPlanWithForecast(params: {
   fundingAccountId: string;
   globalCushion?: number;
   goalOrder?: readonly string[];
-  cushionPolicy?: ReserveCushionPolicy;
 }): DebtForecastIntegrationResult {
   const {
     data,
@@ -582,7 +580,6 @@ export function integrateDebtPlanWithForecast(params: {
     fundingAccountId,
     globalCushion = 0,
     goalOrder,
-    cushionPolicy,
   } = params;
 
   const endStr = iso(end);
@@ -595,7 +592,7 @@ export function integrateDebtPlanWithForecast(params: {
     end,
     convert,
     NO_ASSUMPTIONS,
-    { goalOrder, globalCushion, cushionPolicy },
+    { goalOrder, globalCushion },
   );
 
   const mainCurrency = getMainCurrency() as Currency;
@@ -626,7 +623,7 @@ export function integrateDebtPlanWithForecast(params: {
     end,
     convert,
     NO_ASSUMPTIONS,
-    { goalOrder, globalCushion, cushionPolicy, suppressDebtAccountIds: suppressedIds },
+    { goalOrder, globalCushion, suppressDebtAccountIds: suppressedIds },
   );
 
   const baseClose = round2(baselineProjection.days.at(-1)?.cash ?? baselineProjection.days.at(-1)?.total ?? baselineProjection.start);
@@ -636,8 +633,7 @@ export function integrateDebtPlanWithForecast(params: {
 
   const breachDay = scenarioProjection.days.find(d => {
     const cash = round2(d.cash ?? d.total);
-    const reserved = round2(d.reservedCash ?? 0);
-    return cash - reserved < globalCushion - 0.005 || cash < -0.005;
+    return cash < globalCushion - 0.005 || cash < -0.005;
   });
 
   const releasedAnnualCash = round2(

@@ -45,7 +45,6 @@ import {
   type FinancialActionIssue,
   type FinancialActionSeverity,
 } from '../utils/financialActionCenter';
-import { computeAccountLiquidity } from '../utils/forecastLiquidity';
 import { NO_ASSUMPTIONS, forecastFromData, forecastScopeAccounts, rangeEnd } from '../utils/forecastModel';
 import { addDays, iso, makeConverter } from '../utils/scheduleModel';
 import { placeTask, sortTasks, statusAfterTick, taskStats, taskDueSoon, type TaskSort } from '../utils/tasksModel';
@@ -173,7 +172,6 @@ const Tasks: React.FC<TasksProps> = ({
       {
         goalOrder,
         globalCushion,
-        cushionPolicy: preferences.goalReserveCushionPolicy,
       },
     ),
     [
@@ -193,19 +191,7 @@ const Tasks: React.FC<TasksProps> = ({
       convert,
       goalOrder,
       globalCushion,
-      preferences.goalReserveCushionPolicy,
     ],
-  );
-
-  const liquidity = useMemo(
-    () => computeAccountLiquidity({
-      projection,
-      accounts: scopeAccounts,
-      globalCushion,
-      convert,
-      rates: preferences.conversionRates,
-    }),
-    [projection, scopeAccounts, globalCushion, convert, preferences.conversionRates],
   );
 
   const detectedIssues = useMemo(
@@ -224,7 +210,6 @@ const Tasks: React.FC<TasksProps> = ({
       enableBankingConnections,
       loanPaymentOverrides,
       projection,
-      liquidity,
       preferences,
       today,
     }),
@@ -243,7 +228,6 @@ const Tasks: React.FC<TasksProps> = ({
       enableBankingConnections,
       loanPaymentOverrides,
       projection,
-      liquidity,
       preferences,
       today,
     ],

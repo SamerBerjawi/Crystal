@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Account, Category, RecurringTransaction, Transaction } from '../../types';
-import { computeAccountLiquidity } from '../../utils/forecastLiquidity';
 import { NO_ASSUMPTIONS, forecastFromData, forecastScopeAccounts, rangeEnd } from '../../utils/forecastModel';
 import { makeConverter } from '../../utils/scheduleModel';
 
@@ -102,7 +101,6 @@ test('P8-02: Planning 3.0 Forecast & Liquidity benchmarks across 1k/10k/50k rows
         convert,
         NO_ASSUMPTIONS,
       );
-      computeAccountLiquidity({ projection: proj, accounts: scope, globalCushion: 500, convert });
       lastDays = proj.days.length;
       lastEvents = proj.events.length;
     }, c.tx >= 50000 ? 2 : 3);

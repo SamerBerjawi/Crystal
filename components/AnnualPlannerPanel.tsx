@@ -33,7 +33,6 @@ interface AnnualPlannerPanelProps {
   tripSettings?: TripSettings;
   goalOrder: string[];
   globalCushion: number;
-  cushionPolicy?: 'stack' | 'overlap';
   assumptions: Assumptions;
   modeLabel: string;
   convert: Converter;
@@ -70,7 +69,6 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
   tripSettings,
   goalOrder,
   globalCushion,
-  cushionPolicy,
   assumptions,
   modeLabel,
   convert,
@@ -114,12 +112,12 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
       endDate,
       convert,
       assumptions,
-      { goalOrder, globalCushion, cushionPolicy },
+      { goalOrder, globalCushion },
     ),
     [
       recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices, expenseCategories,
       accounts, transactions, loanPaymentOverrides, selectedAccounts, financialGoals, activeGoalIds,
-      today, endDate, convert, assumptions, goalOrder, globalCushion, cushionPolicy,
+      today, endDate, convert, assumptions, goalOrder, globalCushion,
     ],
   );
 
@@ -143,12 +141,12 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
       endDate,
       convert,
       NO_ASSUMPTIONS,
-      { goalOrder, globalCushion, cushionPolicy },
+      { goalOrder, globalCushion },
     );
   }, [
     compareBaseline, recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices,
     expenseCategories, accounts, transactions, loanPaymentOverrides, selectedAccounts, financialGoals,
-    activeGoalIds, today, endDate, convert, goalOrder, globalCushion, cushionPolicy,
+    activeGoalIds, today, endDate, convert, goalOrder, globalCushion,
   ]);
 
   const trips = useMemo(() => {

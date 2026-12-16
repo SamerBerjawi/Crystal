@@ -1,12 +1,10 @@
 import { goalsWithBookedProgress } from './goalContributions';
-import { allocateGoalFundingLegs, isVirtualReserveGoal, reconcileAccountReserves, type ReserveCushionPolicy, type ReserveReconciliationResult } from './goalReserves';
 import { overrideConflicts } from './occurrenceOverrides';
 import { goalCategoryOf, goalMovements, isActiveGoal } from './goalSchedule';
 import businessDays from '../server/src/businessDays';
 import { collectCreditCardAllocations } from './creditCardModel';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import warrantMatching from '../server/src/warrantBillMatches';
-import { isSpendingAllowance, splitAmountAcrossAllocations } from './spendingAllowances';
 import type { Account, BillPayment, BillPaymentStatus, Category, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurringTransaction, Transaction, Warrant } from '../types';
 import { collectAllocatedLoanTransactions, convertCurrency, getMainCurrency, missingRates, parseLocalDate, round2, safeAdd } from '../utils';
 import { asOfAccountBalance, collectReversedTransactionIds, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect, isRestatedForBalance } from './balanceEngine';
@@ -127,9 +125,6 @@ const describeSource = (e: Omit<ForecastEvent, 'balanceAfter'>): Pick<ForecastEv
   const lifecycle: EventLifecycle = o?.allocatedAmount && o.status !== 'paid' ? 'partial' : e.overdue ? 'overdue' : 'open';
   if (e.kind === 'ledger') return { certainty: 'confirmed', lifecycle: 'open', sourceDomain: 'ledger', sourceId: e.key.slice('ledger|'.length) };
   if (e.kind === 'goal') return { certainty: 'planned', lifecycle, sourceDomain: 'goal', sourceId: e.goalId, overridden: !!e.goalOccurrence?.override };
-  if (o?.series && isSpendingAllowance(o.series)) {
-    return { certainty: 'estimated', lifecycle, sourceDomain: 'recurring', sourceId: o.sourceId, overridden: !!o.override };
-  }
   const isTax = !!o?.bill?.id?.startsWith('warrant-tax-');
   const sourceDomain = isTax ? 'warrant-tax' : e.kind === 'recurring' ? 'recurring' : e.kind;
   const certainty: EventCertainty = isTax || e.occurrence?.invoiceId || e.kind === 'loan' || e.kind === 'card' || e.kind === 'property' ? 'contractual' : 'scheduled';
@@ -153,10 +148,6 @@ export interface ForecastDay {
   marketValuation?: number;
   /** `total` less `valuation`: what cash floors, lows and safe-to-spend use (D-09). */
   cash?: number;
-  /** Earmarked virtual sinking-fund cash on this day (does not alter bank balances, A50/A52). */
-  reservedCash?: number;
-  /** Unreserved cash (`cash - reservedCash`). */
-  discretionaryCash?: number;
   /** Funds currently in transit between two in-scope accounts on this day (A43). */
   inTransit?: number;
 }
@@ -188,9 +179,6 @@ export interface Projection {
   inTransitStart?: number;
   inTransitEnd?: number;
   transferFees?: number;
-  /** Initial allocated virtual goal reserves and full reserve reconciliation summary (P4-01/P4-03). */
-  reservedCash?: number;
-  reserveSummary?: ReserveReconciliationResult;
 }
 
 /** Currency gaps affecting the selected projection, including movements with no account. */
@@ -238,7 +226,6 @@ export interface ProjectInput {
   overdueLookbackDays?: number;
   goalOrder?: readonly string[];
   globalCushion?: number;
-  cushionPolicy?: ReserveCushionPolicy;
   suppressDebtAccountIds?: readonly string[];
 }
 
@@ -465,9 +452,7 @@ export const projectBalances = (input: ProjectInput): Projection => {
       const targetDebtAcc = o.series ? owningAccountId(o.series) : o.toAccountId;
       if (targetDebtAcc && suppressedDebtSet.has(targetDebtAcc)) continue;
     }
-    if (o.allowanceState?.closedPeriod) continue;
-    const isAllowance = !!(o.series && isSpendingAllowance(o.series));
-    if (assumptions.excludeSpendingAllowances && isAllowance) continue;
+    const isAllowance = false;
     if (assumptions.excludeConditionalIncome && scheduledIncomeDetails(o)?.conditional) continue;
     if (o.date > endStr) continue;
     const isOverdue = o.date < todayStr;
@@ -479,14 +464,8 @@ export const projectBalances = (input: ProjectInput): Projection => {
     }
     const effectiveOccAmount = o.amount;
     if (effectiveOccAmount <= 0.005) continue;
-    const splitAllocations = o.series && isSpendingAllowance(o.series) && !o.override?.accountId
-      ? o.series.spendingAllowance?.accountAllocations
-      : undefined;
     if (input.knownAccountIds && o.date <= walkEnd) {
-      const checkIds = splitAllocations?.length
-        ? splitAllocations.map(a => a.accountId)
-        : [o.accountId, o.toAccountId];
-      for (const id of checkIds) {
+      for (const id of [o.accountId, o.toAccountId]) {
         if (id && id !== 'external' && !input.knownAccountIds.has(id)) missingCommitmentAccounts.add(id);
       }
     }
@@ -513,15 +492,6 @@ export const projectBalances = (input: ProjectInput): Projection => {
         const toAmount = toAcc?.type === 'Loan' && effectivePrincipal !== undefined ? principalDisp : totalDisp;
         legs.push({ accountId: o.toAccountId, amount: toAmount });
       }
-    } else if (splitAllocations?.length) {
-      const sign: 1 | -1 = o.flow === 'in' ? 1 : -1;
-      const totalScaled = round2(scale(base, sign, date, isAllowance) * sign);
-      const splitLegs = splitAmountAcrossAllocations(Math.abs(totalScaled), splitAllocations);
-      for (const splitLeg of splitLegs) {
-        if (selected.has(splitLeg.accountId)) {
-          legs.push({ accountId: splitLeg.accountId, amount: round2(splitLeg.amount * sign) });
-        }
-      }
     } else {
       const sign: 1 | -1 = o.flow === 'in' ? 1 : -1;
       const value = round2(scale(base, sign, date, isAllowance) * sign);
@@ -540,21 +510,6 @@ export const projectBalances = (input: ProjectInput): Projection => {
 
   const overdueGoals: ForecastEvent[] = [];
   const excludedGoals: ForecastEvent[] = [];
-  // Reconcile virtual reserves on selected cash accounts (A50, A52, A53).
-  const reserveSummary = reconcileAccountReserves({
-    goals,
-    activeGoalIds: input.activeGoalIds,
-    accounts,
-    todayBalances: startBalances,
-    convert,
-    goalOrder: input.goalOrder,
-    globalCushion: input.globalCushion,
-    cushionPolicy: input.cushionPolicy,
-    transactions: input.allTransactions,
-    todayStr,
-  });
-  const reserveReleaseByDate = new Map<string, number>();
-  const releasedReserveGoalIds = new Set<string>();
   const scheduledLinkKeys = new Set<string>();
   for (const o of occurrences) {
     if (!isOpen(o)) continue;
@@ -574,25 +529,16 @@ export const projectBalances = (input: ProjectInput): Projection => {
     if (!isActiveGoal(g, goalsById, activeIds)) continue;
     const category = goalCategoryOf(g);
     const to = category === 'savings' ? g.destinationAccountId : undefined;
-    const hasMultiSources = category !== 'income' && (g.fundingSources?.length ?? 0) > 0;
     for (const m of goalMovements(g, today, end, input.goalOverrides, scheduledLinkKeys)) {
       const mCurrency = m.currency ?? g.currency;
       const mCategory: 'savings' | 'expense' | 'income' = m.milestoneKind === 'income' ? 'income' : category;
       const from = m.accountId;
-      const sourceMatch = !hasMultiSources
-        ? (!from || selected.has(from) || !!(to && selected.has(to)))
-        : (!!(to && selected.has(to)) || g.fundingSources!.some(s => selected.has(s.accountId)));
+      const sourceMatch = !from || selected.has(from) || !!(to && selected.has(to));
       if (!sourceMatch) continue;
       const value = round2(convert(m.amount, mCurrency));
       const legs: { accountId: string | null; amount: number }[] = [];
       if (mCategory === 'income') legs.push({ accountId: from && selected.has(from) ? from : null, amount: value });
-      else if (hasMultiSources && !m.override?.accountId && m.kind !== 'milestone') {
-        for (const splitLeg of allocateGoalFundingLegs(g, value)) {
-          if (!splitLeg.accountId) legs.push({ accountId: null, amount: -splitLeg.amount });
-          else if (selected.has(splitLeg.accountId)) legs.push({ accountId: splitLeg.accountId, amount: -splitLeg.amount });
-        }
-        if (to && selected.has(to)) legs.push({ accountId: to, amount: value });
-      } else {
+      else {
         if (!from) legs.push({ accountId: null, amount: -value });
         else if (selected.has(from)) legs.push({ accountId: from, amount: -value });
         if (to && to !== from && selected.has(to) && m.kind !== 'milestone') legs.push({ accountId: to, amount: value });
@@ -622,14 +568,6 @@ export const projectBalances = (input: ProjectInput): Projection => {
       if (m.excluded || !event.legs.length) excludedGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
       else if (event.overdue) overdueGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
       else {
-        if ((m.kind === 'target' || m.kind === 'milestone') && isVirtualReserveGoal(g) && event.amount < 0 && !releasedReserveGoalIds.has(g.id)) {
-          const allocatedReserve = reserveSummary.byGoal.get(g.id)?.allocated ?? 0;
-          if (allocatedReserve > 0.005) {
-            const released = round2(Math.min(allocatedReserve, Math.abs(event.amount)));
-            reserveReleaseByDate.set(event.date, round2(safeAdd(reserveReleaseByDate.get(event.date) ?? 0, released)));
-            releasedReserveGoalIds.add(g.id);
-          }
-        }
         push(event);
       }
     }
@@ -647,7 +585,6 @@ export const projectBalances = (input: ProjectInput): Projection => {
   let valuation = 0;
   let inTransit = initialInTransit;
   let transferFees = initialTransferFees;
-  let activeReservedCash = reserveSummary.totalAllocated;
   const marketDaily = assumptions.marketReturn ? Math.pow(1 + assumptions.marketReturn / 100, 1 / 365) - 1 : 0;
   const days: ForecastDay[] = [];
   const events: ForecastEvent[] = [];
@@ -700,25 +637,16 @@ export const projectBalances = (input: ProjectInput): Projection => {
       dayEvents.push(full);
       events.push(full);
     }
-    if (reserveReleaseByDate.has(date)) {
-      activeReservedCash = round2(Math.max(0, activeReservedCash - reserveReleaseByDate.get(date)!));
-    }
     const dayCash = round2(total - valuation);
     days.push({
       date, total, byAccount: { ...byAccount }, net: round2(net), events: dayEvents,
       unassigned, valuation, accruedInterest, marketValuation, cash: dayCash,
-      ...(activeReservedCash > 0 || reserveSummary.totalAllocated > 0 ? {
-        reservedCash: activeReservedCash,
-        discretionaryCash: round2(safeAdd(dayCash, -activeReservedCash)),
-      } : {}),
       ...(inTransit > 0 ? { inTransit } : {}),
     });
   }
   return {
     start, startByAccount, days, events, excludedOverdueOccurrences, overdueGoals, excludedGoals,
     unassigned, valuation, accruedInterest, marketValuation,
-    ...(reserveSummary.totalAllocated > 0 ? { reservedCash: reserveSummary.totalAllocated } : {}),
-    reserveSummary,
     ...(initialInTransit > 0 ? { inTransitStart: initialInTransit } : {}),
     ...(inTransit > 0 ? { inTransitEnd: inTransit } : {}),
     ...(transferFees > 0 ? { transferFees } : {}),
@@ -1011,7 +939,7 @@ export const transferSuggestions = (
 
   const protectedByAccount = new Map<string, number>();
   for (const a of cash) {
-    const res = options?.protectedReserves?.[a.id] ?? projection.reserveSummary?.byAccount.find(r => r.accountId === a.id)?.allocated ?? 0;
+    const res = options?.protectedReserves?.[a.id] ?? 0;
     protectedByAccount.set(a.id, round2(Math.max(0, res)));
   }
 
@@ -1390,7 +1318,6 @@ export interface ForecastOptions {
   overdueLookbackDays?: number;
   goalOrder?: readonly string[];
   globalCushion?: number;
-  cushionPolicy?: ReserveCushionPolicy;
   suppressDebtAccountIds?: readonly string[];
 }
 
@@ -1448,7 +1375,6 @@ export const forecastFromData = (
     overdueLookbackDays: options?.overdueLookbackDays,
     goalOrder: options?.goalOrder,
     globalCushion: options?.globalCushion,
-    cushionPolicy: options?.cushionPolicy,
     suppressDebtAccountIds: options?.suppressDebtAccountIds,
   });
   projection.goalReceiptClaims = schedule.usedTxIds;
@@ -1698,7 +1624,7 @@ export const accountingBridge = (
   const lastDay = projection.days.at(-1);
   const closingTotal = round2(lastDay ? lastDay.total : projection.start);
   const closingCash = round2(lastDay ? (lastDay.cash ?? safeAdd(closingTotal, -valuation)) : projection.start);
-  const effectiveReserved = reservedCash ?? (lastDay?.reservedCash ?? projection.reservedCash ?? 0);
+  const effectiveReserved = reservedCash ?? 0;
   const conv = convert ?? ((amount: number, currency: Currency) => convertCurrency(amount, currency, getMainCurrency()));
   let availableCredit = 0;
   for (const account of accounts) {

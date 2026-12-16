@@ -3,7 +3,6 @@ import { toast } from 'sonner';
 import type { Account, FinancialGoal } from '../types';
 import { getMainCurrency, parseLocalDate } from '../utils';
 import type { ForecastDay } from '../utils/forecastModel';
-import { GOAL_PRIORITY_LABELS, type ReserveReconciliationResult } from '../utils/goalReserves';
 import { optimizeGoalFunding, type GoalScenarioAdjustment, type OptimizerStrategy } from '../utils/goalOptimizer';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
@@ -17,7 +16,6 @@ interface Props {
   days: ForecastDay[];
   today: Date;
   globalCushion: number;
-  reserveSummary: ReserveReconciliationResult;
   goalOrder: string[];
   convert: (amount: number, currency: string) => number;
   onApplyGoalChange: (goal: FinancialGoal) => void;
@@ -26,7 +24,6 @@ interface Props {
 const STRATEGIES = [
   { id: 'constant', label: 'Constant pace' },
   { id: 'flexible', label: 'Flexible' },
-  { id: 'priority', label: 'Priority-first' },
 ];
 
 const shortDay = (date?: string) =>
@@ -39,7 +36,6 @@ export const GoalOptimizerPanel: React.FC<Props> = ({
   days,
   today,
   globalCushion,
-  reserveSummary,
   goalOrder,
   convert,
   onApplyGoalChange,
@@ -57,14 +53,13 @@ export const GoalOptimizerPanel: React.FC<Props> = ({
         days,
         today,
         globalCushion,
-        reserveSummary,
         convert,
         goalOrder,
         strategy,
         excludedGoalIds: excludedIds,
         adjustments,
       }),
-    [goals, activeGoalIds, accounts, days, today, globalCushion, reserveSummary, convert, goalOrder, strategy, excludedIds, adjustments],
+    [goals, activeGoalIds, accounts, days, today, globalCushion, convert, goalOrder, strategy, excludedIds, adjustments],
   );
 
   if (result.items.length === 0 && excludedIds.length === 0) return null;
@@ -137,7 +132,6 @@ export const GoalOptimizerPanel: React.FC<Props> = ({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="type-body-strong text-ink">{item.goalName}</span>
-                    <Badge tone="neutral">{GOAL_PRIORITY_LABELS[item.priority]}</Badge>
                     <Badge tone={item.feasible ? 'positive' : 'attention'}>
                       {item.feasible ? 'Feasible' : 'Shortfall'}
                     </Badge>
