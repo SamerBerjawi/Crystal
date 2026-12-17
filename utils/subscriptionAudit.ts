@@ -2,6 +2,7 @@ import type { Currency, RecurringTransaction, Transaction } from '../types';
 import { convertCurrency, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
 import { addDays, iso, monthlyEquivalent, type Converter } from './scheduleModel';
 import { normalizeString } from './subscriptionsModel';
+import { isCorrection } from './balanceEngine';
 
 /*
  * Subscription audit: what your active services cost, and what is worth a second look. Pure, and tested in
@@ -69,7 +70,7 @@ const chargesOf = (rt: RecurringTransaction, transactions: Transaction[]) => {
   const currency = (rt.currency || 'EUR') as Currency;
   const expectedAmount = Math.abs(rt.amount);
   return transactions
-    .filter(tx => tx.type === 'expense' && !tx.transferId && !tx.isBalanceAdjustment && !tx.isSplitParent && !tx.isCombinedParent)
+    .filter(tx => tx.type === 'expense' && !tx.transferId && !isCorrection(tx) && !tx.isSplitParent && !tx.isCombinedParent)
     .map(tx => ({
       tx,
       amount: round2(tx.currency && tx.currency !== currency ? convertCurrency(Math.abs(tx.amount), tx.currency, currency) : Math.abs(tx.amount)),

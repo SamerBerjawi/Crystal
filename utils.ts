@@ -1,4 +1,4 @@
-import { asOfAccountBalance, collectReversedTransactionIds } from './utils/balanceEngine';
+import { asOfAccountBalance, collectReversedTransactionIds, isCorrection } from './utils/balanceEngine';
 
 
 import { currencyDigits, currencySymbol } from './utils/currencies';
@@ -8,6 +8,7 @@ import { ASSET_TYPES, DEBT_TYPES, LIQUID_ACCOUNT_TYPES } from './constants';
 import { v4 as uuidv4 } from 'uuid';
 import Big from 'big.js';
 import { warnIgnored } from './utils/logging';
+import { countsIn, ownedFraction } from './utils/accountScope';
 
 // Setup to avoid scientific notation for typical business figures
 Big.NE = -10;
@@ -452,6 +453,8 @@ export function resolveAccountBalance(
     if (account.type === 'Vehicle' && account.ownership === 'Leased') {
         return safeRound(account.residualValue ?? 0, 2);
     }
+    // A90: a company car is used, not owned.
+    if (account.type === 'Vehicle' && account.ownership === 'Company') return 0;
 
     if (account.type === 'Loan' || account.type === 'Lending') {
         const breakdown = computeLoanBalanceBreakdown(account, own, loanPaymentOverrides[account.id] || {}, asOf);
@@ -510,7 +513,7 @@ export function calculateAccountTotals(
     loanPaymentOverrides: LoanPaymentOverrides = {},
     options: BalanceOptions = {}
 ) {
-    const analyticsAccounts = accounts.filter(acc => acc.includeInAnalytics ?? true);
+    const analyticsAccounts = accounts.filter(acc => countsIn(acc, 'netWorth'));
     const txsByAccount = new Map<string, Transaction[]>();
     for (const tx of transactions) {
         const list = txsByAccount.get(tx.accountId);
@@ -523,7 +526,8 @@ export function calculateAccountTotals(
     let creditCardDebt = 0;
 
     analyticsAccounts.forEach(acc => {
-        const native = resolveAccountBalance(acc, txsByAccount.get(acc.id) || [], loanPaymentOverrides, options);
+        // AT-402: only your share of a shared account counts in net worth.
+        const native = resolveAccountBalance(acc, txsByAccount.get(acc.id) || [], loanPaymentOverrides, options) * ownedFraction(acc);
         const { asset, debt } = classifyAccountBalanceMain(acc, native, options.rates);
         totalAssets = safeAdd(totalAssets, asset);
         totalDebt = safeAdd(totalDebt, debt);
@@ -623,14 +627,15 @@ export const flattenCategories = (categories: Category[], parentId?: string): Om
 
 export const arrayToCSV = (data: any[]): string => {
     if (data.length === 0) return '';
-    const headers = Object.keys(data[0]);
+    // Every row's columns, not just the first row's, so no field is dropped.
+    const headers = [...new Set(data.flatMap(row => Object.keys(row)))];
     const csvRows = [];
     csvRows.push(headers.join(','));
 
     for (const row of data) {
         const values = headers.map(header => {
             const val = row[header];
-            const value = typeof val === 'object' && val !== null ? JSON.stringify(val) : val;
+            const value = typeof val === 'object' && val !== null ? JSON.stringify(val) : (val ?? '');
             const escaped = ('' + value).replace(/"/g, '""');
             return `"${escaped}"`;
         });
@@ -692,7 +697,7 @@ export function getCreditCardStatementDetails(
 
     const transactionsInPeriod = allTransactions.filter(tx => {
         if (tx.accountId !== creditCardAccount.id) return false;
-        if (tx.isSplitParent || tx.isCombinedParent || tx.isBalanceAdjustment) return false;
+        if (tx.isSplitParent || tx.isCombinedParent || isCorrection(tx)) return false;
         const txDate = parseLocalDate(tx.date);
         return txDate >= statementStart && txDate <= statementEnd;
     });
@@ -953,7 +958,8 @@ export function generateSyntheticCardFees(accounts: Account[], today: Date = new
 
 export function generateSyntheticPropertyTransactions(accounts: Account[], referenceDate: Date = new Date()): RecurringTransaction[] {
     const syntheticItems: RecurringTransaction[] = [];
-    const properties = accounts.filter(acc => acc.type === 'Property');
+    // D-AT-09: only properties not yet converted to ordinary recurring items (utils/propertySeries.ts).
+    const properties = accounts.filter(acc => acc.type === 'Property' && !acc.propertySeriesConvertedOn);
     const today = toLocalISOString(referenceDate);
 
     properties.forEach(property => {

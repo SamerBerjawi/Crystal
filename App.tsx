@@ -71,6 +71,7 @@ import { Banner, Spinner } from './components/ui/States';
 import { useIdleLock } from './hooks/useIdleLock';
 import { DEFAULT_AUTO_LOCK_MINUTES } from './utils/lockModel';
 import { migrateRules } from './utils/rulesMigration';
+import { convertPropertySeries } from './utils/propertySeries';
 import NotificationCenter, { type SmartAlertItem } from './components/NotificationCenter';
 const OnboardingModal = lazyWithRetry(() => import('./components/OnboardingModal'));
 const AddTransactionModal = lazyWithRetry(() => import('./components/AddTransactionModal'));
@@ -82,6 +83,7 @@ import { fetchEcbRates } from './src/services/exchangeRates';
 import { currenciesInUse } from './utils/currencies';
 import { saveDevCache, loadDevCache, clearDevCache } from './utils/browserCache';
 import { warnIgnored } from './utils/logging';
+import { accountIdsIn } from './utils/accountScope';
 import { startPrivacyMask } from './utils/privacyMask';
 
 const LOCK_CHANNEL = 'crystal-lock';
@@ -730,6 +732,16 @@ const App: React.FC = () => {
     setIsOnboardingOpen(false);
   };
 
+  // D-AT-09: once per load, property tax/insurance/HOA/rent generated from details become ordinary recurring items.
+  // Runs after the loaded baseline, so the change is saved like any edit.
+  useEffect(() => {
+    if (!isDataLoaded) return;
+    const result = convertPropertySeries(accounts, recurringTransactions, toLocalISOString(new Date()));
+    if (!result) return;
+    setAccounts(result.accounts);
+    setRecurringTransactions(result.recurring);
+    if (result.added.length && !isDemoMode) toast.info(`${result.added.length} property ${result.added.length === 1 ? 'item is' : 'items are'} now ordinary recurring items in Planning`, { description: 'Tax, insurance, fees and rent from property details no longer update the forecast on their own. Edit or remove them in Schedule.', duration: 12000 });
+  }, [loadGeneration, isDataLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('accounts'); }, [accounts, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('transactions'); }, [transactions, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('investmentTransactions'); }, [investmentTransactions, isDataLoaded, markSliceDirty]);
@@ -1157,7 +1169,7 @@ const App: React.FC = () => {
 
     const nowDate = new Date();
     const monthPrefix = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
-    const analyticsAccountIds = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
+    const analyticsAccountIds = accountIdsIn(accounts, 'reports');
     const monthExpenses = transactions.filter(tx =>
       tx.type === 'expense' &&
       !tx.transferId &&
@@ -1266,13 +1278,13 @@ const App: React.FC = () => {
       return <PageLoader label="Loading holding..." />;
     }
     if (viewingAccountId) {
-      if (viewingAccount) return <AccountDetail account={viewingAccount} setCurrentPage={setCurrentPage} setViewingAccountId={setViewingAccountId} onOpenAccount={handleOpenAccountDetail} saveAccount={handleSaveAccount} deleteAccount={handleDeleteAccount} onToggleStatus={handleToggleAccountStatus} enableBankingLink={enableBankingLinkMap.get(viewingAccount.id)} onTriggerEnableBankingSync={handleSyncEnableBankingConnection} onCloseAsset={handleCloseAsset} onRevertClosure={handleRevertAccountClosure} />;
+      if (viewingAccount) return <AccountDetail account={viewingAccount} setCurrentPage={setCurrentPage} setViewingAccountId={setViewingAccountId} onOpenAccount={handleOpenAccountDetail} saveAccount={handleSaveAccount} deleteAccount={handleDeleteAccount} onToggleStatus={handleToggleAccountStatus} enableBankingLink={enableBankingLinkMap.get(viewingAccount.id)} onTriggerEnableBankingSync={handleSyncEnableBankingConnection} onCloseAsset={handleCloseAsset} onRevertClosure={handleRevertAccountClosure} onNavigateToTransactions={navigateToTransactions} />;
       return <PageLoader label="Loading account..." />;
     }
     switch (currentPage) {
       case 'Dashboard': return <Dashboard user={currentUser!} incomeCategories={incomeCategories} expenseCategories={expenseCategories} financialGoals={financialGoals} recurringTransactions={recurringTransactions} recurringTransactionOverrides={recurringTransactionOverrides} loanPaymentOverrides={loanPaymentOverrides} tasks={Array.isArray(tasks) ? tasks : []} saveTask={handleSaveTask} setCurrentPage={setCurrentPage} onOpenAccount={handleOpenAccountDetail} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} />;
-      case 'Accounts': return <Accounts accounts={accounts} transactions={transactions} saveAccount={handleSaveAccount} deleteAccount={handleDeleteAccount} setCurrentPage={setCurrentPage} setViewingAccountId={setViewingAccountId} onViewAccount={handleOpenAccountDetail} saveTransaction={handleSaveTransaction} accountOrder={accountOrder} setAccountOrder={setAccountOrder} initialSortBy={preferences.defaultAccountOrder} warrants={warrants} onToggleAccountStatus={handleToggleAccountStatus} onNavigateToTransactions={navigateToTransactions} linkedEnableBankingAccountIds={linkedEnableBankingAccountIds} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} />;
-      case 'Transactions': return <Transactions user={currentUser!} initialAccountFilter={transactionsViewFilters.current.accountName ?? null} initialTagFilter={transactionsViewFilters.current.tagId ?? null} onClearInitialFilters={clearPendingTransactionFilters} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} />;
+      case 'Accounts': return <Accounts accounts={accounts} transactions={transactions} saveAccount={handleSaveAccount} deleteAccount={handleDeleteAccount} setCurrentPage={setCurrentPage} setViewingAccountId={setViewingAccountId} onViewAccount={handleOpenAccountDetail} saveTransaction={handleSaveTransaction} accountOrder={accountOrder} setAccountOrder={setAccountOrder} initialSortBy={preferences.defaultAccountOrder} warrants={warrants} onToggleAccountStatus={handleToggleAccountStatus} onNavigateToTransactions={navigateToTransactions} linkedEnableBankingAccountIds={linkedEnableBankingAccountIds} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} enableBankingConnections={enableBankingConnections} />;
+      case 'Transactions': return <Transactions user={currentUser!} initialAccountFilter={transactionsViewFilters.current.accountId ?? transactionsViewFilters.current.accountName ?? null} initialTagFilter={transactionsViewFilters.current.tagId ?? null} onClearInitialFilters={clearPendingTransactionFilters} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} />;
       case 'Reports': return <ReportsPage setCurrentPage={setCurrentPage} />;
       case 'Budget': return <Budgeting />;
       case 'Forecasting': return <Forecasting />;

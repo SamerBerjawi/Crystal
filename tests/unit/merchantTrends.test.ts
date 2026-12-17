@@ -17,9 +17,11 @@ const naive = (entities: any[], txs: any[], accounts: any[], showAdj: boolean) =
         if (!t.merchant) return;
         if (normalizeMerchantKey(t.merchant) === e.logoKey) {
           const i = months.indexOf(t.date.slice(0, 7));
-          if (i !== -1) sums[i] += Math.abs(convertToEur(t.amount, t.currency));
+          // A71: net per month, so refunds take away from spending.
+          if (i !== -1) sums[i] += convertToEur(t.amount, t.currency);
         }
       });
+      sums.forEach((v, i) => { sums[i] = Math.abs(v); });
     } else {
       const ids = new Set(accounts.filter(a => a.financialInstitution && normalizeMerchantKey(a.financialInstitution) === e.logoKey).map(a => a.id));
       txs.forEach(t => {

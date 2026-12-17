@@ -22,6 +22,8 @@ export interface TxLocation {
   latitude?: number;
   longitude?: number;
   locationLabel: string;
+  /** TXN-13: kept from a branch fill until you change the place yourself. */
+  locationSource?: 'inferred';
 }
 
 export interface TxForm extends TxLocation {
@@ -157,6 +159,7 @@ export const initialTxForm = (
     latitude: edit.latitude,
     longitude: edit.longitude,
     locationLabel: edit.locationLabel || '',
+    locationSource: edit.locationSource,
   } : EMPTY_LOCATION;
 
   const base = { ...form, ...location, date: edit.date, notes: edit.notes || '', tagIds: edit.tagIds || [], assetId: edit.assetId || '', excludeFromBudget: !!edit.excludeFromBudget, categoryEdited: !!edit.category, descriptionEdited: !!edit.description, locationEdited: !!edit.address };
@@ -505,6 +508,7 @@ const locationFields = (form: TxForm) => {
   return {
     address: text(form.address), placeName: text(form.placeName), street: text(form.street), city: text(form.city), postalCode: text(form.postalCode),
     state: text(form.stateRegion), country: text(form.country), latitude: coordinate(form.latitude), longitude: coordinate(form.longitude), locationLabel: text(form.locationLabel),
+    locationSource: form.locationSource,
   };
 };
 

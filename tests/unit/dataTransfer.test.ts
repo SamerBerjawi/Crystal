@@ -42,3 +42,19 @@ test('restore merges by id, replaces on request and leaves other sections alone'
   const prefs = applyRestore(current, { preferences: { currency: 'USD' } } as any, {});
   assert.deepEqual(prefs.preferences, { currency: 'USD', country: 'BE' });
 });
+
+test('A27 transaction CSV keeps the bank values in their own columns and every row has every column', async () => {
+  const { arrayToCSV } = await import('../../utils');
+  const withBank = { ...source, transactions: [
+    { id: '1', accountId: 'a', date: '2026-01-10', merchant: 'Mine', amount: -5 },
+    { id: '2', accountId: 'a', date: '2026-01-11', merchant: 'Renamed', amount: -7, bankSource: { merchant: 'BANK TXT', description: 'raw', amount: -7, date: '2026-01-11' } },
+  ] } as unknown as ExportSource;
+  const [table] = buildCsvExports({ format: 'csv', dataTypes: ['transactions'] }, withBank);
+  assert.equal(table.rows[1].merchant, 'Renamed');
+  assert.equal(table.rows[1].bankMerchant, 'BANK TXT');
+  assert.equal(table.rows[0].bankMerchant, '');
+  assert.ok(!('bankSource' in table.rows[1]));
+  const [header, first] = arrayToCSV([{ a: 1 }, { a: 2, b: 3 }]).split('\n');
+  assert.equal(header, 'a,b');
+  assert.equal(first, '"1",""');
+});

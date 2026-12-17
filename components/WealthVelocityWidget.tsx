@@ -8,6 +8,7 @@ import { HorizonArea } from './ForecastHorizonChart';
 import { Badge } from './ui/Display';
 import { Amount, PrivacyContext } from './ui/Money';
 import { useWidgetBox } from './ui/WidgetGrid';
+import { isCorrection } from '../utils/balanceEngine';
 
 interface WealthVelocityWidgetProps {
   transactions: Transaction[];
@@ -30,7 +31,7 @@ const WealthVelocityWidget: React.FC<WealthVelocityWidgetProps> = ({
       const start = new Date(d.getFullYear(), d.getMonth(), 1);
       const end = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
       const delta = transactions
-        .filter(t => !t.transferId && !t.isSplitParent && !t.isCombinedParent && !t.isBalanceAdjustment && parseLocalDate(t.date) >= start && parseLocalDate(t.date) <= end)
+        .filter(t => !t.transferId && !t.isSplitParent && !t.isCombinedParent && !isCorrection(t) && parseLocalDate(t.date) >= start && parseLocalDate(t.date) <= end)
         .reduce((sum, t) => sum + toDisplay(convertToMain(t.amount, t.currency)), 0);
       data.push({ date: d, delta });
     }

@@ -1,6 +1,7 @@
 import type { Account, Currency, Membership, RecurrenceFrequency, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
 import { advanceRecurrenceDate, convertCurrency, parseLocalDate, round2, safeAdd, toLocalISOString } from '../utils';
 import { addDays, buildOccurrences, isOpen, iso, monthlyEquivalent, type Converter } from './scheduleModel';
+import { isCorrection } from './balanceEngine';
 
 /*
  * Subscriptions model: spotting subscriptions in your transactions, and the figures on the page.
@@ -78,7 +79,7 @@ const calculateFrequency = (intervals: number[]): RecurrenceFrequency | null => 
 /** Finds repeating payments that aren't tracked or ignored yet (SUB-02). */
 export const detectSubscriptions = (transactions: Transaction[], recurring: RecurringTransaction[], ignored: string[], today: Date): DetectedSubscription[] => {
   const groups: Record<string, Transaction[]> = {};
-  const expenseTransactions = transactions.filter(t => t.type === 'expense' && !t.transferId && !t.isBalanceAdjustment && !t.isSplitParent && !t.isCombinedParent);
+  const expenseTransactions = transactions.filter(t => t.type === 'expense' && !t.transferId && !isCorrection(t) && !t.isSplitParent && !t.isCombinedParent);
 
   // Group by normalized merchant/description
   expenseTransactions.forEach(tx => {
@@ -430,7 +431,7 @@ export const priceChanges = (
         tx =>
           tx.type === 'expense' &&
           !tx.transferId &&
-          !tx.isBalanceAdjustment &&
+          !isCorrection(tx) &&
           !tx.isSplitParent &&
           !tx.isCombinedParent
       )

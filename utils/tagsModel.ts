@@ -1,5 +1,6 @@
 import { Tag, Transaction } from '../types';
 import { convertToMain, parseLocalDate, safeAdd } from '../utils';
+import { isCorrection } from './balanceEngine';
 
 export type TagSort = 'count' | 'amount' | 'name';
 
@@ -15,7 +16,7 @@ const HISTORY_MONTHS = 6;
 const monthKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}`;
 
 const isCountableTransaction = (tx: Transaction) =>
-  !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment;
+  !tx.isSplitParent && !tx.isCombinedParent && !isCorrection(tx);
 
 export const summariseTags = (tags: Tag[], transactions: Transaction[], today = new Date()): TagSummary[] => {
   const months = Array.from({ length: HISTORY_MONTHS }, (_, index) => monthKey(new Date(today.getFullYear(), today.getMonth() - (HISTORY_MONTHS - 1 - index), 1)));

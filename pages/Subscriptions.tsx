@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { Membership, RecurringTransaction } from '../types';
 import { convertToMain, parseLocalDate, getMainCurrency, round2 } from '../utils';
@@ -60,7 +61,7 @@ const Subscriptions: React.FC = () => {
   const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
   const isPhone = useIsMobile();
 
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const [tab, setTab] = useState<Tab>('active');
   const [scope, setScope] = useState<Scope>('services');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');

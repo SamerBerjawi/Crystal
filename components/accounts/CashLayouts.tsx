@@ -1,18 +1,20 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { Account, Category, Transaction } from '../../types';
-import { flattenCategories, getCreditCardStatementDetails, parseLocalDate, safeAdd, safeRound } from '../../utils';
-import { accountHasCard, computeAccountDisplayBalance, isMealVoucherAccount, topMerchantsThisMonth } from '../../utils/accountsModel';
-import { computeOperatingAccountMetrics, computeSavingsAccountMetrics, isSavingsInterestTransaction } from '../../utils/accountDetailModel';
+import { flattenCategories, formatCurrency, getCreditCardStatementDetails, parseLocalDate, safeAdd, safeRound, toLocalISOString } from '../../utils';
+import { accountHasCard, computeAccountDisplayBalance, isMealVoucherAccount, topMerchantsThisMonth, transferSuggestion } from '../../utils/accountsModel';
+import { computeOperatingAccountMetrics, computeSavingsAccountMetrics, isSavingsInterestTransaction, plannedInterestDraft } from '../../utils/accountDetailModel';
 import { dailyBalanceHistory, isoMonth, lastMonths, monthLabel, monthlyBalanceHistory, monthlyFlows, splitByLabel, statementPeriodFor } from '../../utils/accountPagesModel';
 import { transferPartners } from '../../utils/accountLinks';
 import { liveSeries } from '../../utils/scheduleModel';
 import { mergeWarrantTaxBills } from '../../utils/forecastModel';
-import { usePreferencesSelector, useWarrantsContext } from '../../contexts/DomainProviders';
-import { useScheduleContext } from '../../contexts/FinancialDataContext';
+import { useAccountsContext, usePreferencesSelector, useWarrantsContext } from '../../contexts/DomainProviders';
+import { useCategoryContext, useGoalsContext, useScheduleContext } from '../../contexts/FinancialDataContext';
 import { useInsightsView } from '../../contexts/InsightsViewContext';
 import CardFace from '../CardFace';
+import RecurringTransactionModal from '../RecurringTransactionModal';
 import { MerchantLogo } from '../EntityIcon';
 import { Row } from '../ui/Display';
+import { Button } from '../ui/Actions';
 import { Amount } from '../ui/Money';
 import { EmptyState } from '../ui/States';
 import AccountShell from './AccountShell';
@@ -21,6 +23,7 @@ import { addAction, bankDetails, commonActions, day, daysUntil, detailsTab, mone
 import { activityTab } from './ActivityView';
 import AccountMoneyFlow from './AccountMoneyFlow';
 import { useAccountPage, useAccountProjection, useBalanceChange } from './useAccountPage';
+import { isCorrection } from '../../utils/balanceEngine';
 
 const categoryLookup = (categories: Category[]) => {
   const flat = flattenCategories(categories);
@@ -40,7 +43,7 @@ const useCategorySplit = (own: Transaction[], convert: (tx: Transaction) => numb
     const month = thisMonth();
     const colours = new Map<string, string | undefined>();
     const items = own
-      .filter(tx => tx.date.startsWith(month) && convert(tx) < 0 && !tx.transferId && !tx.isBalanceAdjustment)
+      .filter(tx => tx.date.startsWith(month) && convert(tx) < 0 && !tx.transferId && !isCorrection(tx))
       .map(tx => {
         const { label, color } = lookup(tx.category);
         colours.set(label, color);
@@ -52,8 +55,12 @@ const useCategorySplit = (own: Transaction[], convert: (tx: Transaction) => numb
 /** Last 30 days of balance and the next 30 from the forecast, with what moves it pinned on the line. */
 type Tile = { span: Span; rows?: Rows };
 
-const Runway: React.FC<{ account: Account; todayBalance: number; amounts: { date: string; amount: number }[]; onOpenAccount: (id: string) => void; tile?: Tile }> = ({ account, todayBalance, amounts, tile }) => {
+const Runway: React.FC<{ account: Account; todayBalance: number; amounts: { date: string; amount: number }[]; onOpenAccount: (id: string) => void; onAddTransfer?: AccountPanelProps['onAddTransfer']; tile?: Tile }> = ({ account, todayBalance, amounts, onAddTransfer, tile }) => {
   const projection = useAccountProjection(account, todayBalance, 30);
+  const { accounts } = useAccountsContext();
+  const { financialGoals } = useGoalsContext();
+  const conversionRates = usePreferencesSelector(p => p.conversionRates);
+  const suggestion = useMemo(() => transferSuggestion(account, projection.lowest && { value: projection.lowest.value, date: projection.days.find(day => day.value < 0)?.date ?? projection.lowest.date }, accounts, financialGoals, toLocalISOString(new Date()), conversionRates), [account, projection.lowest, accounts, financialGoals, conversionRates]);
   const { points, todayIndex, markers } = useMemo(() => {
     const history = dailyBalanceHistory(todayBalance, amounts, 31);
     const ahead = projection.days.map(item => ({ date: parseLocalDate(item.date), balance: item.value }));
@@ -72,7 +79,17 @@ const Runway: React.FC<{ account: Account; todayBalance: number; amounts: { date
       subtitle="The last 30 days, and the next 30 from your schedule, bills, cards, loans and goals"
       action={projection.lowest ? <span className="type-caption text-right text-muted">Lowest ahead<br /><span className="type-figure-row text-ink"><Amount value={projection.lowest.value} currency={account.currency} tone="loss" /></span> {shortDay(projection.lowest.date)}</span> : undefined}
     >
-      <TimeSeries data={points} series={[{ key: 'balance', label: 'Balance', color: 'var(--chart-1)', dashFromIndex: todayIndex }]} currency={account.currency} markers={markers} terminalKey="balance" showLegend={false} height="fill" />
+      <div className="flex h-full flex-col">
+      <div className="min-h-0 flex-1">
+        <TimeSeries data={points} series={[{ key: 'balance', label: 'Balance', color: 'var(--chart-1)', dashFromIndex: todayIndex }]} currency={account.currency} markers={markers} terminalKey="balance" showLegend={false} height="fill" />
+      </div>
+      {suggestion && onAddTransfer && (
+        <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[var(--radius-lg)] bg-surface-sunken px-3 py-2">
+          <p className="type-body min-w-0">Moving <Amount value={suggestion.amount} currency={account.currency} /> from {suggestion.donor.name} by {shortDay(suggestion.by)} keeps this account above zero.</p>
+          <Button size="sm" variant="secondary" onPress={() => onAddTransfer({ from: suggestion.donor.id, to: account.id, amount: suggestion.amount, date: suggestion.by })}>Set up transfer</Button>
+        </div>
+      )}
+      </div>
     </Section>
   );
 };
@@ -198,7 +215,7 @@ export const CheckingLayout: React.FC<AccountPanelProps> = props => {
           content: (
             <>
               <Board>
-                <Runway account={account} todayBalance={page.todayBalance} amounts={page.amounts} onOpenAccount={props.onOpenAccount} tile={{ span: 'wide' }} />
+                <Runway account={account} todayBalance={page.todayBalance} amounts={page.amounts} onOpenAccount={props.onOpenAccount} onAddTransfer={props.onAddTransfer} tile={{ span: 'wide' }} />
                 <ComingUp account={account} todayBalance={page.todayBalance} onOpenAccount={props.onOpenAccount} accounts={page.accounts} tile={{ span: 'side' }} />
                 <Section title="In and out" subtitle="Money in, money out and the balance, period by period" span="wide" rows={2}>
                   <AccountMoneyFlow account={account} transactions={page.own} convert={page.convert} todayBalance={page.todayBalance} categories={props.categories} />
@@ -220,6 +237,9 @@ export const CheckingLayout: React.FC<AccountPanelProps> = props => {
 export const SavingsLayout: React.FC<AccountPanelProps> = props => {
   const { account } = props;
   const page = useAccountPage(account, props);
+  const { recurringTransactions, saveRecurringTransaction } = useScheduleContext();
+  const { incomeCategories, expenseCategories } = useCategoryContext();
+  const [interestDraft, setInterestDraft] = useState<ReturnType<typeof plannedInterestDraft>>(null);
   const savings = useMemo(
     () => computeSavingsAccountMetrics(account, props.accountTransactions.map(item => item.tx), props.categories, { conversionRates: page.conversionRates, showBalanceAdjustments: props.showBalanceAdjustments }),
     [account, props.accountTransactions, props.categories, page.conversionRates, props.showBalanceAdjustments]
@@ -267,17 +287,21 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
     }).filter(item => item.total > 0);
   }, [account, page.transactions, page.accounts, page.convert]);
 
+  // AT-405: an explicit interest income for the forecast, only when you confirm it in the usual form.
+  const planInterest = plannedInterestDraft(account, savings.projectedMonthlyInterest, recurringTransactions, new Date());
   const maturity = account.maturityDate ? parseLocalDate(account.maturityDate) : null;
   const maturityDays = maturity ? daysUntil(maturity) : null;
 
   return (
+    <>
     <AccountShell
       account={account}
       context={`Savings${account.financialInstitution ? `, ${account.financialInstitution}` : ''}`}
       value={page.todayBalance}
-      heroNote={savings.apy > 0 ? `${savings.apy}% APY · about ${Math.round(savings.projectedMonthlyInterest)} ${account.currency} a month in interest` : 'No interest rate set'}
+      heroNote={[savings.apy > 0 ? `${savings.apy}% APY · about ${Math.round(savings.projectedMonthlyInterest)} ${account.currency} a month in interest` : 'No interest rate set', account.noticeDays ? `${account.noticeDays} days' notice to withdraw` : ''].filter(Boolean).join(' · ')}
       kpis={[
-        { label: 'Interest this year', value: money(savings.totalInterestYTD, account) },
+        // AT-405: what the bank paid, apart from the estimate of what has built up since and isn't in the balance yet.
+        { label: 'Interest paid this year', value: money(savings.recordedInterestYTD, account), context: savings.accruedInterestYTD > 0 ? `Plus about ${formatCurrency(savings.accruedInterestYTD, account.currency)} earned, not paid yet` : undefined },
         { label: 'Saved this year', value: money(savedThisYear, account), context: 'Deposits less withdrawals' },
         { label: 'In 12 months', value: money(chart.inAYear, account), context: 'At this pace and rate' },
         maturity ? { label: 'Matures', value: shortDay(maturity), context: maturityDays !== null && maturityDays >= 0 ? `In ${maturityDays} days` : 'Matured' } : { label: 'Growth, 90 days', value: savings.growthIndexLabel },
@@ -287,7 +311,7 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
       onOpenAccount={props.onOpenAccount}
       onOpenGoals={props.onOpenGoals}
       mainAction={addAction(props)}
-      actions={commonActions(props)}
+      actions={[...commonActions(props), ...(planInterest ? [{ id: 'plan-interest', label: 'Plan interest', icon: 'calendar-add-01', onPress: () => setInterestDraft(planInterest) }] : [])]}
       onBack={props.onBack}
       tabs={[
         {
@@ -340,6 +364,17 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
         detailsTab([...bankDetails(account), { label: 'Interest', value: account.apy ? `${account.apy}% APY` : undefined }, { label: 'Matures', value: day(account.maturityDate) }]),
       ]}
     />
+    {interestDraft && (
+      <RecurringTransactionModal
+        onClose={() => setInterestDraft(null)}
+        onSave={data => { saveRecurringTransaction(data); setInterestDraft(null); }}
+        accounts={props.accounts}
+        incomeCategories={incomeCategories}
+        expenseCategories={expenseCategories}
+        recurringTransactionToEdit={interestDraft}
+      />
+    )}
+    </>
   );
 };
 

@@ -12,6 +12,7 @@ import { Badge } from './ui/Display';
 import Icon from './ui/Icon';
 import { Amount } from './ui/Money';
 import { cn } from '../lib/utils';
+import { countsIn } from '../utils/accountScope';
 
 const STEP_ICON: Record<BridgeKind, string> = {
   income: 'arrow-down-02',
@@ -44,7 +45,7 @@ const NetWorthBridgeWidget: React.FC<NetWorthBridgeWidgetProps> = ({ duration, a
 
   const scoped = useMemo(() => {
     const chosen = new Set(accountIds);
-    return accounts.filter(a => (chosen.size === 0 || chosen.has(a.id)) && (a.includeInAnalytics ?? true));
+    return accounts.filter(a => (chosen.size === 0 || chosen.has(a.id)) && countsIn(a, 'netWorth'));
   }, [accounts, accountIds]);
 
   const range = useMemo(

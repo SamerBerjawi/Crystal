@@ -118,7 +118,7 @@ test('ledger history counts split parents once, ignores combined summaries and c
   const day = '2026-11-02';
   const rows = [tx('a',day,-100,{id:'parent',isSplitParent:true}), tx('a',day,-100,{parentTransactionId:'parent'}),
     tx('a',day,-100,{isCombinedParent:true}), tx('a',day,25,{isMarketAdjustment:true})];
-  assert.deepEqual(balanceHistory([account({balance:925}),account({id:'closed',status:'closed',balance:500})],rows,today).map(p=>p.value),[1000,925]);
+  assert.deepEqual(balanceHistory([account({balance:925}),account({id:'closed',status:'closed',balance:500})],rows,today).map(p=>p.value),[1500,1425]); // D-AT-08: closed with money left still counts
 });
 
 test('USD ledger converted at fixed current FX for both monthly points', () => {

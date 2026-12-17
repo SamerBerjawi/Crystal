@@ -15,22 +15,24 @@ import Icon from '../components/ui/Icon';
 import { cn } from '../lib/utils';
 import { isAlwaysFile, ordinaryRules, ruleMatches } from '../utils/rules';
 import { useAccountsContext } from '../contexts/DomainProviders';
-import { accountNameOf, buildRevert, buildRun, moveRule, previewChanges, RuleChange, ruleSuggestions, sentenceText, shiftRule } from '../utils/rulesModel';
+import { accountNameOf, buildRevert, buildRun, moveRule, previewChanges, retainHistory, RuleChange, ruleSuggestions, sentenceText, shiftRule } from '../utils/rulesModel';
 
 interface RulesProps {
   preferences: AppPreferences;
   setPreferences: React.Dispatch<React.SetStateAction<AppPreferences>>;
   transactions: Transaction[];
-  saveTransaction: (updatedTxs: any[], transactionsToDelete?: string[], options?: any) => void;
+  saveTransaction: (updatedTxs: any[], transactionsToDelete?: string[], options?: any) => boolean | void;
   incomeCategories: Category[];
   expenseCategories: Category[];
   setCurrentPage: (page: Page) => void;
 }
 
-const MAX_LOGS = 500;
-const MAX_RUNS = 10;
+// Retention: 90 days, never fewer than the newest 10 runs / 500 lines, never more than 100 runs / 5,000 lines (TXN-15).
+const keepRuns = <T extends { timestamp: string }>(runs: T[]) => retainHistory(runs, new Date().toISOString(), 10, 100);
+const keepLogs = <T extends { timestamp: string }>(logs: T[]) => retainHistory(logs, new Date().toISOString(), 500, 5000);
 const FILING_PAGE = 25;
 const SUGGESTION_PAGE = 5;
+const EMPTY_DISMISSED: string[] = [];
 const EMPTY_RULES: TransactionRule[] = [];
 
 type RuleFilterTab = 'all' | 'always' | 'custom' | 'inactive';
@@ -68,6 +70,7 @@ const Rules: React.FC<RulesProps> = ({
   expenseCategories,
 }) => {
   const rules = preferences.transactionRules ?? EMPTY_RULES;
+  const dismissedSuggestions = preferences.dismissedRuleSuggestions ?? EMPTY_DISMISSED;
   const { accounts } = useAccountsContext();
 
   const accountMap = useMemo(() => new Map(accounts.map(acc => [acc.id, acc.name])), [accounts]);
@@ -82,7 +85,6 @@ const Rules: React.FC<RulesProps> = ({
   const [visibleSuggestions, setVisibleSuggestions] = useState(SUGGESTION_PAGE);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; edge: 'before' | 'after' } | null>(null);
-  const [dismissedSuggestions, setDismissedSuggestions] = useState<Set<string>>(new Set());
 
   const setRules = (update: (current: TransactionRule[]) => TransactionRule[]) =>
     setPreferences(prev => ({ ...prev, transactionRules: update(prev.transactionRules ?? []) }));
@@ -103,7 +105,7 @@ const Rules: React.FC<RulesProps> = ({
   // Rule suggestions from recurring transaction patterns
   const rawSuggestions = useMemo(() => ruleSuggestions(transactions, rules), [rules, transactions]);
   const suggestions = useMemo(
-    () => rawSuggestions.filter(s => !dismissedSuggestions.has(s.id)),
+    () => rawSuggestions.filter(s => !dismissedSuggestions.includes(s.id)),
     [rawSuggestions, dismissedSuggestions]
   );
 
@@ -163,28 +165,30 @@ const Rules: React.FC<RulesProps> = ({
 
   const applyChanges = (changes: RuleChange[]) => {
     const { payload, backup, logs } = buildRun(changes, new Date().toISOString(), nameOf);
+    // History is written only after the transactions saved, so a refused save leaves no run to undo (TXN-03, A64).
+    if (saveTransaction(payload, [], { skipRules: true }) === false) return;
     setPreferences(prev => ({
       ...prev,
       lastRuleRunBackup: backup,
-      ruleExecutionHistory: [backup, ...(prev.ruleExecutionHistory ?? [])].slice(0, MAX_RUNS),
-      ruleExecutionLogs: [...logs, ...(prev.ruleExecutionLogs ?? [])].slice(0, MAX_LOGS),
+      ruleExecutionHistory: keepRuns([backup, ...(prev.ruleExecutionHistory ?? [])]),
+      ruleExecutionLogs: keepLogs([...logs, ...(prev.ruleExecutionLogs ?? [])]),
     }));
-    saveTransaction(payload, [], { skipRules: true });
     toast.success(`${payload.length} ${payload.length === 1 ? 'transaction' : 'transactions'} updated`);
   };
 
   const undoRun = (run: RuleRunBackup) => {
-    const { payload, logs } = buildRevert(run, transactions, new Date().toISOString());
-    if (payload.length === 0) return void toast.error('Those transactions no longer exist.');
-    saveTransaction(payload, [], { skipRules: true });
+    const { payload, logs, protectedFields } = buildRevert(run, transactions, new Date().toISOString());
+    const kept = protectedFields.length > 0 ? ` ${protectedFields.length} ${protectedFields.length === 1 ? 'field you changed since was' : 'fields you changed since were'} kept.` : '';
+    if (payload.length === 0) return void toast.info(protectedFields.length ? `Nothing to undo.${kept}` : 'Those transactions no longer exist.');
+    if (saveTransaction(payload, [], { skipRules: true }) === false) return;
     const runId = run.batchId ?? run.id ?? run.timestamp;
     setPreferences(prev => ({
       ...prev,
       lastRuleRunBackup: (prev.lastRuleRunBackup?.batchId ?? prev.lastRuleRunBackup?.timestamp) === runId ? undefined : prev.lastRuleRunBackup,
       ruleExecutionHistory: (prev.ruleExecutionHistory ?? []).filter(item => (item.batchId ?? item.id ?? item.timestamp) !== runId),
-      ruleExecutionLogs: [...logs, ...(prev.ruleExecutionLogs ?? []).map(log => (log.batchId === run.batchId ? { ...log, isReverted: true } : log))].slice(0, MAX_LOGS),
+      ruleExecutionLogs: keepLogs([...logs, ...(prev.ruleExecutionLogs ?? []).map(log => (log.batchId === run.batchId ? { ...log, isReverted: true } : log))]),
     }));
-    toast.success(`${payload.length} ${payload.length === 1 ? 'transaction' : 'transactions'} restored`);
+    toast.success(`${payload.length} ${payload.length === 1 ? 'transaction' : 'transactions'} restored`, kept ? { description: kept.trim() } : undefined);
   };
 
   const endDrag = () => {
@@ -209,6 +213,54 @@ const Rules: React.FC<RulesProps> = ({
 
   const hasNoRules = rules.length === 0;
 
+
+  const suggestionsPanel = suggestions.length > 0 ? (
+<aside aria-label="Rule suggestions" className="min-w-0 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="type-card-title text-ink">Worth making</h2>
+                      <p className="type-caption text-muted">Recurring transaction patterns</p>
+                    </div>
+                    <Badge tone="attention">{suggestions.length} new</Badge>
+                  </div>
+
+                  <ul className="space-y-3">
+                    {suggestions.slice(0, visibleSuggestions).map(suggestion => (
+                      <li key={suggestion.id} className="surface-card min-w-0 space-y-3 rounded-[var(--radius-xl)] p-4 shadow-sm">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="type-body-strong text-ink">{suggestion.rule.name}</span>
+                          <IconButton
+                            icon="cancel-01"
+                            label="Dismiss suggestion"
+                            onPress={() => setPreferences(prev => ({ ...prev, dismissedRuleSuggestions: [...new Set([...(prev.dismissedRuleSuggestions ?? []), suggestion.id])] }))}
+                          />
+                        </div>
+
+                        <RuleSentence rule={suggestion.rule} nameOf={nameOf} />
+
+                        <p className="type-caption text-muted">{suggestion.reason}</p>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <Button size="sm" icon="add-01" onPress={() => saveRule(suggestion.rule)}>
+                            Add rule
+                          </Button>
+                          <Button size="sm" variant="ghost" onPress={() => setEditing({ rule: suggestion.rule })}>
+                            Edit first
+                          </Button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {suggestions.length > visibleSuggestions && (
+                    <ShowMore
+                      remaining={suggestions.length - visibleSuggestions}
+                      onPress={() => setVisibleSuggestions(count => count + SUGGESTION_PAGE)}
+                      className="mt-2"
+                    />
+                  )}
+                </aside>
+  ) : null;
   return (
     <div className="space-y-6">
       {/* Header with quick stats and primary actions */}
@@ -314,6 +366,7 @@ const Rules: React.FC<RulesProps> = ({
           )}
 
           {hasNoRules ? (
+            <div className={suggestionsPanel ? 'grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]' : undefined}>
             <EmptyState
               icon="flash"
               title="No rules configured"
@@ -321,6 +374,9 @@ const Rules: React.FC<RulesProps> = ({
               actionLabel="Create your first rule"
               onAction={() => setEditing({ rule: null })}
             />
+            {/* Suggestions help most before you have any rules. */}
+            {suggestionsPanel}
+            </div>
           ) : (
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
               {/* Left Column: Rule Groups */}
@@ -403,53 +459,7 @@ const Rules: React.FC<RulesProps> = ({
               </div>
 
               {/* Right Column: Rule Suggestions */}
-              {suggestions.length > 0 && (
-                <aside aria-label="Rule suggestions" className="min-w-0 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="type-card-title text-ink">Worth making</h2>
-                      <p className="type-caption text-muted">Recurring transaction patterns</p>
-                    </div>
-                    <Badge tone="attention">{suggestions.length} new</Badge>
-                  </div>
-
-                  <ul className="space-y-3">
-                    {suggestions.slice(0, visibleSuggestions).map(suggestion => (
-                      <li key={suggestion.id} className="surface-card min-w-0 space-y-3 rounded-[var(--radius-xl)] p-4 shadow-sm">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="type-body-strong text-ink">{suggestion.rule.name}</span>
-                          <IconButton
-                            icon="cancel-01"
-                            label="Dismiss suggestion"
-                            onPress={() => setDismissedSuggestions(prev => new Set([...prev, suggestion.id]))}
-                          />
-                        </div>
-
-                        <RuleSentence rule={suggestion.rule} nameOf={nameOf} />
-
-                        <p className="type-caption text-muted">{suggestion.reason}</p>
-
-                        <div className="flex items-center gap-2 pt-1">
-                          <Button size="sm" icon="add-01" onPress={() => saveRule(suggestion.rule)}>
-                            Add rule
-                          </Button>
-                          <Button size="sm" variant="ghost" onPress={() => setEditing({ rule: suggestion.rule })}>
-                            Edit first
-                          </Button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-
-                  {suggestions.length > visibleSuggestions && (
-                    <ShowMore
-                      remaining={suggestions.length - visibleSuggestions}
-                      onPress={() => setVisibleSuggestions(count => count + SUGGESTION_PAGE)}
-                      className="mt-2"
-                    />
-                  )}
-                </aside>
-              )}
+              {suggestionsPanel}
             </div>
           )}
         </div>

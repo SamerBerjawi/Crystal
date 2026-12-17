@@ -36,3 +36,14 @@ const KIND_LABELS: Record<string, string> = { SVGS: 'Savings', CARD: 'Card', LOA
 export function accountKindLabel(cashAccountType: string | undefined): string | undefined {
   return cashAccountType ? KIND_LABELS[cashAccountType.toUpperCase()] : undefined;
 }
+
+/** One line per linked account (AT-201): what the last sync did, or why it didn't, and how far back history goes. */
+export const accountSyncLine = (account: EnableBankingAccount) => {
+  const shortDate = (value: string) => new Date(value).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const result = account.lastResult;
+  const from = account.syncStartDate ? `History from ${shortDate(account.syncStartDate)}` : undefined;
+  if (result?.error) return `Didn't sync ${shortDate(result.at)}: ${result.error.slice(0, 120)}`;
+  if (!result) return [account.lastSyncedAt ? `Synced ${shortDate(account.lastSyncedAt)}` : 'Not synced yet', from].filter(Boolean).join(' · ');
+  const parts = [`${result.added} new`, result.updated ? `${result.updated} updated` : '', result.skippedDeleted ? `${result.skippedDeleted} you deleted kept out` : ''].filter(Boolean);
+  return [`Synced ${shortDate(result.at)}: ${parts.join(', ')}`, result.balanceError ? `balance not updated (${result.balanceError.slice(0, 80)})` : '', from].filter(Boolean).join(' · ');
+};

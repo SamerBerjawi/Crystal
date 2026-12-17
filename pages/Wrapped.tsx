@@ -16,6 +16,7 @@ import { EntityGlyph, MerchantLogo } from '../components/EntityIcon';
 import { WrappedStoryModal, getFinancialArchetype } from '../components/WrappedStoryModal';
 import { fireConfetti } from '../components/ui/Confetti';
 import type { Category } from '../types';
+import { accountIdsIn } from '../utils/accountScope';
 
 const CARD = 'surface-card min-w-0 rounded-[var(--radius-xl)] p-5 border border-line transition-all duration-200 hover:border-line-strong';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -177,7 +178,7 @@ const Wrapped: React.FC = () => {
   }, [allCategories]);
 
   const inAnalytics = useMemo(() => {
-    const ids = new Set(accounts.filter(acc => acc.includeInAnalytics ?? true).map(acc => acc.id));
+    const ids = accountIdsIn(accounts, 'reports');
     return ids.size === 0 ? transactions : transactions.filter(tx => ids.has(tx.accountId));
   }, [transactions, accounts]);
   const years = useMemo(() => wrappedYears(inAnalytics), [inAnalytics]);

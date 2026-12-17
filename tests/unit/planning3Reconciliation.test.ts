@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { Account, BillPayment, RecurringTransaction, Transaction } from '../../types';
+import { buildOccurrences, matchPaidDetailed } from '../../utils/scheduleModel';
+import { reconcileLinkedObligationsOnTxChange } from '../../utils/forecastModel';
+
+/* Planning 3.0 P1-04: reconciliation integrity on the existing matchPaidDetailed engine (A28–A32). */
+
+const d = (s: string) => { const [y, m, day] = s.split('-').map(Number); return new Date(y, m - 1, day); };
+const TODAY = d('2026-12-08');
+const chk: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 0, currency: 'EUR' };
+const pay = (id: string, amount: number, date: string, over: Partial<Transaction> = {}): Transaction =>
+  ({ id, accountId: 'chk', date, description: 'Water Co', merchant: 'Water Co', amount: -amount, category: 'Utilities', type: 'expense', currency: 'EUR', ...over } as Transaction);
+const bill = (over: Partial<BillPayment> = {}): BillPayment =>
+  ({ id: 'water', description: 'Water Co', merchant: 'Water Co', amount: -100, type: 'payment', currency: 'EUR', dueDate: '2026-12-20', status: 'unpaid', accountId: 'chk', ...over });
+const build = (bills: BillPayment[], transactions: Transaction[], recurring: RecurringTransaction[] = []) =>
+  buildOccurrences({ recurring, overrides: [], bills, accounts: [chk], transactions, from: TODAY, to: d('2027-01-31'), today: TODAY, includeSynthetic: false });
+
+test('A28 a €100 bill paid €40 (linked) leaves €60 open; the full €100 later closes it', () => {
+  const partial = build([bill({ linkedTransactionId: 'p40' })], [pay('p40', 40, '2026-12-06')])[0];
+  assert.deepEqual([partial.status === 'paid', partial.amount, partial.allocatedAmount], [false, 60, 40]);
+  const full = build([bill({ linkedTransactionId: 'p100' })], [pay('p100', 100, '2026-12-06')])[0];
+  assert.equal(full.status, 'paid');
+});
+
+test('A28 / P2-03 two separate payments (€40 then €60) settle one bill in full', { todo: 'P2-03 multiple payments per obligation (single linkedTransactionId today)' }, () => {
+  const o = build([bill({ linkedTransactionId: 'p40' })], [pay('p40', 40, '2026-12-06'), pay('p60', 60, '2026-12-07')])[0];
+  assert.equal(o.status, 'paid');
+});
+
+test('A29 one €120 payment against two €100 bills never allocates more than €120', () => {
+  const a = { key: 'a|2026-12-05', sourceId: 'a', originalDate: '2026-12-05', date: '2026-12-05', amount: 100, currency: 'EUR' as const, type: 'payment' as const, accountId: 'chk', merchant: 'Water Co', bill: bill({ id: 'a', linkedTransactionId: 'p120' }) };
+  const b = { ...a, key: 'b|2026-12-05', sourceId: 'b', bill: bill({ id: 'b', linkedTransactionId: 'p120' }) };
+  const { allocations } = matchPaidDetailed([a, b], [pay('p120', 120, '2026-12-06')], new Map());
+  const total = [...allocations.values()].reduce((s, x) => s + x.allocatedAmount, 0);
+  assert.ok(total <= 120.005, `allocated ${total}`);
+});
+
+test('A30 a pending payment does not settle; once booked it settles once', () => {
+  const pending = build([bill({ linkedTransactionId: 'p' })], [pay('p', 100, '2026-12-06', { isPending: true })])[0];
+  assert.notEqual(pending.status, 'paid');
+  const booked = build([bill({ linkedTransactionId: 'p' })], [pay('p', 100, '2026-12-06')]);
+  assert.equal(booked.length, 1);
+  assert.equal(booked[0].status, 'paid');
+});
+
+test('A31 deleting a linked payment reopens the bill; a manual terminal state is respected', () => {
+  const linked = bill({ status: 'paid', linkedTransactionId: 'p', resolvedDate: '2026-12-06' });
+  const deleted = reconcileLinkedObligationsOnTxChange([linked], [], [], ['p'], [chk], TODAY);
+  assert.equal(deleted.bills[0].status, 'unpaid');
+  const withheld = bill({ status: 'withheld', linkedTransactionId: 'p' });
+  assert.equal(reconcileLinkedObligationsOnTxChange([withheld], [], [], ['p'], [chk], TODAY).bills[0].status, 'withheld');
+});
+
+test('A32 an ambiguous merchant/amount/date is not auto-matched to the wrong series', () => {
+  const s1: RecurringTransaction = { id: 's1', accountId: 'chk', description: 'Gym', merchant: 'Gym', amount: 30, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-01-05', nextDueDate: '2026-12-05', weekendAdjustment: 'on' };
+  const s2: RecurringTransaction = { ...s1, id: 's2', description: 'Gym (partner)' };
+  const list = build([], [pay('g', 30, '2026-12-05', { merchant: 'Gym', description: 'Gym' })], [s1, s2]).filter(o => o.originalDate === '2026-12-05');
+  assert.ok(list.filter(o => o.status === 'paid').length <= 1, 'one payment settled two series');
+});

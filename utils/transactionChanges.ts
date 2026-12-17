@@ -3,6 +3,7 @@ import { Account, Transaction } from '../types';
 import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from './balanceEngine';
 import { defaultCategory } from './overviewSummary';
 import { safeAdd } from '../utils';
+import { withoutBookkeeping } from './transactionHistory';
 
 export type TransactionInput = Omit<Transaction, 'id'> & { id?: string };
 
@@ -60,3 +61,37 @@ export const applyBalanceChanges = (accounts: Account[], balanceChanges: Record<
   if (!change) return account;
   return { ...account, balance: roundForCurrency(safeAdd(account.balance, change), account.currency) };
 });
+
+/**
+ * Conflict-aware undo (AT-106/107, A103). Puts each row back to `before` only if it still looks exactly as the action
+ * left it (`after`); a row edited or deleted since is reported as a conflict and left alone, never blindly replaced.
+ */
+export const undoUnlessChanged = (before: readonly Transaction[], after: readonly Transaction[], current: readonly Transaction[]) => {
+  const now = new Map(current.map(tx => [tx.id, tx]));
+  const restore: Transaction[] = [];
+  const conflicts: string[] = [];
+  before.forEach(original => {
+    const applied = after.find(tx => tx.id === original.id);
+    const present = now.get(original.id);
+    // Locks and history are bookkeeping: a lock or revision added by the save itself is not a later edit.
+    if (!applied || !present || JSON.stringify(withoutBookkeeping(present)) !== JSON.stringify(withoutBookkeeping(applied))) conflicts.push(original.id);
+    else restore.push(original);
+  });
+  return { restore, conflicts };
+};
+
+/** What a delete really removes: a split purchase takes its parts, a transfer takes both sides (AT-304). */
+export const expandDeletion = (transactions: readonly Transaction[], ids: readonly string[]): string[] => {
+  const chosen = new Set(ids);
+  const splitParents = new Set(transactions.filter(t => t.isSplitParent && chosen.has(t.id)).map(t => t.id));
+  transactions.forEach(t => { if (t.parentTransactionId && splitParents.has(t.parentTransactionId)) chosen.add(t.id); });
+  const transferIds = new Set(transactions.filter(t => t.transferId && chosen.has(t.id)).map(t => t.transferId));
+  transactions.forEach(t => { if (t.transferId && transferIds.has(t.transferId)) chosen.add(t.id); });
+  return [...chosen].filter(id => transactions.some(t => t.id === id));
+};
+
+/** The rows a delete removes and how each account's balance moves, from the same plan the save uses (AT-303). */
+export const deletionImpact = (transactions: Transaction[], ids: readonly string[], accounts: Account[]) => {
+  const all = expandDeletion(transactions, ids);
+  return { ids: all, balanceChanges: planTransactionChanges(transactions, [], all, accounts).balanceChanges };
+};

@@ -2,6 +2,7 @@ import { actualAnalyticsTransactions, economicLoanTransactions } from './balance
 import type { Account, BillPayment, Budget, Category, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
 import { parseLocalDate, round2, safeAdd } from '../utils';
 import { budgetAccountIds, budgetLines, monthBounds, monthOf, monthPace, parentCategoryName, spendByCategory, type BudgetLine, type Convert } from './budgetModel';
+import { accountIdsIn } from './accountScope';
 import { buildOccurrences } from './scheduleModel';
 
 /*
@@ -95,7 +96,7 @@ export const buildRecap = ({
   const prev = shiftWeek(week, -1);
   if (inProgress) prev.end = addDays(todayIso, -7);
 
-  const analyticsIds = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
+  const analyticsIds = accountIdsIn(accounts, 'reports');
   const scopedTransactions = accounts.length > 0
     ? transactions.filter(tx => analyticsIds.has(tx.accountId))
     : transactions;

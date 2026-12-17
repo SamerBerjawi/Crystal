@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
-import type { BillPayment, FinancialGoal, RecurringTransaction, ScheduledItem } from '../types';
+import type { BillPayment, FinancialGoal, RecurringTransaction } from '../types';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import { convertToMain, formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
 import { sortAccountsByType } from '../utils/accountsModel';
@@ -32,7 +33,7 @@ import {
   FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
   type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
 } from '../utils/forecastModel';
-import { addDays, iso, moveFuture, moveSeries, parseAmountInput, scheduledItemOf } from '../utils/scheduleModel';
+import { addDays, iso, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
 
 const VIEWS = [{ id: 'chart', label: 'Chart' }, { id: 'list', label: 'List' }];
 const LEGEND = [
@@ -77,7 +78,7 @@ const Forecasting: React.FC = () => {
   const [confirming, setConfirming] = useState<BufferSuggestion | null>(null);
   const [dismissed, setDismissed] = useLocalStorage<string[]>('crystal-forecast-dismissed', []);
   const [editChoice, setEditChoice] = useState<ForecastEvent | null>(null);
-  const [overrideItem, setOverrideItem] = useState<ScheduledItem | null>(null);
+  const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
   const [editingRecurring, setEditingRecurring] = useState<RecurringTransaction | null>(null);
   const [pendingEndedRecurring, setPendingEndedRecurring] = useState<RecurringTransaction | null>(null);
   const [editingBill, setEditingBill] = useState<BillPayment | null>(null);
@@ -88,7 +89,7 @@ const Forecasting: React.FC = () => {
 
   useEffect(() => setRange(rangeFromDuration(preferences.defaultForecastPeriod)), [preferences.defaultForecastPeriod]);
 
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const cushion = preferences.safeToSpendCushion ?? 0;
   const setCushion = (amount: number) => setPreferences(prev => ({ ...prev, safeToSpendCushion: Math.max(0, round2(amount)) }));
 
@@ -308,17 +309,17 @@ const Forecasting: React.FC = () => {
     } else if (event.kind === 'bill' && event.occurrence?.bill) {
       setEditingBill(event.occurrence.bill);
       setFormMode('one-time');
-    } else if (event.occurrence?.isOverride) {
-      setOverrideItem(scheduledItem(event));
+    } else if (event.occurrence?.isOverride || event.occurrence?.isReadOnly) {
+      // Derived loan, card and property payments only get a forecast-only adjustment: the account keeps the schedule.
+      setOverrideItem(event.occurrence);
     } else if (seriesOf(event)) {
       setEditChoice(event);
     }
   };
 
-  const scheduledItem = (event: ForecastEvent) => scheduledItemOf(event.occurrence!, accountName(event.occurrence!.accountId) ?? '');
 
   const editThisOne = () => {
-    if (editChoice) setOverrideItem(scheduledItem(editChoice));
+    if (editChoice?.occurrence) setOverrideItem(editChoice.occurrence);
     setEditChoice(null);
   };
 
@@ -824,7 +825,8 @@ const Forecasting: React.FC = () => {
 
       {overrideItem && (
         <RecurringOverrideModal
-          item={overrideItem}
+          occurrence={overrideItem}
+          accounts={accounts}
           recurringTransactionOverrides={recurringTransactionOverrides}
           onClose={() => setOverrideItem(null)}
           onSave={saveRecurringOverride}

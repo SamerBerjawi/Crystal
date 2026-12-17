@@ -2,6 +2,7 @@ import type { Account, BillPayment, RecurringTransaction, RecurringTransactionOv
 import { convertToMain, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
 import { asOfAccountBalance, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect } from './balanceEngine';
 import { buildOccurrences, isOpen, matchPaid, OVERDUE_DAYS } from './scheduleModel';
+import { countsIn } from './accountScope';
 
 const INCOME_LOOKAHEAD_DAYS = 62;
 const DAY_MS = 86_400_000;
@@ -31,7 +32,7 @@ const isCash = (account: Account) => account.type === 'Other Assets' && account.
 
 /** The primary checking account and cash accounts (D-076). With no primary set, every checking account counts. */
 export const spendingAccounts = (accounts: Account[]): Account[] => {
-  const open = accounts.filter(account => account.status !== 'closed' && (account.includeInAnalytics ?? true));
+  const open = accounts.filter(account => account.status !== 'closed' && countsIn(account, 'forecast'));
   const checking = open.filter(account => account.type === 'Checking');
   const primary = checking.filter(account => account.isPrimary);
   return [...(primary.length ? primary : checking), ...open.filter(isCash)];

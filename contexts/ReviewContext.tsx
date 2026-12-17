@@ -8,12 +8,28 @@ import { useTransactionMatcher, type Suggestion } from '../hooks/useTransactionM
 import { useSyncedBillMatcher, type SyncedBillMatchSuggestion } from '../hooks/useSyncedBillMatcher';
 import { isUncategorised } from '../utils/overviewSummary';
 import { isUnreviewedSync, markTransactionsReviewedPatch } from '../utils/syncedReviewModel';
+import { reversalSuggestions, type ReversalSuggestion } from '../utils/balanceEngine';
+import { replacePendingWith, keepBankRow, manualDuplicateSuggestions, type ManualDuplicate } from '../utils/syncMatcher';
+import { validateTransactionLinks, type LinkIssue } from '../utils/transactionLinks';
+
+/** A booked bank row that may be the same payment as a pending one (AT-203). */
+export interface PendingTwin { id: string; booked: Transaction; pending: Transaction }
+/** A broken relationship between transactions (AT-102). Reported, never repaired on its own. */
+export interface StructuralItem { id: string; issue: LinkIssue; tx: Transaction }
 
 const HIGH_CONFIDENCE = 80;
 
 interface ReviewContextValue {
   transfers: Suggestion[];
   billMatches: SyncedBillMatchSuggestion[];
+  reversals: ReversalSuggestion[];
+  duplicates: ManualDuplicate[];
+  resolveDuplicate: (match: ManualDuplicate, keepBank: boolean) => void;
+  pendingTwins: PendingTwin[];
+  resolvePendingTwin: (twin: PendingTwin, replace: boolean) => void;
+  structural: StructuralItem[];
+  confirmReversal: (suggestion: ReversalSuggestion) => void;
+  dismissReversal: (suggestion: ReversalSuggestion) => void;
   toCategorise: Transaction[];
   newlySynced: Transaction[];
   isSyncReviewOpen: boolean;
@@ -62,6 +78,8 @@ export const ReviewProvider: React.FC<{
   const { preferences, setPreferences } = usePreferencesContext();
   const ignoredBillMatches = useMemo(() => preferences.ignoredBillMatches ?? [], [preferences.ignoredBillMatches]);
   const ignoredTransferMatches = useMemo(() => preferences.ignoredTransferMatches ?? [], [preferences.ignoredTransferMatches]);
+  const ignoredReversalMatches = useMemo(() => preferences.ignoredReversalMatches ?? [], [preferences.ignoredReversalMatches]);
+  const ignoredDuplicateMatches = useMemo(() => preferences.ignoredDuplicateMatches ?? [], [preferences.ignoredDuplicateMatches]);
 
   const { suggestions, confirmMatch, dismissSuggestion, confirmSelectedMatches, dismissSelectedMatches, dismissAllSuggestions } =
     useTransactionMatcher(
@@ -91,6 +109,42 @@ export const ReviewProvider: React.FC<{
       billMatches: billSuggestions.filter(item => !hiddenBills.has(item.id)),
     };
   }, [suggestions, billSuggestions]);
+
+  // AT-305: refunds Crystal won't link on its own, because the merchant differs.
+  const reversals = useMemo(() => reversalSuggestions(transactions, ignoredReversalMatches), [transactions, ignoredReversalMatches]);
+  const confirmReversal = useCallback((suggestion: ReversalSuggestion) => {
+    saveTransaction([{ ...suggestion.reversal, reversesTransactionId: suggestion.original.id }], [], { skipRules: true });
+  }, [saveTransaction]);
+  const dismissReversal = useCallback((suggestion: ReversalSuggestion) => {
+    setPreferences(prev => ({ ...prev, ignoredReversalMatches: [...new Set([...(prev.ignoredReversalMatches ?? []), suggestion.id])] }));
+  }, [setPreferences]);
+
+  // AT-306: a manual entry the bank also sent. Keeping the bank's removes yours and keeps your category, notes and tags.
+  const duplicates = useMemo(() => manualDuplicateSuggestions(transactions, ignoredDuplicateMatches), [transactions, ignoredDuplicateMatches]);
+  const resolveDuplicate = useCallback((match: ManualDuplicate, keepBank: boolean) => {
+    if (keepBank) saveTransaction([keepBankRow(match.bank, match.manual)], [match.manual.id]);
+    else setPreferences(prev => ({ ...prev, ignoredDuplicateMatches: [...new Set([...(prev.ignoredDuplicateMatches ?? []), match.id])] }));
+  }, [saveTransaction, setPreferences]);
+
+  const pendingTwins = useMemo<PendingTwin[]>(() => {
+    const byId = new Map(transactions.map(tx => [tx.id, tx]));
+    return transactions.flatMap(booked => {
+      const pending = booked.settlesPendingId ? byId.get(booked.settlesPendingId) : undefined;
+      return pending?.isPending ? [{ id: `pending:${booked.id}`, booked, pending }] : [];
+    });
+  }, [transactions]);
+  const resolvePendingTwin = useCallback((twin: PendingTwin, replace: boolean) => {
+    if (replace) saveTransaction([replacePendingWith(twin.booked, twin.pending)], [twin.pending.id]);
+    else saveTransaction([{ ...twin.booked, settlesPendingId: undefined }]);
+  }, [saveTransaction]);
+
+  const structural = useMemo<StructuralItem[]>(() => {
+    const byId = new Map(transactions.map(tx => [tx.id, tx]));
+    return validateTransactionLinks(transactions, accounts).flatMap(issue => {
+      const tx = issue.transactionIds.map(id => byId.get(id)).find(Boolean);
+      return tx ? [{ id: `link:${issue.kind}:${issue.key}`, issue, tx }] : [];
+    });
+  }, [transactions, accounts]);
 
   const toCategorise = useMemo(
     () => transactions.filter(isUncategorised).sort((a, b) => b.date.localeCompare(a.date)),
@@ -127,13 +181,15 @@ export const ReviewProvider: React.FC<{
     if (bills.length) dismissSelectedBillMatches(bills);
   }, [dismissSelectedMatches, dismissSelectedBillMatches]);
 
-  const ignoredCount = ignoredTransferMatches.length + ignoredBillMatches.length;
+  const ignoredCount = ignoredTransferMatches.length + ignoredBillMatches.length + ignoredReversalMatches.length + ignoredDuplicateMatches.length;
 
   const clearIgnoredMatches = useCallback(() => {
     setPreferences(prev => ({
       ...prev,
       ignoredTransferMatches: [],
       ignoredBillMatches: [],
+      ignoredReversalMatches: [],
+      ignoredDuplicateMatches: [],
     }));
   }, [setPreferences]);
 
@@ -143,6 +199,14 @@ export const ReviewProvider: React.FC<{
     return {
       transfers,
       billMatches,
+      reversals,
+      pendingTwins,
+      resolvePendingTwin,
+      duplicates,
+      resolveDuplicate,
+      structural,
+      confirmReversal,
+      dismissReversal,
       toCategorise,
       newlySynced,
       isSyncReviewOpen,
@@ -165,7 +229,7 @@ export const ReviewProvider: React.FC<{
       updateConfig,
       resetConfig,
     };
-  }, [transfers, billMatches, toCategorise, newlySynced, isSyncReviewOpen, setSyncReviewOpen, markReviewed, markAccountReviewed, markAllReviewed, ignoredCount, clearIgnoredMatches, confirmMatch, dismissSuggestion, confirmBillMatch, dismissBillMatch, confirmMatches, dismissMatches, dismissAllSuggestions, dismissAllBillMatches, config, updateConfig, resetConfig]);
+  }, [transfers, billMatches, reversals, pendingTwins, resolvePendingTwin, duplicates, resolveDuplicate, structural, confirmReversal, dismissReversal, toCategorise, newlySynced, isSyncReviewOpen, setSyncReviewOpen, markReviewed, markAccountReviewed, markAllReviewed, ignoredCount, clearIgnoredMatches, confirmMatch, dismissSuggestion, confirmBillMatch, dismissBillMatch, confirmMatches, dismissMatches, dismissAllSuggestions, dismissAllBillMatches, config, updateConfig, resetConfig]);
 
   return <ReviewContext.Provider value={value}>{children}</ReviewContext.Provider>;
 };

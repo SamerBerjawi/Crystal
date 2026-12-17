@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { Account, Transaction } from '../../types';
 import { calculateTrendLine, convertCurrency, flattenCategories, generateAmortizationSchedule, parseLocalDate, safeAdd, safeRound } from '../../utils';
 import { computePropertyAccountMetrics, computeVehicleAccountMetrics } from '../../utils/accountDetailModel';
@@ -16,6 +16,10 @@ import { usePreferencesSelector } from '../../contexts/DomainProviders';
 import { buildEffectiveMerchantLogoOverrides, getMerchantLogoUrl } from '../../utils/brandfetch';
 import { cn } from '../../lib/utils';
 import AccountShell from './AccountShell';
+import RecurringTransactionModal from '../RecurringTransactionModal';
+import { useCategoryContext, useScheduleContext } from '../../contexts/FinancialDataContext';
+import { propertyForecastDrafts } from '../../utils/propertySeries';
+import type { RecurringTransaction } from '../../types';
 import { Bars, Board, Donut, Figures, Section, ShareBar, TimeSeries } from './charts';
 import { closureBanner, day, detailsTab, money, pct, shortDay, valuationActions, type AccountPanelProps } from './pageKit';
 import { activityTab } from './ActivityView';
@@ -100,6 +104,11 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
   const paidLabels = new Set(assetMoney.costsByCategory.map(item => item.label.toLowerCase()));
   const storedCosts = yearlyOwnershipCosts(account).filter(item => !paidLabels.has(item.label.toLowerCase()));
   const storedYearly = storedCosts.reduce((sum, item) => sum + item.yearly, 0);
+  // D-AT-09 / A91: details alone never reach the forecast; each one is added by you, in the usual form.
+  const { recurringTransactions, saveRecurringTransaction } = useScheduleContext();
+  const { incomeCategories, expenseCategories } = useCategoryContext();
+  const [forecastDraft, setForecastDraft] = useState<Omit<RecurringTransaction, 'id'> | null>(null);
+  const notPlanned = useMemo(() => (isClosed ? [] : propertyForecastDrafts(account, recurringTransactions)), [account, recurringTransactions, isClosed]);
   const value = metrics.currentMarketValue;
   const monthlyRent = account.rentalIncomeAmount ? roll.expected / Math.max(1, roll.months.length - roll.vacantCount) : 0;
   const grossYield = value > 0 && account.isRental ? ((monthlyRent * 12) / value) * 100 : 0;
@@ -149,6 +158,7 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
   const ltv = metrics.ltv || (value > 0 ? (metrics.outstandingLoanBalance / value) * 100 : 0);
 
   return (
+    <>
     <AccountShell
       account={account}
       context={`${account.propertyType || 'Property'}${account.isRental ? ', rental' : ''}${account.address ? `, ${account.address}` : ''}`}
@@ -219,6 +229,19 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
                       {account.propertyTaxDate && <>Property tax due {shortDay(account.propertyTaxDate)}. </>}
                       {account.insurancePaymentDate && <>Insurance due {shortDay(account.insurancePaymentDate)}{account.insuranceProvider ? ` with ${account.insuranceProvider}` : ''}.</>}
                     </p>
+                  )}
+                  {notPlanned.length > 0 && (
+                    <div className="mt-3 border-t border-line pt-3">
+                      <p className="type-caption text-muted">Not in your forecast. Add one to plan it like any recurring item.</p>
+                      <ul className="mt-1 divide-y divide-line">
+                        {notPlanned.map(draft => (
+                          <li key={draft.description} className="flex min-h-11 items-center justify-between gap-2">
+                            <span className="type-body min-w-0 truncate text-ink">{draft.type === 'income' ? 'Rent' : draft.description.split(':')[0]} <span className="text-muted"><Amount value={draft.amount} currency={draft.currency} /> {draft.frequency}</span></span>
+                            <Button size="sm" variant="secondary" onPress={() => setForecastDraft(draft)}>Add to forecast</Button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                 </Section>
               <Section span="side" title="Return" subtitle="What it's worth plus rent received, against what it has cost">
@@ -296,6 +319,17 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
         ]),
       ]}
     />
+    {forecastDraft && (
+      <RecurringTransactionModal
+        onClose={() => setForecastDraft(null)}
+        onSave={data => { saveRecurringTransaction(data); setForecastDraft(null); }}
+        accounts={page.accounts}
+        incomeCategories={incomeCategories}
+        expenseCategories={expenseCategories}
+        recurringTransactionToEdit={forecastDraft}
+      />
+    )}
+    </>
   );
 };
 

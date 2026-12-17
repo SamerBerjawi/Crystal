@@ -1,6 +1,7 @@
 import { deepEqual, getItemKey } from './threeWayMerge';
 import { Account, Budget, Category, FinancialData, RecurringTransaction, Transaction } from '../types';
 import { parseLocalDate } from '../utils';
+import { bankSourceColumns } from './lockedFields';
 
 export interface ExportConfig {
   format: 'json' | 'csv';
@@ -96,7 +97,8 @@ export const buildCsvExports = (config: ExportConfig, source: ExportSource): { t
   const { accounts, transactions } = filterForExport(config, source);
   const full = source.fullFinancialData;
   const tables: Record<string, any[]> = {
-    transactions,
+    // Your values in the usual columns, the bank's in bank* columns.
+    transactions: transactions.map(({ bankSource, ...tx }) => ({ ...tx, ...bankSourceColumns({ bankSource }) })),
     accounts,
     categories: flattenCategoriesForCsv(source.allCategories),
     budgets: source.budgets,

@@ -1,3 +1,4 @@
+import { holdsMoney } from '../../utils/accountScope';
 import React from 'react';
 import { Button as AriaButton } from 'react-aria-components';
 import type { Account, Currency, Transaction } from '../../types';
@@ -250,14 +251,14 @@ export const AccountsSummary: React.FC<{
     }
     const result = new Map<string, { data: { value: number }[]; isPositive: boolean }>();
     for (const account of accounts) {
-      if (account.status === 'closed') continue;
+      if (!holdsMoney(account)) continue;
       const spark = computeAccount90dSparkline(account, byAccount.get(account.id) ?? [], undefined, { conversionRates });
       if (spark.sparklineData.length > 1) result.set(account.id, { data: spark.sparklineData.map(point => ({ value: point.value })), isPositive: spark.isPositiveTrend });
     }
     return result;
   }, [showTrend, transactions, accounts, conversionRates]);
   const groups = React.useMemo(() => {
-    const open = accounts.filter(account => account.status !== 'closed');
+    const open = accounts.filter(holdsMoney);
     return ACCOUNT_TYPE_ORDER
       .map(type => {
         const members = open
