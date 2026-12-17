@@ -181,7 +181,8 @@ export function generateSmartRuleSuggestions(
         : 'low';
 
     suggestions.push({
-      id: `sug-${uuidv4().slice(0, 8)}`,
+      // A66: stable for the same evidence, so a dismissal survives a reload; a different category shows again.
+      id: `sug-${cluster.keyword}|${topCategory ?? ''}`,
       keyword: cluster.keyword,
       suggestedMerchant: formattedMerchant,
       suggestedCategory: topCategory,

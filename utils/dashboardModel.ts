@@ -1,5 +1,6 @@
 import { goalsWithBookedProgress } from './goalContributions';
 import type { Invoice } from '../types';
+import { holdsMoney } from './accountScope';
 import {
   Account,
   AccountType,
@@ -781,7 +782,7 @@ export const computeGlobalAssetAndLiabilityGroups = (
   analyticsTransactions: Transaction[],
   loanPaymentOverrides: LoanPaymentOverrides
 ) => {
-  const openAccounts = analyticsAccounts.filter(acc => acc.status !== 'closed');
+  const openAccounts = analyticsAccounts.filter(holdsMoney);
   const { totalAssets, totalDebt } = calculateAccountTotals(
     openAccounts,
     analyticsTransactions,
@@ -1079,7 +1080,7 @@ export const computeLiquidityAndSavingsRate = (
   referenceDate: Date = new Date()
 ) => {
   const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
-  const openAccounts = analyticsAccounts.filter(acc => acc.status !== 'closed');
+  const openAccounts = analyticsAccounts.filter(holdsMoney);
   const liquidCash = openAccounts
     .filter(acc => LIQUID_ACCOUNT_TYPES.includes(acc.type))
     .reduce((sum, acc) => sum + convertToMain(resolveAccountBalance(acc, analyticsTransactions, undefined, { referenceDate: today }), acc.currency), 0);

@@ -1,3 +1,4 @@
+import { holdsMoney } from './accountScope';
 import type { Account, RecurrenceFrequency, ScheduledPayment, Transaction } from '../types';
 import { safeAdd, safeRound } from '../utils';
 
@@ -328,6 +329,16 @@ export function hubGroupOf(account: Pick<Account, 'type' | 'otherSubType'>): Hub
   }
 }
 
+/**
+ * ACC-04 / A87: whether `valuedAssetAt` is a known figure on that day (a valuation by then, the price paid, or before the
+ * purchase, where it is outside ownership) or today's value standing in because nothing earlier is known.
+ */
+export function valuationKnownAt(account: Pick<Account, 'priceHistory' | 'purchaseDate' | 'purchasePrice'>, isoDate: string): boolean {
+  if (account.purchaseDate && isoDate < account.purchaseDate) return true;
+  if (account.purchasePrice) return true;
+  return (account.priceHistory || []).some(item => item.date <= isoDate && (!account.purchaseDate || item.date >= account.purchaseDate));
+}
+
 /** A valued asset's worth on a day: the last valuation by then, else the price paid once bought, else nothing before it. */
 export function valuedAssetAt(account: Pick<Account, 'balance' | 'priceHistory' | 'purchaseDate' | 'purchasePrice'>, isoDate: string): number {
   if (account.purchaseDate && isoDate < account.purchaseDate) return 0;
@@ -346,7 +357,7 @@ export function netWorthHistory(
   months: number,
   toMain: (value: number, account: Account) => number,
   today = new Date(),
-): { month: string; date: Date; assets: number; debts: number; net: number }[] {
+): { month: string; date: Date; assets: number; debts: number; net: number; estimated: boolean }[] {
   const keys = lastMonths(months, today);
   const series = items.map(item => {
     const valued = item.account.type === 'Property' || item.account.type === 'Vehicle';
@@ -362,17 +373,19 @@ export function netWorthHistory(
   return keys.map((month, index) => {
     let assets = 0;
     let debts = 0;
+    let estimated = false;
     items.forEach((item, itemIndex) => {
       const end = index === keys.length - 1 ? isoDay(today) : isoDay(new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0));
       const { openingDate, purchaseDate, closureDetails, status } = item.account;
       if ((openingDate && end < openingDate) || (purchaseDate && end < purchaseDate) ||
-          (closureDetails && end >= closureDetails.date) || (status === 'closed' && !closureDetails && index === keys.length - 1)) return;
+          (closureDetails && end >= closureDetails.date) || (status === 'closed' && !closureDetails && index === keys.length - 1 && !holdsMoney(item.account))) return;
+      if (index < keys.length - 1 && (item.account.type === 'Property' || item.account.type === 'Vehicle') && !valuationKnownAt(item.account, end)) estimated = true;
       const value = toMain(series[itemIndex][index] ?? 0, item.account);
       if (value >= 0) assets = safeAdd(assets, value);
       else debts = safeAdd(debts, -value);
     });
     const [y, m] = month.split('-').map(Number);
-    return { month, date: index === keys.length - 1 ? startOfDay(today) : new Date(y, m, 0), assets: safeRound(assets, 2), debts: safeRound(debts, 2), net: safeRound(assets - debts, 2) };
+    return { month, date: index === keys.length - 1 ? startOfDay(today) : new Date(y, m, 0), assets: safeRound(assets, 2), debts: safeRound(debts, 2), net: safeRound(assets - debts, 2), estimated };
   });
 }
 
@@ -670,4 +683,20 @@ export function computeAmortizationTrajectory(params: {
     totalPrincipal: cumPrincipal,
     monthsSaved,
   };
+}
+
+/**
+ * What an account's history actually covers (ACC-08, ACC-12): the first recorded day, whether the account was opened
+ * earlier than that, and which foreign currencies are shown at today's rates. Information only, nothing to fix.
+ */
+export function historyCoverage(account: Pick<Account, 'currency' | 'openingDate'>, transactions: readonly Pick<Transaction, 'date' | 'currency'>[]) {
+  let from: string | undefined;
+  const foreign = new Set<string>();
+  for (const tx of transactions) {
+    const date = tx.date.slice(0, 10);
+    if (!from || date < from) from = date;
+    if (tx.currency && tx.currency !== account.currency) foreign.add(tx.currency);
+  }
+  const opened = account.openingDate?.slice(0, 10);
+  return { from, openedEarlier: !!(from && opened && opened < from), opened, foreign: [...foreign].sort() };
 }

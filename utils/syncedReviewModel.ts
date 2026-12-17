@@ -92,3 +92,6 @@ export function markTransactionsReviewedPatch(transactions: Transaction[], ids: 
   }
   return patches;
 }
+
+/** AT-404: session key an account page uses to open the Queue searched to that account (`<time>|<name>`). */
+export const REVIEW_SEARCH_KEY = 'crystal_review_search';

@@ -4,6 +4,7 @@ import { lifeEventsInYear } from './lifeEvents';
 import { convertCurrency, convertToMain, getMainCurrency, parseLocalDate, safeAdd, safeSubtract, round2 } from '../utils';
 import { netWorthHistory } from './challengesModel';
 import { detectTrips } from './trips';
+import { accountIdsIn } from './accountScope';
 
 export interface WrappedRank { label: string; total: number; count: number }
 export interface WrappedMonth { month: number; income: number; expense: number; saved: number }
@@ -110,7 +111,7 @@ export const buildWrapped = (
   lifeEvents: LifeEvent[] = [],
 ): Wrapped => {
   const cutoff = isoOf(today);
-  const included = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
+  const included = accountIdsIn(accounts, 'reports');
   const actuals = economicLoanTransactions(actualAnalyticsTransactions(transactions, cutoff), accounts)
     .filter(tx => !accounts.length || included.has(tx.accountId));
   const prefix = `${year}-`;

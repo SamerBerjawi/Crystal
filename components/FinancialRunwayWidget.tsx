@@ -1,3 +1,4 @@
+import { holdsMoney } from '../utils/accountScope';
 import React, { useMemo } from 'react';
 import { Account, Transaction } from '../types';
 import { convertToMain, parseLocalDate, getMainCurrency } from '../utils';
@@ -16,7 +17,7 @@ interface FinancialRunwayWidgetProps {
 const FinancialRunwayWidget: React.FC<FinancialRunwayWidgetProps> = ({ accounts, transactions }) => {
   const { months, monthlyBurn, liquidAssets } = useMemo(() => {
     const liquid = accounts
-      .filter(a => LIQUID_ACCOUNT_TYPES.includes(a.type) && a.status !== 'closed')
+      .filter(a => LIQUID_ACCOUNT_TYPES.includes(a.type) && holdsMoney(a))
       .reduce((sum, a) => sum + convertToMain(a.balance, a.currency), 0);
 
     const ninetyDaysAgo = new Date();

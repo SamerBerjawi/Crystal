@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Account, Category } from '../../types';
+import { Account, Category, Currency } from '../../types';
 import { ALL_ACCOUNT_TYPES, CURRENCIES } from '../../constants';
 import { cn } from '../../lib/utils';
 import { flattenCategories, safeRound } from '../../utils';
@@ -9,6 +9,7 @@ import { ImportType, normalizeCleanedCell } from '../../utils/importWizardModel'
 import { Button } from '../ui/Actions';
 import { Checkbox, controlStyles } from '../ui/Fields';
 import Icon from '../ui/Icon';
+import { Amount } from '../ui/Money';
 import { Combobox, PickerOption, Select } from '../ui/Pickers';
 import SegmentedControl from '../ui/SegmentedControl';
 import { Banner } from '../ui/States';
@@ -38,11 +39,17 @@ export const StepHeading: React.FC<{ title: string; description: string }> = ({ 
 const cellStyles = 'whitespace-nowrap px-3 py-2 text-left';
 const tableInput = cn(controlStyles, 'h-8 min-w-24 px-2 text-xs');
 
+const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+
 export const StepUpload: React.FC<{ setRawCSV: (csv: string) => void; setFileName: (name: string) => void; fileName: string }> = ({ setRawCSV, setFileName, fileName }) => {
   const [isDragging, setIsDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
+  const [tooLarge, setTooLarge] = useState(false);
   const handleFile = (file: File) => {
+    // AT-803: the import is parsed in the browser; a cap keeps a wrong or huge file from freezing the tab.
+    setTooLarge(file.size > MAX_IMPORT_BYTES);
+    if (file.size > MAX_IMPORT_BYTES) return;
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = event => setRawCSV(event.target?.result as string);
@@ -56,7 +63,7 @@ export const StepUpload: React.FC<{ setRawCSV: (csv: string) => void; setFileNam
 
   return (
     <>
-      <StepHeading title="Choose a CSV file" description="Next you’ll match its columns and check the rows." />
+      <StepHeading title="Choose a file" description="CSV, or a bank statement in OFX, QFX, CAMT.053 (XML) or MT940. Next you’ll match its columns and check the rows. Excel and PDF statements aren’t read yet; export CSV instead." />
       <div
         onDragOver={event => { event.preventDefault(); setIsDragging(true); }}
         onDragLeave={event => { event.preventDefault(); setIsDragging(false); }}
@@ -66,7 +73,8 @@ export const StepUpload: React.FC<{ setRawCSV: (csv: string) => void; setFileNam
         <Icon name="upload_file" size={32} className="text-muted" />
         <p className="type-body text-ink">{fileName || 'Drop a file here'}</p>
         <Button variant="secondary" onPress={() => fileInput.current?.click()}>{fileName ? 'Choose another file' : 'Choose file'}</Button>
-        <input ref={fileInput} type="file" accept=".csv" aria-label="CSV file" className="sr-only" tabIndex={-1} onChange={event => event.target.files?.[0] && handleFile(event.target.files[0])} />
+        {tooLarge && <p role="alert" className="type-caption text-ink">That file is over 25 MB. Export a shorter date range and try again.</p>}
+        <input ref={fileInput} type="file" accept=".csv,.txt,.ofx,.qfx,.xml,.sta,.mt940,.940" aria-label="Statement file" className="sr-only" tabIndex={-1} onChange={event => event.target.files?.[0] && handleFile(event.target.files[0])} />
       </div>
     </>
   );
@@ -76,8 +84,8 @@ export const StepColumns: React.FC<{
   headers: string[]; columnMap: Record<string, string>; setColumnMap: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   importType: string; dateFormat: string; setDateFormat: (value: string) => void; amountConfig: string; setAmountConfig: (value: string) => void;
   delimiter: string; setDelimiter: (value: string) => void; accountSource: 'column' | 'single'; setAccountSource: (source: 'column' | 'single') => void;
-  selectedSingleAccountId: string; setSelectedSingleAccountId: (id: string) => void; existingAccounts: Account[];
-}> = ({ headers, columnMap, setColumnMap, importType, dateFormat, setDateFormat, amountConfig, setAmountConfig, delimiter, setDelimiter, accountSource, setAccountSource, selectedSingleAccountId, setSelectedSingleAccountId, existingAccounts }) => {
+  selectedSingleAccountId: string; setSelectedSingleAccountId: (id: string) => void; existingAccounts: Account[]; remembered?: boolean;
+}> = ({ headers, columnMap, setColumnMap, importType, dateFormat, setDateFormat, amountConfig, setAmountConfig, delimiter, setDelimiter, accountSource, setAccountSource, selectedSingleAccountId, setSelectedSingleAccountId, existingAccounts, remembered }) => {
   const isTransactions = importType === 'transactions';
   const required = isTransactions ? ['account', 'date', 'name', ...(amountConfig === 'double_entry' ? ['amountIn', 'amountOut'] : ['amount'])] : ['name', 'balance'];
   const optional = isTransactions ? ['category', 'currency'] : ['type', 'currency'];
@@ -96,7 +104,7 @@ export const StepColumns: React.FC<{
 
   return (
     <>
-      <StepHeading title="Match the columns" description="Crystal has guessed. Change anything that looks wrong." />
+      <StepHeading title="Match the columns" description={remembered ? "These are the choices you made the last time you imported a file with these columns. Change anything that looks wrong." : "Crystal has guessed. Change anything that looks wrong."} />
       <div className="grid gap-4 md:grid-cols-2">
         {isTransactions && (
           <div className="md:col-span-2">
@@ -438,10 +446,32 @@ export const StepMap: React.FC<{
   );
 };
 
-export const StepConfirm: React.FC<{ count: number; importType: 'accounts' | 'transactions'; errorCount: number }> = ({ count, importType, errorCount }) => (
+export const StepConfirm: React.FC<{
+  count: number; importType: 'accounts' | 'transactions'; errorCount: number;
+  existing: number; possible: number; includeExisting: boolean; setIncludeExisting: (value: boolean) => void;
+  impact: { name: string; currency: Currency; amount: number }[];
+}> = ({ count, importType, errorCount, existing, possible, includeExisting, setIncludeExisting, impact }) => (
   <>
-    <StepHeading title="Ready to import" description="You can delete an import of transactions later from History." />
+    <StepHeading title="Ready to import" description="You can undo an import of transactions later from History; rows you edit after importing are kept." />
     <p className="type-figure-lg text-ink">{count}</p>
     <p className="type-body text-muted">{importType === 'transactions' ? 'transactions' : 'accounts'} to import{errorCount > 0 ? `, ${errorCount} left out because of problems` : ''}</p>
+    {existing > 0 && (
+      <div className="mt-4">
+        <p className="type-body text-ink">{existing} {existing === 1 ? 'is' : 'are'} already in Crystal (same account, day, amount and text) and won’t be added again.</p>
+        <Checkbox isSelected={includeExisting} onChange={setIncludeExisting}>Import them anyway</Checkbox>
+      </div>
+    )}
+    {possible > 0 && <p className="type-body mt-3 text-ink">{possible} look like {possible === 1 ? 'a transaction' : 'transactions'} you already have, with different text. They’re imported and put in the Queue for you to check.</p>}
+    {impact.length > 0 && (
+      <div className="mt-5">
+        <p className="type-body-strong text-ink">Balance change</p>
+        <ul className="mt-1 divide-y divide-line">
+          {impact.map(row => (
+            <li key={row.name} className="flex justify-between py-2 type-body"><span className="text-ink">{row.name}</span><Amount value={row.amount} currency={row.currency} tone="flow" /></li>
+          ))}
+        </ul>
+        <p className="type-caption text-muted">The sum of the rows above. No correction transactions are added.</p>
+      </div>
+    )}
   </>
 );

@@ -3,6 +3,7 @@ import { convertCurrency, getMainCurrency, parseLocalDate, round2, safeAdd } fro
 import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
 import { addDays, iso, monthlyEquivalent, type Converter } from './scheduleModel';
 import { normalizeString } from './subscriptionsModel';
+import { isCorrection } from './balanceEngine';
 
 /*
  * Subscription audit: what your active services cost, and what is worth a second look. Pure, and tested in

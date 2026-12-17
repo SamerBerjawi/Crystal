@@ -41,7 +41,7 @@ const toBase64 = async (file: Blob): Promise<string> => {
   return btoa(binary);
 };
 
-export const uploadTaxDocument = async (file: File, meta: { year: number; label: string; checklistKey?: string }): Promise<TaxDocument> =>
+export const uploadTaxDocument = async (file: File, meta: { year: number; label: string; checklistKey?: string; transactionId?: string }): Promise<TaxDocument> =>
   (await request('', { method: 'POST', body: JSON.stringify({ ...meta, filename: file.name, content: await toBase64(file) }) }, 'Could not save the document.')).json();
 
 export const updateTaxDocument = async (id: string, patch: { label?: string; year?: number; checklistKey?: string | null }): Promise<TaxDocument> =>

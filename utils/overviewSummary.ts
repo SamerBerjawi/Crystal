@@ -1,4 +1,5 @@
 import type { Transaction } from '../types';
+import { isCorrection } from './balanceEngine';
 
 export type SummaryTarget = 'income' | 'bills' | 'review' | 'tasks';
 
@@ -31,7 +32,7 @@ export function buildSummaryFacts({ incomeYesterday, billsDue, toReview, tasksDu
 export const defaultCategory = (tx: Pick<Transaction, 'transferId'>) => (tx.transferId ? 'Transfer' : 'Uncategorized');
 
 export const isUncategorised = (tx: Transaction) =>
-  !tx.transferId && !tx.isBalanceAdjustment && !tx.isSplitParent && !tx.isCombinedParent && (!tx.category?.trim() || tx.category === 'Uncategorized');
+  !tx.transferId && !isCorrection(tx) && !tx.isSplitParent && !tx.isCombinedParent && (!tx.category?.trim() || tx.category === 'Uncategorized');
 
 /**
  * Up to three likely categories: what this merchant usually gets, then what's most used for this kind of transaction.

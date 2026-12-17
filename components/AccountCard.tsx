@@ -1,6 +1,8 @@
+import { dormantSince } from '../utils/accountScope';
+import { hasLedgerBalance } from '../utils/balanceEngine';
 import React, { useMemo, useRef, useState } from 'react';
 import { Account, OtherAssetSubType, OtherLiabilitySubType, Transaction } from '../types';
-import { convertToMain, normalizeCurrency, getMainCurrency } from '../utils';
+import { convertToMain, normalizeCurrency, getMainCurrency, toLocalISOString } from '../utils';
 import { computeAccount90dSparkline, computeAccountDisplayBalance } from '../utils/accountsModel';
 import { ACCOUNT_TYPE_STYLES, INVESTMENT_SUB_TYPE_STYLES, OTHER_ASSET_SUB_TYPE_STYLES, OTHER_LIABILITY_SUB_TYPE_STYLES } from '../constants';
 import { useScheduleContext } from '../contexts/FinancialDataContext';
@@ -88,6 +90,7 @@ const AccountCard: React.FC<AccountCardProps> = ({ account, transactions, layout
   const isForeign = normalizeCurrency(account.currency) !== getMainCurrency();
   const hasTrend = transactions.length > 0 && Math.abs(trend) > 0;
   const eur = convertToMain(balance, account.currency);
+  const quietSince = useMemo(() => hasLedgerBalance(account) ? dormantSince(account, transactions.map(tx => tx.date), toLocalISOString(new Date())) : null, [account, transactions]);
 
   const openMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -116,7 +119,7 @@ const AccountCard: React.FC<AccountCardProps> = ({ account, transactions, layout
         {badges}
       </span>
       <span className="type-caption block truncate text-muted">
-        {accountContext(account)}{account.last4 ? `, ending ${account.last4}` : ''}
+        {accountContext(account)}{account.last4 ? `, ending ${account.last4}` : ''}{quietSince ? ` · No activity since ${new Date(`${quietSince}T00:00:00`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}` : ''}
       </span>
     </button>
   );

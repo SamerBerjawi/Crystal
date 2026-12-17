@@ -1,5 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { parseStatementFile } from '../utils/statementFormats';
+import { classifyImportRows, importImpact, importMappingKey, rememberMapping, savedMappingFor, type SavedImportMapping } from '../utils/importReview';
+import { usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
+import { getMainCurrency } from '../utils';
 import { Account, Category } from '../types';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { cn } from '../lib/utils';
@@ -79,14 +83,36 @@ const ImportWizard: React.FC<ImportWizardProps> = ({
   const [isPublishing, setIsPublishing] = useState(false);
   const [isOpen, setOpen] = useState(true);
   const hasParsed = useRef(false);
+  const allTransactions = useTransactionSelector(all => all);
   const isPhone = useIsMobile();
+  const { preferences, setPreferences } = usePreferencesContext();
+  // A ref, so a preferences change doesn't parse the file again and undo the user's choices.
+  const savedMappingsRef = useRef(preferences.importMappings);
+  savedMappingsRef.current = preferences.importMappings;
+  const accountsRef = useRef(existingAccounts);
+  accountsRef.current = existingAccounts;
+  const mappingKeyRef = useRef<string | undefined>(undefined);
+  const [remembered, setRemembered] = useState<SavedImportMapping>();
 
   const handleProcessUpload = useCallback(() => {
-    const { headers, data } = parseCSV(rawCSV, delimiter);
+    // Bank statement files (OFX/QFX, CAMT.053, MT940) read into the same rows as a CSV (AT-206).
+    const statement = importType === 'transactions' ? parseStatementFile(fileName, rawCSV) : undefined;
+    const { headers, data } = statement ?? parseCSV(rawCSV, delimiter);
+    // A statement covers one account and has no account column.
+    if (statement) setAccountSource('single');
+    // Statement files have fixed columns, so only CSV layouts are remembered.
+    const key = statement ? undefined : importMappingKey(importType, headers);
+    const saved = key ? savedMappingFor(savedMappingsRef.current, key, headers) : undefined;
+    mappingKeyRef.current = key;
+    setRemembered(saved);
     setCsvHeaders(headers);
     setParsedData(data);
-    setColumnMap(autoMapImportColumns(headers, importType));
-  }, [rawCSV, importType, delimiter]);
+    setColumnMap(saved?.columnMap ?? autoMapImportColumns(headers, importType));
+    if (saved) {
+      setAccountSource(saved.accountSource);
+      if (saved.accountId && accountsRef.current.some(a => a.id === saved.accountId)) setSelectedSingleAccountId(saved.accountId);
+    }
+  }, [rawCSV, importType, delimiter, fileName]);
 
   // Only a new file or delimiter parses again, so manual column choices survive moving between steps.
   useEffect(() => {
@@ -95,10 +121,12 @@ const ImportWizard: React.FC<ImportWizardProps> = ({
 
   useEffect(() => {
     if (parsedData.length > 0 && importType === 'transactions') {
-      setDateFormat(detectDateFormat(parsedData, columnMap.date));
-      setAmountConfig(detectAmountFormat(columnMap));
+      // The remembered formats hold while the columns are the remembered ones.
+      const same = remembered && JSON.stringify(remembered.columnMap) === JSON.stringify(columnMap);
+      setDateFormat(same ? remembered.dateFormat : detectDateFormat(parsedData, columnMap.date));
+      setAmountConfig(same ? remembered.amountConfig : detectAmountFormat(columnMap));
     }
-  }, [parsedData, columnMap, importType]);
+  }, [parsedData, columnMap, importType, remembered]);
 
   const processConfiguredData = () => {
     const { cleaned, errors } = processConfiguredImportData({
@@ -154,20 +182,33 @@ const ImportWizard: React.FC<ImportWizardProps> = ({
     setCurrentStep(step);
   };
 
+  // AT-207: what the import would add, checked against what is already in Crystal.
+  const review = useMemo(() => {
+    if (currentStep !== STEPS.length) return undefined;
+    const payload = buildImportPublishPayload({ importType, accountSource, cleanedData, excludedRows, accountMap, categoryMap, accountTypeMap, currencyMap });
+    const status = importType === 'transactions' ? classifyImportRows(payload.dataToPublish, allTransactions) : payload.dataToPublish.map(() => 'new' as const);
+    return { ...payload, status };
+  }, [currentStep, importType, accountSource, cleanedData, excludedRows, accountMap, categoryMap, accountTypeMap, currencyMap, allTransactions]);
+  const [includeExisting, setIncludeExisting] = useState(false);
+  const chosen = review ? review.dataToPublish.flatMap((row, i) => {
+    if (review.status[i] === 'existing' && !includeExisting) return [];
+    return [review.status[i] === 'possible' ? { ...row, needsReview: true } : row];
+  }) : [];
+
   const handlePublish = () => {
-    const { dataToPublish, newAccountsToCreate } = buildImportPublishPayload({
-      importType,
-      accountSource,
-      cleanedData,
-      excludedRows,
-      accountMap,
-      categoryMap,
-      accountTypeMap,
-      currencyMap,
-    });
+    if (!review) return;
     const publishedRawRows = parsedData.filter((_, idx) => !excludedRows.has(idx));
     setIsPublishing(true);
-    onPublish(dataToPublish, importType, fileName, publishedRawRows, dataErrors, newAccountsToCreate);
+    const key = mappingKeyRef.current;
+    if (key) {
+      const mapping: SavedImportMapping = {
+        columnMap, dateFormat, amountConfig, accountSource,
+        accountId: accountSource === 'single' ? selectedSingleAccountId : undefined,
+        savedAt: new Date().toISOString(),
+      };
+      setPreferences(prev => ({ ...prev, importMappings: rememberMapping(prev.importMappings, key, mapping) }));
+    }
+    onPublish(chosen, importType, fileName, publishedRawRows, dataErrors, review.newAccountsToCreate);
     setTimeout(() => onClose(), 2000);
   };
 
@@ -201,6 +242,7 @@ const ImportWizard: React.FC<ImportWizardProps> = ({
             selectedSingleAccountId={selectedSingleAccountId}
             setSelectedSingleAccountId={setSelectedSingleAccountId}
             existingAccounts={existingAccounts}
+            remembered={!!remembered}
           />
         );
       case 3:
@@ -246,9 +288,18 @@ const ImportWizard: React.FC<ImportWizardProps> = ({
       case 6:
         return (
           <StepConfirm
-            count={cleanedData.filter(row => !excludedRows.has(row.originalIndex)).length}
+            count={chosen.length}
             importType={importType}
             errorCount={Object.keys(dataErrors).length}
+            existing={review?.status.filter(s => s === 'existing').length ?? 0}
+            possible={review?.status.filter(s => s === 'possible').length ?? 0}
+            includeExisting={includeExisting}
+            setIncludeExisting={setIncludeExisting}
+            impact={importType === 'transactions' ? [...importImpact(chosen).entries()].map(([id, amount]) => ({
+              name: existingAccounts.find(a => a.id === id)?.name ?? review?.newAccountsToCreate.find(a => a.id === id)?.name ?? 'New account',
+              currency: existingAccounts.find(a => a.id === id)?.currency ?? review?.newAccountsToCreate.find(a => a.id === id)?.currency ?? getMainCurrency(),
+              amount,
+            })) : []}
           />
         );
       default:

@@ -18,6 +18,7 @@ import { buildChecklist, buildTaxSummary, checklistCsv, salesCsv, summaryCsv, tr
 import { deleteTaxDocument, downloadTaxDocument, downloadTaxPack, listTaxDocuments, TaxApiError, updateTaxDocument, uploadTaxDocument, type TaxDocument, type TaxUsage } from '../utils/taxApi';
 import type { InvestmentTransaction } from '../types';
 import { cn } from '../lib/utils';
+import { accountIdsIn } from '../utils/accountScope';
 
 const CARD = 'surface-card min-w-0 rounded-[var(--radius-xl)] p-5 border border-line';
 const mb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(bytes < 1024 * 1024 ? 2 : 1)} MB`;
@@ -40,7 +41,7 @@ const TaxPack: React.FC<{ defaultCity?: string; investmentTransactions: Investme
   const currency = getMainCurrency();
 
   const scopedTransactions = useMemo(() => {
-    const ids = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
+    const ids = accountIdsIn(accounts, 'reports');
     return ids.size === 0 ? transactions : transactions.filter(tx => ids.has(tx.accountId));
   }, [transactions, accounts]);
 

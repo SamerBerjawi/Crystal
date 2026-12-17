@@ -17,7 +17,7 @@ export interface TransactionsContextValue {
     txs: (Omit<Transaction, 'id'> & { id?: string })[],
     idsToDelete?: string[],
     options?: { autoSpareChange?: boolean; skipRules?: boolean; applyRules?: boolean }
-  ) => void;
+  ) => boolean | void;
   deleteTransactions: (transactionIds: string[]) => void;
   /** Tidy-ups waiting for approval, and the ones already decided. See utils/cleanup.ts. */
   cleanupProposals: CleanupProposal[];

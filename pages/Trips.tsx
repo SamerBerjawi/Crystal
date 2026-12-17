@@ -19,6 +19,7 @@ import { convertToMain, formatCurrency, getMainCurrency } from '../utils';
 import { getCategoryDetails } from '../utils/categories';
 import type { BillPayment, Currency, Transaction, TripSettings } from '../types';
 import { detectHomeCountry, detectTrips, tileUrlProblem, type Trip } from '../utils/trips';
+import { accountIdsIn } from '../utils/accountScope';
 import { cn } from '../lib/utils';
 
 const CARD = 'surface-card min-w-0 rounded-[var(--radius-xl)] p-5 border border-line';
@@ -418,7 +419,7 @@ const Trips: React.FC = () => {
 
   const today = useLocalDay();
   const scopedTransactions = useMemo(() => {
-    const ids = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
+    const ids = accountIdsIn(accounts, 'reports');
     return actualAnalyticsTransactions(transactions, today).filter(tx => !accounts.length || ids.has(tx.accountId));
   }, [transactions, accounts, today]);
 
