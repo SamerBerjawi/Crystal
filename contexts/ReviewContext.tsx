@@ -1,7 +1,9 @@
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { toast } from 'sonner';
+import { invoicePaymentIds } from '../utils/invoicesModel';
 import { liveSeries } from '../utils/scheduleModel';
 import type { Transaction } from '../types';
-import { useAccountsContext, usePreferencesContext, useTransactionsContext } from './DomainProviders';
+import { useAccountsContext, useInvoicesContext, usePreferencesContext, useTransactionsContext } from './DomainProviders';
 import { useScheduleContext } from './FinancialDataContext';
 import { useMatcherConfig, type MatcherConfig } from '../hooks/useMatcherConfig';
 import { useTransactionMatcher, type Suggestion } from '../hooks/useTransactionMatcher';
@@ -42,9 +44,10 @@ interface ReviewContextValue {
   clearIgnoredMatches: () => void;
   confirmTransfer: (suggestion: Suggestion) => void;
   dismissTransfer: (suggestion: Suggestion) => void;
-  confirmBill: (suggestion: SyncedBillMatchSuggestion) => void;
+  confirmBill: (suggestion: SyncedBillMatchSuggestion) => () => void;
   dismissBill: (suggestion: SyncedBillMatchSuggestion) => void;
-  confirmMatches: (transfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => void;
+  /** Returns an undo for everything it applied. */
+  confirmMatches: (transfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => () => void;
   dismissMatches: (transfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => void;
   confirmLikely: () => void;
   dismissAll: () => void;
@@ -65,6 +68,8 @@ export const ReviewProvider: React.FC<{
   onSyncReviewOpenChange?: (open: boolean) => void;
 }> = ({ children, isSyncReviewOpen: controlledOpen, onSyncReviewOpenChange }) => {
   const { accounts } = useAccountsContext();
+  const { invoices } = useInvoicesContext();
+  const invoiceReceiptIds = useMemo(() => invoices.flatMap(invoicePaymentIds), [invoices]);
   const { transactions, saveTransaction } = useTransactionsContext();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const isSyncReviewOpen = controlledOpen ?? uncontrolledOpen;
@@ -91,7 +96,7 @@ export const ReviewProvider: React.FC<{
       ids => setPreferences(prev => ({ ...prev, ignoredTransferMatches: ids }))
     );
   const { billSuggestions, confirmBillMatch, dismissBillMatch, confirmSelectedBillMatches, dismissSelectedBillMatches, dismissAllBillMatches } =
-    useSyncedBillMatcher(transactions, recurringTransactions, billsAndPayments, accounts, saveTransaction, saveRecurringTransaction, saveBillPayment, config, ignoredBillMatches, ids => setPreferences(prev => ({ ...prev, ignoredBillMatches: ids })));
+    useSyncedBillMatcher(transactions, recurringTransactions, billsAndPayments, accounts, saveTransaction, saveRecurringTransaction, saveBillPayment, config, ignoredBillMatches, ids => setPreferences(prev => ({ ...prev, ignoredBillMatches: ids })), invoiceReceiptIds);
 
   // A transaction in both lists goes to whichever matcher is more confident, so it never gets two conflicting prompts.
   const { transfers, billMatches } = useMemo(() => {
@@ -172,8 +177,9 @@ export const ReviewProvider: React.FC<{
   }, [markReviewed, newlySynced]);
 
   const confirmMatches = useCallback((selectedTransfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => {
-    if (selectedTransfers.length) confirmSelectedMatches(selectedTransfers);
-    if (bills.length) confirmSelectedBillMatches(bills);
+    const undoTransfers = selectedTransfers.length ? confirmSelectedMatches(selectedTransfers) : undefined;
+    const undoBills = bills.length ? confirmSelectedBillMatches(bills) : undefined;
+    return () => { undoTransfers?.(); undoBills?.(); };
   }, [confirmSelectedMatches, confirmSelectedBillMatches]);
 
   const dismissMatches = useCallback((selectedTransfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => {
@@ -195,7 +201,8 @@ export const ReviewProvider: React.FC<{
 
   const value = useMemo<ReviewContextValue>(() => {
     const likelyTransfers = transfers.filter(item => item.matchScore >= HIGH_CONFIDENCE);
-    const likelyBills = billMatches.filter(item => item.matchScore >= HIGH_CONFIDENCE);
+    // A payment that fits two planned items about equally is never approved in bulk (P2-03).
+    const likelyBills = billMatches.filter(item => item.matchScore >= HIGH_CONFIDENCE && !item.alternatives?.length);
     return {
       transfers,
       billMatches,
@@ -223,7 +230,11 @@ export const ReviewProvider: React.FC<{
       dismissBill: dismissBillMatch,
       confirmMatches,
       dismissMatches,
-      confirmLikely: () => confirmMatches(likelyTransfers, likelyBills),
+      confirmLikely: () => {
+        const undo = confirmMatches(likelyTransfers, likelyBills);
+        const n = likelyTransfers.length + likelyBills.length;
+        toast.success(`Approved ${n} ${n === 1 ? 'match' : 'matches'}`, { action: { label: 'Undo', onClick: undo } });
+      },
       dismissAll: () => { dismissAllSuggestions(); dismissAllBillMatches(); },
       config,
       updateConfig,

@@ -1,3 +1,4 @@
+import { rememberDeletedRecurringReceipts, rememberReducedRecurringReceipts } from '../utils/recurringEvidence';
 import { useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
@@ -6,7 +7,6 @@ import type {
   AppPreferences,
   AssetClosureDetails,
   BillPayment,
-  BillPaymentStatus,
   Budget,
   Category,
   EnableBankingConnection,
@@ -45,6 +45,8 @@ import { applyBalanceChanges, applyTransactionChanges, expandDeletion, planTrans
 import { collectCategorySubtreeNames, reassignDeletedCategoryAcrossEntities, renameCategoryAcrossEntities } from '../utils/categoryRefactor';
 import { updateActivityStreak } from '../utils/challengesModel';
 import { applyWarrantTaxBillUpdate, isOpenPaymentTermStatus, reconcileLinkedObligationsOnTxChange } from '../utils/forecastModel';
+import { billLinkIds } from '../utils/scheduleModel';
+import { planQuickBillPayment } from '../utils/manualMatch';
 
 interface UseDomainCrudHandlersParams {
   accounts: Account[];
@@ -446,7 +448,19 @@ export function useDomainCrudHandlers({
       }
     }
 
+    if (transactionIdsToDelete.length) {
+      const removedIds = new Set(transactionIdsToDelete);
+      const deleted = transactionsRef.current.filter(tx => removedIds.has(tx.id));
+      const today = toLocalISOString(new Date());
+      setRecurringTransactions(previous => rememberDeletedRecurringReceipts(previous, deleted, today));
+    }
+
     const changes = planTransactionChanges(transactionsRef.current, finalTxArray, transactionIdsToDelete, currentAccounts);
+    if (changes.updated.some(tx => tx.recurringSourceId && tx.recurringOccurrenceDate)) {
+      const prior = transactionsRef.current;
+      const today = toLocalISOString(new Date());
+      setRecurringTransactions(previous => rememberReducedRecurringReceipts(previous, prior, changes.updated, today));
+    }
     const nextTransactions = applyTransactionChanges(transactionsRef.current, changes);
     // AT-102: refuse a change that would break a transfer, split or combined link. Problems that already existed don't block.
     const broken = linkIssuesIntroduced(transactionsRef.current, nextTransactions, currentAccounts);
@@ -475,7 +489,7 @@ export function useDomainCrudHandlers({
       setWarrants(linkedReconciled.warrants);
     }
     return true;
-  }, [loanPaymentOverrides, setAccounts, setBillsAndPayments, setEnableBankingConnections, setTransactions, setWarrants]);
+  }, [loanPaymentOverrides, setAccounts, setBillsAndPayments, setEnableBankingConnections, setRecurringTransactions, setTransactions, setWarrants]);
 
   const handleDeleteTransactions = useCallback((transactionIds: string[], options?: { resyncable?: boolean }) => {
     if (transactionIds.length === 0) return;
@@ -766,14 +780,14 @@ export function useDomainCrudHandlers({
   const handleMarkBillAsPaid = useCallback((billId: string, paymentAccountId: string, paymentDate: string) => {
     if (billId.startsWith('warrant-tax-') && !billsAndPaymentsRef.current.some(b => b.id === billId)) {
       const matchedWarrant = warrantsRef.current.find(w => billId.startsWith(`warrant-tax-${w.id}-`));
-      if (!matchedWarrant) return;
+      if (!matchedWarrant) return false;
       const termId = billId.slice(`warrant-tax-${matchedWarrant.id}-`.length);
       const term = (matchedWarrant.taxPayments || []).find(tp => tp.id === termId);
-      if (!term || !isOpenPaymentTermStatus(term.status)) return;
+      if (!term || !isOpenPaymentTermStatus(term.status)) return false;
       const remaining = term.status === 'partial'
         ? safeRound(Math.max(0, term.amount - (term.paidAmount ?? 0)), 2)
         : safeRound(Math.abs(term.amount), 2);
-      if (remaining <= 0.005) return;
+      if (remaining <= 0.005) return false;
       const txId = `txn-${uuidv4()}`;
       const paymentAccount = accountsRef.current.find(a => a.id === paymentAccountId);
       if (paymentAccount) {
@@ -798,36 +812,27 @@ export function useDomainCrudHandlers({
         status: 'paid',
         accountId: paymentAccountId,
         resolvedDate: paymentDate,
-        linkedTransactionId: paymentAccount ? txId : undefined,
+        linkedTransactionId: term.linkedTransactionId || (paymentAccount ? txId : undefined),
+        linkedTransactionIds: paymentAccount && term.linkedTransactionId ? [...billLinkIds(term).slice(1), txId] : term.linkedTransactionIds,
       }, paymentDate));
       setBillsAndPayments(prev => prev.filter(b => b.id !== billId));
-      return;
+      return true;
     }
 
     const bill = billsAndPaymentsRef.current.find(b => b.id === billId);
-    if (!bill || bill.status === 'paid') return;
-    const txId = `txn-${uuidv4()}`;
-    const paymentAccount = accountsRef.current.find(a => a.id === paymentAccountId);
-    setBillsAndPayments(prev => prev.map(b => b.id === billId ? {
-      ...b,
-      status: 'paid' as BillPaymentStatus,
-      accountId: paymentAccountId,
-      dueDate: paymentDate,
-      resolvedDate: paymentDate,
-      linkedTransactionId: paymentAccount ? txId : b.linkedTransactionId,
-    } : b));
-    if (paymentAccount) {
-      handleSaveTransaction([{
-        id: txId,
-        accountId: paymentAccountId,
-        date: paymentDate,
-        description: bill.description,
-        amount: bill.amount,
-        category: bill.amount >= 0 ? 'Income' : 'Bills & Utilities',
-        type: bill.amount >= 0 ? 'income' : 'expense',
-        currency: paymentAccount.currency,
-      }]);
+    if (!bill) return false;
+    const accounts = accountsRef.current;
+    const plan = planQuickBillPayment(bill, accounts.find(a => a.id === paymentAccountId),
+      transactionsRef.current, accounts, `txn-${uuidv4()}`, paymentDate);
+    if (plan.ok === false) {
+      toast.error(plan.error);
+      return false;
     }
+    handleSaveTransaction([plan.transaction]);
+    const next = billsAndPaymentsRef.current.map(item => item.id === billId ? plan.bill : item);
+    billsAndPaymentsRef.current = next;
+    setBillsAndPayments(next);
+    return true;
   }, [handleSaveTransaction, setBillsAndPayments, setWarrants]);
 
   const handleSaveMembership = useCallback((membershipData: Omit<Membership, 'id'> & { id?: string }) => {

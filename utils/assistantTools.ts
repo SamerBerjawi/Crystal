@@ -1,3 +1,4 @@
+import type { Invoice } from '../types';
 import type {
   Account, AppPreferences, BillPayment, Budget, Category, FinancialGoal, LoanPaymentOverrides, RecurringTransaction, RecurringTransactionOverride, Transaction, Warrant,
 } from '../types';
@@ -5,9 +6,8 @@ import {
   calculateAccountTotals, convertCurrency, convertToMain, formatCurrency, generateSyntheticCreditCardPayments, generateSyntheticLoanPayments, generateSyntheticPropertyTransactions,
   getMainCurrency, parseLocalDate, resolveAccountBalance, round2, safeAdd, toLocalISOString,
 } from '../utils';
-import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import { netWorthHistory } from './challengesModel';
-import { biggestAhead, forecastFromData, mergeWarrantTaxBills } from './forecastModel';
+import { biggestAhead, defaultForecastAccounts, forecastFromData, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, mergeWarrantTaxBills, NO_ASSUMPTIONS, type Projection } from './forecastModel';
 import { budgetAgainstActual, categoryMatches, expensesIn, groupedSpend, inScope, isCounted, type ReportFilters } from './reportsModel';
 import { computeSafeToSpend } from './safeToSpend';
 import { isDigitalOrService, serviceStatus, serviceTotals, services } from './subscriptionsModel';
@@ -43,9 +43,11 @@ export interface AssistantData {
   recurringTransactions: RecurringTransaction[];
   recurringOverrides: RecurringTransactionOverride[];
   bills: BillPayment[];
+  invoices?: Invoice[];
   loanPaymentOverrides: LoanPaymentOverrides;
   warrants: Warrant[];
   goals: FinancialGoal[];
+  goalOrder?: string[];
   preferences: AppPreferences;
   today: Date;
 }
@@ -153,17 +155,27 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
     ...generateSyntheticPropertyTransactions(accounts, today),
   ];
 
-  /** The accounts the Forecast page starts with: the primary account, or every liquid one. */
-  const forecastAccounts = () => {
-    const primary = accounts.find(account => account.isPrimary);
-    return primary ? [primary] : accounts.filter(account => account.status !== 'closed' && LIQUID_ACCOUNT_TYPES.includes(account.type));
+  const forecastAccounts = () => defaultForecastAccounts(accounts);
+
+  const forecastCoverageError = (projection: Projection): string | undefined => {
+    const selected = forecastAccounts();
+    if (!selected.length) return 'There is nothing to forecast: no open cash account was found.';
+    if (projection.missingCommitmentAccountIds?.length) {
+      return 'Forecast coverage is incomplete. Some planned movements reference unavailable accounts. Review their funding accounts in Commitments.';
+    }
+    if (hasUnassignedForecastMovements(projection)) {
+      return 'Forecast coverage is incomplete. Some planned movements need a funding account. Review them in Commitments.';
+    }
+    const missing = forecastRateGaps(projection, selected, data.preferences.conversionRates, currency);
+    return missing.length ? `Forecast coverage is incomplete. Add exchange rates for ${missing.join(', ')}.` : undefined;
   };
 
   const project = (end: Date) => {
     const selected = forecastAccounts();
     return forecastFromData(
-      { recurring: data.recurringTransactions, overrides: data.recurringOverrides, bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
-      selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, convertToMain,
+      { recurring: data.recurringTransactions, overrides: data.recurringOverrides, invoices: data.invoices, categories: [...data.expenseCategories, ...data.incomeCategories], bills: mergeWarrantTaxBills(data.bills, data.warrants, selected, accounts), accounts, transactions, loanPaymentOverrides: data.loanPaymentOverrides },
+      selected, data.goals, data.preferences.activeGoalIds ?? [], today, end, (amount, native) => convertCurrency(amount, native, currency, data.preferences.conversionRates), NO_ASSUMPTIONS,
+      { goalOrder: data.goalOrder, globalCushion: cushion },
     );
   };
 
@@ -230,7 +242,18 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
         const spentTotal = sum(spent.map(amountOf));
         const earnedTotal = sum(earned.map(amountOf));
         const mergedBills = mergeWarrantTaxBills(data.bills, data.warrants, accounts, accounts);
-        const safe = computeSafeToSpend({ accounts, transactions, recurringItems: recurringItems(), bills: mergedBills, overrides: data.recurringOverrides, cushion, referenceDate: today });
+        const safe = computeSafeToSpend({
+          accounts,
+          transactions,
+          recurringItems: recurringItems(),
+          bills: mergedBills,
+          overrides: data.recurringOverrides,
+          cushion,
+          referenceDate: today,
+          invoices: data.invoices,
+          categories: data.expenseCategories,
+          conversionRates: data.preferences.conversionRates,
+        });
         return {
           currency,
           net_worth: round2(totals.netWorth), net_worth_display: money(totals.netWorth),
@@ -408,7 +431,18 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
       parameters: { type: 'object', properties: {} },
       run: () => {
         const mergedBills = mergeWarrantTaxBills(data.bills, data.warrants, accounts, accounts);
-        const safe = computeSafeToSpend({ accounts, transactions, recurringItems: recurringItems(), bills: mergedBills, overrides: data.recurringOverrides, cushion, referenceDate: today });
+        const safe = computeSafeToSpend({
+          accounts,
+          transactions,
+          recurringItems: recurringItems(),
+          bills: mergedBills,
+          overrides: data.recurringOverrides,
+          cushion,
+          referenceDate: today,
+          invoices: data.invoices,
+          categories: data.expenseCategories,
+          conversionRates: data.preferences.conversionRates,
+        });
         return {
           currency, safe_to_spend: round2(safe.amount), safe_to_spend_display: money(safe.amount), per_day: round2(safe.perDay), per_day_display: money(safe.perDay),
           cash: round2(safe.cash), cash_display: money(safe.cash), upcoming_payments: round2(safe.upcoming), upcoming_payments_display: money(safe.upcoming),
@@ -420,7 +454,7 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
     },
     {
       name: 'forecast',
-      description: `The projected balance of the main accounts from scheduled income, bills and recurring payments (not goals): where it ends, its lowest point and the biggest items ahead. In ${currency}.`,
+      description: `The projected balance of the default Forecast accounts from scheduled income, bills, recurring payments and active goals: where it ends, its lowest point and the biggest items ahead. In ${currency}.`,
       parameters: { type: 'object', properties: { until: { type: 'string', description: 'End date YYYY-MM-DD, at most two years ahead.' }, days: { type: 'integer', description: 'Days ahead if no end date. Defaults to 60, at most 730.' } } },
       run: args => {
         let end: Date;
@@ -433,7 +467,8 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
         if (end <= today) return { error: 'The end date must be after today.' };
         if (end > addDays(today, 730)) return { error: 'The forecast looks at most two years ahead.' };
         const projection = project(end);
-        if (projection.days.length === 0) return { error: 'There is nothing to forecast: no main account was found.' };
+        const coverageError = forecastCoverageError(projection);
+        if (coverageError) return { error: coverageError };
         const low = projection.days.reduce((min, day) => (day.total < min.total ? day : min), projection.days[0]);
         const last = projection.days[projection.days.length - 1];
         return {
@@ -466,7 +501,12 @@ export const buildAssistantTools = (data: AssistantData): AssistantTool[] => {
         const payDate = parseLocalDate(date);
         if (payDate > addDays(today, 700)) return { error: 'The forecast looks at most two years ahead.' };
         const horizon = addDays(payDate, 45);
+        if (forecastAccounts().some(account => !isForecastCashAccount(account))) {
+          return { error: 'The default Forecast selection includes balances outside cash accounts. Cash affordability needs a cash-only scope.' };
+        }
         const projection = project(horizon);
+        const coverageError = forecastCoverageError(projection);
+        if (coverageError) return { error: coverageError };
         const upto = projection.days.filter(day => day.date <= date);
         const onDay = upto.length ? upto[upto.length - 1].total : projection.start;
         const after = projection.days.filter(day => day.date >= date);

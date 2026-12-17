@@ -3,11 +3,11 @@ import type { Account, Transaction } from '../../types';
 import { convertCurrency } from '../../utils';
 import { accountLinks } from '../../utils/accountLinks';
 import { dailyBalanceHistory, isoDay, toDatedAmounts, type DatedAmount } from '../../utils/accountPagesModel';
-import { forecastFromData, mergeWarrantTaxBills, type ForecastEvent } from '../../utils/forecastModel';
+import { forecastFromData, forecastRateGaps, mergeWarrantTaxBills, NO_ASSUMPTIONS, type ForecastEvent } from '../../utils/forecastModel';
 import { makeConverter } from '../../utils/scheduleModel';
 import { resolveRealTodayBalance } from '../../utils/accountDetailModel';
-import { useAccountsContext, usePreferencesSelector, useTransactionsContext, useWarrantsContext } from '../../contexts/DomainProviders';
-import { useGoalsContext, useScheduleContext } from '../../contexts/FinancialDataContext';
+import { useInvoicesContext, useAccountsContext, usePreferencesSelector, useTransactionsContext, useWarrantsContext } from '../../contexts/DomainProviders';
+import { useCategoryContext, useGoalsContext, useScheduleContext } from '../../contexts/FinancialDataContext';
 import { useInsightsView } from '../../contexts/InsightsViewContext';
 import { sortAccountsByType } from '../../utils/accountsModel';
 
@@ -55,10 +55,13 @@ export function useAccountProjection(account: Account, todayBalance: number, day
   const { accounts } = useAccountsContext();
   const { transactions } = useTransactionsContext();
   const { warrants } = useWarrantsContext();
-  const { financialGoals } = useGoalsContext();
+  const { expenseCategories } = useCategoryContext();
+  const { financialGoals, goalOrder } = useGoalsContext();
   const { activeGoalIds } = useInsightsView();
+  const { invoices } = useInvoicesContext();
   const { recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments } = useScheduleContext();
   const conversionRates = usePreferencesSelector(p => p.conversionRates);
+  const globalCushion = usePreferencesSelector(p => p.safeToSpendCushion ?? 0);
 
   return useMemo(() => {
     const today = new Date();
@@ -68,6 +71,8 @@ export function useAccountProjection(account: Account, todayBalance: number, day
       {
         recurring: recurringTransactions,
         overrides: recurringTransactionOverrides,
+        invoices,
+        categories: expenseCategories,
         bills: mergeWarrantTaxBills(billsAndPayments, warrants, [], accounts),
         accounts: accounts.length ? accounts : [account],
         transactions,
@@ -78,7 +83,9 @@ export function useAccountProjection(account: Account, todayBalance: number, day
       activeGoalIds,
       start,
       end,
-      makeConverter(account.currency, conversionRates)
+      makeConverter(account.currency, conversionRates),
+      NO_ASSUMPTIONS,
+      { goalOrder, globalCushion },
     );
     const shift = todayBalance - (projection.startByAccount[account.id] ?? 0);
     const todayIso = isoDay(start);
@@ -87,6 +94,7 @@ export function useAccountProjection(account: Account, todayBalance: number, day
       .map(event => ({ ...event, own: event.legs.filter(leg => leg.accountId === account.id).reduce((sum, leg) => sum + leg.amount, 0) }))
       .filter(event => event.own !== 0);
     const lowest = days.reduce<{ date: string; value: number } | null>((low, day) => (!low || day.value < low.value ? day : low), null);
-    return { days, events, lowest };
-  }, [account, accounts, transactions, warrants, financialGoals, activeGoalIds, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, conversionRates, todayBalance, daysAhead]);
+    const missingRates = forecastRateGaps(projection, [account], conversionRates, account.currency);
+    return { days, events, lowest, missingRates };
+  }, [account, accounts, transactions, invoices, warrants, expenseCategories, financialGoals, goalOrder, activeGoalIds, recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, conversionRates, globalCushion, todayBalance, daysAhead]);
 }

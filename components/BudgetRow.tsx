@@ -28,6 +28,12 @@ export interface BudgetRowProps {
   pacePct?: number;
   /** What this category usually comes to by this point in the month. */
   usual?: number;
+  classification?: 'essential' | 'discretionary';
+  isSeasonal?: boolean;
+  rolloverDelta?: number;
+  committedDue?: number;
+  expectedMonthEnd?: number | null;
+  accountBreakdown?: { name: string; amount: number }[];
   currency: string;
   onPress: () => void;
 }
@@ -43,6 +49,12 @@ const BudgetRow: React.FC<BudgetRowProps> = ({
   status,
   pacePct,
   usual,
+  classification,
+  isSeasonal,
+  rolloverDelta,
+  committedDue,
+  expectedMonthEnd,
+  accountBreakdown,
   currency,
   onPress,
 }) => {
@@ -69,9 +81,11 @@ const BudgetRow: React.FC<BudgetRowProps> = ({
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-center justify-between gap-3">
-          <span className="flex min-w-0 items-center gap-2">
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="type-body-strong truncate text-ink">{name}</span>
             {style && <span className="max-sm:hidden"><Badge tone={style.tone}>{style.label}</Badge></span>}
+            {classification && <Badge tone="neutral">{classification === 'essential' ? 'Essential' : 'Discretionary'}</Badge>}
+            {isSeasonal && <Badge tone="neutral">Seasonal</Badge>}
           </span>
           <span className="shrink-0 text-right text-ink">
             <span className="type-figure-row"><Amount value={spent} currency={currency} /></span>
@@ -95,7 +109,20 @@ const BudgetRow: React.FC<BudgetRowProps> = ({
             <span className={cn('type-caption mt-1 block', remaining < 0 ? 'text-money-out' : 'text-muted')}>
               <Amount value={Math.abs(remaining)} currency={currency} /> {remaining < 0 ? 'over' : 'left'}, {Math.round(pct)}% used
               {style && <span className="sm:hidden">. {style.label}</span>}
+              {rolloverDelta !== undefined && Math.abs(rolloverDelta) >= 0.01 && (
+                <> · {rolloverDelta > 0 ? '+' : '−'}<Amount value={Math.abs(rolloverDelta)} currency={currency} /> rollover</>
+              )}
             </span>
+            {(committedDue !== undefined && committedDue > 0 || (expectedMonthEnd !== undefined && expectedMonthEnd !== null)) && (
+              <span className="type-caption block text-muted">
+                {committedDue !== undefined && committedDue > 0 && (
+                  <>Scheduled due: <Amount value={committedDue} currency={currency} />{expectedMonthEnd !== undefined && expectedMonthEnd !== null ? ' · ' : ''}</>
+                )}
+                {expectedMonthEnd !== undefined && expectedMonthEnd !== null && (
+                  <>Est. month-end: <Amount value={expectedMonthEnd} currency={currency} /></>
+                )}
+              </span>
+            )}
             {usualNote}
           </>
         ) : (
@@ -103,6 +130,16 @@ const BudgetRow: React.FC<BudgetRowProps> = ({
             <span className="type-caption mt-1 block text-muted">No budget yet. Tap to set one.</span>
             {usualNote}
           </>
+        )}
+        {accountBreakdown && accountBreakdown.length > 0 && (
+          <span className="type-caption mt-0.5 block truncate text-muted">
+            {accountBreakdown.map((item, idx) => (
+              <React.Fragment key={item.name}>
+                {idx > 0 ? ' · ' : ''}
+                {item.name}: <Amount value={item.amount} currency={currency} />
+              </React.Fragment>
+            ))}
+          </span>
         )}
       </span>
     </button>

@@ -1,3 +1,4 @@
+import type { Invoice } from '../types';
 import { assetForLoan, loansForAsset } from './accountLinks';
 import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from './balanceEngine';
 import {
@@ -28,7 +29,7 @@ import {
   toLocalISOYearMonth,
 } from '../utils';
 import { addDays, makeConverter } from './scheduleModel';
-import { forecastFromData } from './forecastModel';
+import { forecastFromData, forecastRateGaps } from './forecastModel';
 
 export interface TxWithMeta {
   tx: Transaction;
@@ -1304,6 +1305,7 @@ export interface OperatingAccountOptions extends DetailModelOptions {
   recurringTransactions?: RecurringTransaction[];
   recurringTransactionOverrides?: RecurringTransactionOverride[];
   billsAndPayments?: BillPayment[];
+  invoices?: Invoice[];
   financialGoals?: FinancialGoal[];
   /** Goals counted in the forecast, as chosen on Forecast. Every goal when left out. */
   activeGoalIds?: string[];
@@ -1349,6 +1351,7 @@ export function computeOperatingAccountMetrics(
     recurring: options.recurringTransactions ?? [],
     overrides: options.recurringTransactionOverrides ?? [],
     bills: options.billsAndPayments ?? [],
+    invoices: options.invoices,
     accounts: contextAccounts,
     transactions: allTransactions,
     loanPaymentOverrides: options.loanPaymentOverrides,
@@ -1430,6 +1433,7 @@ export function computeOperatingAccountMetrics(
   return {
     realTodayBalance,
     safeToSpend,
+    missingForecastRates: forecastRateGaps(forecast, [account], effectiveRates, account.currency),
     upcomingOutflows14d: safeRound(upcomingOutflows14d, 2),
     lowestBalanceForecast,
     avgMonthlySpend,

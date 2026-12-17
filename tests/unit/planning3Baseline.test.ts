@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Account, BillPayment, FinancialGoal, RecurringTransaction, Transaction, Warrant } from '../../types';
-import { buildOccurrences, iso, makeConverter } from '../../utils/scheduleModel';
-import { firstGoalContributionDate, goalMovements, lowestPoint, MAX_HORIZON_DAYS, projectBalances, transferSuggestions, warrantTaxBills } from '../../utils/forecastModel';
+import type { Account, BillPayment, FinancialGoal, Invoice, RecurringTransaction, Transaction, Warrant } from '../../types';
+import { buildCommitmentsRegister, buildOccurrences, iso, makeConverter } from '../../utils/scheduleModel';
+import { firstGoalContributionDate, forecastFromData, goalMovements, lowestPoint, MAX_HORIZON_DAYS, projectBalances, transferSuggestions, warrantTaxBills } from '../../utils/forecastModel';
 import { monthlyTargets } from '../../utils/goalsModel';
 import { detectSubscriptions } from '../../utils/subscriptionsModel';
 import { setMainCurrency } from '../../utils';
@@ -28,16 +28,16 @@ const project = (accounts: Account[], start: Record<string, number>, occ: Return
 const occ = (recurring: RecurringTransaction[], bills: BillPayment[], accounts: Account[], end = '2027-03-31', overdueDays?: number) =>
   buildOccurrences({ recurring, overrides: [], bills, accounts, transactions: [], from: TODAY, to: d(end), today: TODAY, includeSynthetic: false, overdueDays });
 
-test('PLN-04 weekly goal keeps the weekday of its past start date', { todo: 'P4-02' }, () => {
+test('PLN-04 weekly goal keeps the weekday of its past start date', () => {
   // Started Monday 2026-11-02; today is Tuesday 2026-12-08. The next contribution is Monday 2026-12-14.
   assert.equal(iso(firstGoalContributionDate({ frequency: 'weekly', startDate: '2026-11-02' }, TODAY)), '2026-12-14');
 });
 
-test('PLN-05 yearly goal starting in June repeats in June, not in today\'s month', { todo: 'P4-02' }, () => {
+test('PLN-05 yearly goal starting in June repeats in June, not in today\'s month', () => {
   assert.equal(iso(firstGoalContributionDate({ frequency: 'yearly', startDate: '2026-06-15', dueDateOfMonth: 15 }, TODAY)), '2027-06-15');
 });
 
-test('PLN-06 / A54 a €100 weekly goal asks five payments in a five-Monday month, not the average', { todo: 'P4-02' }, () => {
+test('PLN-06 / A54 a €100 weekly goal asks five payments in a five-Monday month, not the average', () => {
   // March 2027 has five Mondays (1, 8, 15, 22, 29).
   const g = goal({ id: 'w', monthlyContribution: 100, frequency: 'weekly', startDate: '2026-11-02' });
   const movements = goalMovements(g, TODAY, d('2027-03-31')).filter(m => m.date.startsWith('2027-03'));
@@ -46,7 +46,7 @@ test('PLN-06 / A54 a €100 weekly goal asks five payments in a five-Monday mont
   assert.equal(targets.find(t => t.key === '2027-03')?.savings, 500);
 });
 
-test('PLN-08 / A56 a child of a disabled parent is excluded from Goals targets as it is from Forecast', { todo: 'P4-02' }, () => {
+test('PLN-08 / A56 a child of a disabled parent is excluded from Goals targets as it is from Forecast', () => {
   const parent = goal({ id: 'p', isBucket: true, disabled: true });
   const child = goal({ id: 'c', parentId: 'p', monthlyContribution: 50, paymentAccountId: 'chk' });
   const forecast = project([acct('chk')], { chk: 1000 }, [], [parent, child]);
@@ -78,7 +78,7 @@ test('PLN-10 / A44 projected growth appears in the bridge, not as an unexplained
   assert.equal(lowestPoint(p.days)!.value, 10000);
 });
 
-test('PLN-12 / A47 two recipients cannot both draw the same donor surplus', { todo: 'P5-04' }, () => {
+test('PLN-12 / A47 two recipients cannot both draw the same donor surplus', () => {
   const accounts = [acct('donor'), acct('a'), acct('b')];
   const bills: BillPayment[] = [
     { id: 'ba', description: 'A', amount: -300, type: 'payment', currency: 'EUR', dueDate: '2026-12-15', status: 'unpaid', accountId: 'a' },
@@ -89,14 +89,28 @@ test('PLN-12 / A47 two recipients cannot both draw the same donor surplus', { to
   assert.ok(fromDonor <= 400, `suggested ${fromDonor} from a €400 donor`);
 });
 
-test('PLN-14 / A49 an unpaid recurring payment older than the lookback stays visible as exposure', { todo: 'P2-04' }, () => {
-  const accounts = [acct('chk')];
+test('PLN-14 / A49 older exposure stays visible without changing forecast cash', () => {
+  const account = acct('chk');
   const rt: RecurringTransaction = { id: 'rent', accountId: 'chk', description: 'Rent', amount: 500, type: 'expense', currency: 'EUR', frequency: 'monthly', startDate: '2026-09-01', nextDueDate: '2026-09-01', weekendAdjustment: 'on' };
-  const list = occ([rt], [], accounts, '2026-12-31', 7);
-  assert.ok(list.some(o => o.originalDate === '2026-10-01' && o.status === 'overdue'), 'October rent vanished from every view');
+  const invoice = { id: 'old', type: 'invoice', direction: 'sent', status: 'overdue', currency: 'EUR',
+    total: 100, number: 'INV-OLD', entityName: 'Synthetic client', date: '2026-09-04', dueDate: '2026-09-04',
+    paymentAccountId: 'chk', linkedTransactionId: 'receipt' } as Invoice;
+  const receipt = tx({ id: 'receipt', date: '2026-09-04', amount: 25, type: 'income' });
+  const input = {
+    accounts: [account], recurring: [rt], overrides: [], bills: [], invoices: [invoice],
+    transactions: [receipt], today: TODAY, to: d('2026-12-31'),
+  };
+  const older = buildCommitmentsRegister(input).find(group => group.id === 'older')?.items ?? [];
+  assert.deepEqual(older.filter(row => row.occurrence.sourceId === 'rent').map(row => row.occurrence.originalDate), ['2026-09-01']);
+  const unpaid = older.find(row => row.occurrence.invoiceId === 'old');
+  assert.equal(unpaid?.occurrence.amount, 75);
+  assert.equal(unpaid?.ageDays, 95);
+  assert.equal(unpaid?.exposureOnly, true);
+  const projection = forecastFromData(input, [account], [], [], TODAY, input.to, eur);
+  assert.equal(projection.events.some(event => event.occurrence?.invoiceId === 'old' || event.dueDate < '2026-12-01'), false);
 });
 
-test('PLN-18 / A58 one merchant prefix with two services yields separate candidates', { todo: 'P4-06' }, () => {
+test('PLN-18 / A58 one merchant prefix with two services yields separate candidates', () => {
   const txs: Transaction[] = [];
   for (const m of ['2026-08-05', '2026-09-05', '2026-10-05', '2026-11-05']) txs.push(tx({ date: m, merchant: 'APPLE BILL iCloud', amount: -2.99 }));
   for (const m of ['2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20']) txs.push(tx({ date: m, merchant: 'APPLE BILL TV', amount: -9.99 }));
@@ -104,7 +118,7 @@ test('PLN-18 / A58 one merchant prefix with two services yields separate candida
   assert.equal(found.length, 2, `found ${found.map(f => f.key).join(', ')}`);
 });
 
-test('PLN-19 / A60 pending, future and reversed rows are not settled subscription history', { todo: 'P4-06' }, () => {
+test('PLN-19 / A60 pending, future and reversed rows are not settled subscription history', () => {
   const txs = [
     tx({ date: '2026-10-01', merchant: 'Streamco', amount: -12, isPending: true }),
     tx({ date: '2026-11-01', merchant: 'Streamco', amount: -12, isReversed: true }),
@@ -114,7 +128,7 @@ test('PLN-19 / A60 pending, future and reversed rows are not settled subscriptio
   assert.equal(detectSubscriptions(txs, [], [], TODAY).length, 0);
 });
 
-test('PLN-20 / A59 a quarterly charge is detected', { todo: 'P4-06' }, () => {
+test('PLN-20 / A59 a quarterly charge is detected', () => {
   const txs = ['2026-03-10', '2026-06-10', '2026-09-10', '2026-12-07'].map(date => tx({ date, merchant: 'Domainhost', amount: -30 }));
   assert.equal(detectSubscriptions(txs, [], [], TODAY).length, 1);
 });
@@ -127,14 +141,22 @@ test('PLN-21 subscription intervals count calendar days, not DST-shifted millise
   assert.equal(found[0]?.frequency, 'weekly');
 });
 
-test('PLN-24 / A39 a warrant tax instalment keeps its native currency when the reporting currency changes', { todo: 'P2-07' }, () => {
-  const w = { id: 'w1', name: 'W', isin: 'X', taxPayments: [{ id: 't1', amount: 1000, dueDate: '2027-01-10', status: 'pending' }] } as unknown as Warrant;
-  setMainCurrency('EUR');
-  const eurBill = warrantTaxBills([w], [], [acct('chk')])[0];
-  setMainCurrency('USD');
-  const usdBill = warrantTaxBills([w], [], [acct('chk')])[0];
-  setMainCurrency('EUR');
-  assert.equal(usdBill.currency, eurBill.currency);
+test('PLN-24 / A39 warrant tax uses the recorded currency or a flagged legacy account currency', () => {
+  const account = acct('chk', { currency: 'GBP' });
+  const w = { id: 'w1', name: 'W', isin: 'X', taxPayments: [
+    { id: 'explicit', amount: 1000, currency: 'EUR', dueDate: '2027-01-10', status: 'pending' },
+    { id: 'legacy', amount: 1000, paidAmount: 400, dueDate: '2027-01-11', status: 'partial' },
+  ] } as unknown as Warrant;
+  try {
+    for (const reporting of ['EUR', 'USD']) {
+      setMainCurrency(reporting);
+      const [explicit, legacy] = warrantTaxBills([w], [], [account]);
+      assert.deepEqual([explicit.currency, explicit.amount, explicit.currencyUnverified], ['EUR', -1000, undefined]);
+      assert.deepEqual([legacy.currency, legacy.amount, legacy.currencyUnverified], ['GBP', -600, true]);
+    }
+  } finally {
+    setMainCurrency('EUR');
+  }
 });
 
 test('A01 / D-01 the forecast engine has no budget input', () => {

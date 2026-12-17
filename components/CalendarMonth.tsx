@@ -16,19 +16,25 @@ interface CalendarMonthProps {
   today: string;
   selected: string;
   goals: Map<string, string[]>;
+  /** Ledger rows per past day, for the actual layer (P2-01). */
+  actuals?: Map<string, { booked: number; pending: number }>;
+  /** Week view: one row, every item shown, and the arrows step a week. */
+  unit?: 'month' | 'week';
   onSelect: (date: string) => void;
   onMonth: (offset: number) => void;
   onToday: () => void;
 }
 
-const dayLabel = (day: CalendarDay, goals: string[]) => {
+const dayLabel = (day: CalendarDay, goals: string[], actual?: { booked: number; pending: number }) => {
   const date = parseLocalDate(day.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   const count = day.items.length + goals.length;
-  return `${date}, ${count === 0 ? 'nothing planned' : `${count} ${count === 1 ? 'item' : 'items'}`}`;
+  const ledger = actual ? `${actual.booked ? `, ${actual.booked} booked` : ''}${actual.pending ? `, ${actual.pending} pending` : ''}` : '';
+  return `${date}, ${count === 0 ? 'nothing planned' : `${count} ${count === 1 ? 'item' : 'items'}`}${ledger}`;
 };
 
 /** The month, with what lands on each day (D-007). Select a day to see it beside the grid. */
-export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today, selected, goals, onSelect, onMonth, onToday }) => {
+export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today, selected, goals, actuals, unit = 'month', onSelect, onMonth, onToday }) => {
+  const visible = unit === 'week' ? Infinity : VISIBLE_ITEMS;
   const weeks = useMemo(() => {
     const rows: CalendarDay[][] = [];
     for (let i = 0; i < days.length; i += 7) rows.push(days.slice(i, i + 7));
@@ -41,8 +47,8 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today
         <h2 className="type-section-title text-ink" aria-live="polite">{label}</h2>
         <div className="flex items-center gap-1">
           <Button variant="secondary" size="sm" onPress={onToday}>Today</Button>
-          <IconButton icon="chevron_left" label="Previous month" onPress={() => onMonth(-1)} />
-          <IconButton icon="chevron_right" label="Next month" onPress={() => onMonth(1)} />
+          <IconButton icon="chevron_left" label={`Previous ${unit}`} onPress={() => onMonth(-1)} />
+          <IconButton icon="chevron_right" label={`Next ${unit}`} onPress={() => onMonth(1)} />
         </div>
       </div>
       <div role="grid" aria-label={label} className="grid gap-1.5">
@@ -54,7 +60,8 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today
             {week.map(day => {
               const dayGoals = goals.get(day.date) ?? [];
               const isSelected = day.date === selected;
-              const shown = day.items.slice(0, VISIBLE_ITEMS);
+              const shown = day.items.slice(0, visible);
+              const actual = actuals?.get(day.date);
               const extra = day.items.length - shown.length + dayGoals.length;
               return (
                 <button
@@ -62,11 +69,12 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today
                   type="button"
                   role="gridcell"
                   aria-selected={isSelected}
-                  aria-label={dayLabel(day, dayGoals)}
+                  aria-label={dayLabel(day, dayGoals, actual)}
                   onClick={() => onSelect(day.date)}
                   className={cn(
                     'flex min-h-24 min-w-0 cursor-pointer flex-col gap-1 rounded-[var(--radius-md)] border p-1.5 text-left transition-colors duration-[var(--duration-fast)] hover:border-line-strong',
-                    day.inMonth ? 'bg-inset' : 'opacity-50',
+                    day.inMonth || unit === 'week' ? 'bg-inset' : 'opacity-50',
+                    unit === 'week' && 'min-h-40',
                     isSelected ? 'border-pill' : 'border-transparent'
                   )}
                 >
@@ -77,6 +85,11 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today
                     </span>
                   ))}
                   {extra > 0 && <span className="px-1 text-[.6875rem] font-semibold text-muted">+{extra} more</span>}
+                  {actual && (
+                    <span aria-hidden="true" className="mt-auto truncate px-1 text-[.6875rem] text-muted">
+                      {[actual.booked ? `${actual.booked} booked` : '', actual.pending ? `${actual.pending} pending` : ''].filter(Boolean).join(' · ')}
+                    </span>
+                  )}
                 </button>
               );
             })}

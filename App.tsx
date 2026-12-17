@@ -53,7 +53,8 @@ const InvoicesPage = lazyWithRetry(pageRegistry['Quotes & Invoices'].loader);
 const MerchantsPage = lazyWithRetry(pageRegistry.Merchants.loader);
 const RulesPage = lazyWithRetry(pageRegistry.Rules.loader);
 
-import { Theme, Category, User, Transaction, Account, RecurringTransaction, RecurringTransactionOverride, FinancialGoal, Budget, ImportExportHistoryItem, AppPreferences, InvestmentTransaction, Task, Warrant, FinancialData, BillPayment, Tag, LoanPaymentOverrides, Membership, Invoice, UserStats, Prediction, LifeEvent, CleanupProposal, PriceHistoryEntry, EnableBankingConnection } from './types';
+import { Theme, Category, User, Transaction, Account, RecurringTransaction, RecurringTransactionOverride, FinancialGoal, Budget, ImportExportHistoryItem, AppPreferences, InvestmentTransaction, Task, Warrant, FinancialData, BillPayment, Tag, LoanPaymentOverrides, Membership, Invoice, UserStats, Prediction, LifeEvent, CleanupProposal, PriceHistoryEntry, EnableBankingConnection, ForecastScenario } from './types';
+import { upsertEntity, removeEntityById } from './utils/collection';
 import { MOCK_INCOME_CATEGORIES, MOCK_EXPENSE_CATEGORIES } from './constants';
 import { createDemoUser, emptyFinancialData, defaultPreferences } from './demoData';
 import { v4 as uuidv4 } from 'uuid';
@@ -73,6 +74,7 @@ import { DEFAULT_AUTO_LOCK_MINUTES } from './utils/lockModel';
 import { migrateRules } from './utils/rulesMigration';
 import { convertPropertySeries } from './utils/propertySeries';
 import NotificationCenter, { type SmartAlertItem } from './components/NotificationCenter';
+import { buildPrivacySafeWorkflowAlerts, detectCriticalGlobalActionIssues, resolveWorkflowConfigs } from './utils/financialActionCenter';
 const OnboardingModal = lazyWithRetry(() => import('./components/OnboardingModal'));
 const AddTransactionModal = lazyWithRetry(() => import('./components/AddTransactionModal'));
 import { FinancialDataProvider } from './contexts/FinancialDataContext';
@@ -267,6 +269,7 @@ const App: React.FC = () => {
   const [memberships, setMemberships] = useState<Membership[]>(emptyFinancialData.memberships || []);
   const [importExportHistory, setImportExportHistory] = useState<ImportExportHistoryItem[]>(emptyFinancialData.importExportHistory);
   const [billsAndPayments, setBillsAndPayments] = useState<BillPayment[]>(emptyFinancialData.billsAndPayments);
+  const [forecastScenarios, setForecastScenarios] = useState<ForecastScenario[]>(emptyFinancialData.forecastScenarios || []);
   const [invoices, setInvoices] = useState<Invoice[]>(emptyFinancialData.invoices || []);
   const [tags, setTags] = useState<Tag[]>(emptyFinancialData.tags || []);
   const [userStats, setUserStats] = useState<UserStats>(emptyFinancialData.userStats || { currentStreak: 0, longestStreak: 0, lastLogDate: '' });
@@ -337,12 +340,12 @@ const App: React.FC = () => {
   const dataToSave: FinancialData = useMemo(() => ({
     accounts, transactions, investmentTransactions, recurringTransactions,
     recurringTransactionOverrides, loanPaymentOverrides, financialGoals, goalOrder, budgets, tasks, warrants, memberships, importExportHistory, incomeCategories,
-    expenseCategories, preferences, billsAndPayments, accountOrder, taskOrder, tags, manualWarrantPrices, priceHistory, invoices, userStats, predictions, lifeEvents, cleanupProposals,
+    expenseCategories, preferences, billsAndPayments, forecastScenarios, accountOrder, taskOrder, tags, manualWarrantPrices, priceHistory, invoices, userStats, predictions, lifeEvents, cleanupProposals,
     enableBankingConnections, userProfile: currentUser || undefined
   }), [
     accounts, transactions, investmentTransactions,
     recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, financialGoals, goalOrder, budgets, tasks, warrants, memberships, importExportHistory,
-    incomeCategories, expenseCategories, preferences, billsAndPayments, accountOrder, taskOrder, tags, manualWarrantPrices, priceHistory, invoices, userStats, predictions, lifeEvents, cleanupProposals, enableBankingConnections, currentUser
+    incomeCategories, expenseCategories, preferences, billsAndPayments, forecastScenarios, accountOrder, taskOrder, tags, manualWarrantPrices, priceHistory, invoices, userStats, predictions, lifeEvents, cleanupProposals, enableBankingConnections, currentUser
   ]);
 
   const isDevEnvironment = import.meta.env.DEV;
@@ -402,6 +405,7 @@ const App: React.FC = () => {
       setMemberships(dataToLoad.memberships || []);
       setImportExportHistory(dataToLoad.importExportHistory || []);
       setBillsAndPayments(dataToLoad.billsAndPayments || []);
+      setForecastScenarios(dataToLoad.forecastScenarios || []);
       setManualWarrantPrices(dataToLoad.manualWarrantPrices || {});
       setPriceHistory(dataToLoad.priceHistory || {});
       setInvoices(dataToLoad.invoices || []);
@@ -437,6 +441,7 @@ const App: React.FC = () => {
     savePartialDataWithRetry,
   } = useFinancialPersistence({
     isAuthenticated,
+    isLocked,
     isDemoMode,
     isDataLoaded,
     isDevEnvironment,
@@ -764,6 +769,7 @@ const App: React.FC = () => {
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('expenseCategories'); }, [expenseCategories, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('preferences'); }, [preferences, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('billsAndPayments'); }, [billsAndPayments, isDataLoaded, markSliceDirty]);
+  useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('forecastScenarios'); }, [forecastScenarios, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('accountOrder'); }, [accountOrder, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('taskOrder'); }, [taskOrder, isDataLoaded, markSliceDirty]);
   useEffect(() => { if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return; markSliceDirty('tags'); }, [tags, isDataLoaded, markSliceDirty]);
@@ -1194,6 +1200,8 @@ const App: React.FC = () => {
       return names;
     };
 
+    const showAmounts = preferences.actionNotificationShowAmounts ?? false;
+
     budgets.forEach(budget => {
       if (budget.period !== 'monthly' || budget.amount <= 0) return;
       const names = descendantsOf(budget.categoryName);
@@ -1208,16 +1216,42 @@ const App: React.FC = () => {
       out.push({
         id,
         title: ratio >= 1 ? 'Budget used up' : 'Budget almost used',
-        message: ratio >= 1
-          ? `${budget.categoryName}: ${formatCurrency(spent, budget.currency)} spent of ${formatCurrency(budget.amount, budget.currency)} this month.`
-          : `${budget.categoryName}: ${Math.round(ratio * 100)}% used, ${formatCurrency(budget.amount - spent, budget.currency)} left this month.`,
+        message: showAmounts
+          ? (ratio >= 1
+            ? `${budget.categoryName}: ${formatCurrency(spent, budget.currency)} spent of ${formatCurrency(budget.amount, budget.currency)} this month.`
+            : `${budget.categoryName}: ${Math.round(ratio * 100)}% used, ${formatCurrency(budget.amount - spent, budget.currency)} left this month.`)
+          : (ratio >= 1
+            ? `${budget.categoryName}: monthly budget reached (100%+).`
+            : `${budget.categoryName}: ${Math.round(ratio * 100)}% of monthly budget used.`),
         severity: ratio >= 1 ? 'high' : 'default',
         page: 'Budget',
       });
     });
 
+    const criticalActionIssues = detectCriticalGlobalActionIssues({
+      accounts,
+      transactions,
+      recurringTransactions,
+      billsAndPayments,
+      warrants,
+      loanPaymentOverrides,
+      enableBankingConnections,
+      preferences,
+      today: nowDate,
+    });
+
+    buildPrivacySafeWorkflowAlerts({
+      workflows: resolveWorkflowConfigs(preferences.recurringWorkflows, nowDate),
+      issues: criticalActionIssues,
+      dismissedIds: dismissedBillNotifications,
+      showAmounts,
+      today: nowDate,
+    }).forEach(wfAlert => {
+      out.push(wfAlert);
+    });
+
     return out;
-  }, [accounts, budgets, dismissedBillNotifications, enableBankingConnections, expenseCategories, transactions]);
+  }, [accounts, billsAndPayments, budgets, dismissedBillNotifications, enableBankingConnections, expenseCategories, loanPaymentOverrides, preferences, recurringTransactions, transactions, warrants]);
 
   const handleClearAllNotifications = useCallback(() => {
     clearAllNotifications();
@@ -1241,7 +1275,7 @@ const App: React.FC = () => {
     const todayStr = toLocalISOString(new Date());
 
     if ('status' in item) {
-      handleMarkBillAsPaid(item.id, item.accountId || defaultAccount?.id || '', todayStr);
+      if (!handleMarkBillAsPaid(item.id, item.accountId || defaultAccount?.id || '', todayStr)) return;
       dismissNotification(`bill-${item.id}-${item.dueDate}`);
       toast.success(`Marked bill "${item.description}" as paid!`);
     } else {
@@ -1304,7 +1338,7 @@ const App: React.FC = () => {
       case 'EnableBankingCallback': return <EnableBankingCallbackPage connections={enableBankingConnections} setConnections={setEnableBankingConnections} onSync={handleSyncEnableBankingConnection} setCurrentPage={setCurrentPage} />;
       case 'Integrations': return <IntegrationsPage preferences={preferences} setPreferences={setPreferences} setCurrentPage={setCurrentPage} enableBankingConnections={enableBankingConnections} accounts={accounts} onCreateConnection={handleCreateEnableBankingConnection} onFetchBanks={handleFetchEnableBankingBanks} onDeleteConnection={handleDeleteEnableBankingConnection} onResetDeletedTransactions={handleResetDeletedBankTransactions} onLinkAccount={handleLinkEnableBankingAccount} onTriggerSync={handleSyncEnableBankingConnection} />;
       case 'Investments': return renderInvestments();
-      case 'Tasks': return <TasksPage tasks={tasks} saveTask={handleSaveTask} deleteTask={handleDeleteTask} taskOrder={taskOrder} setTaskOrder={setTaskOrder} />;
+      case 'Tasks': return <TasksPage tasks={tasks} saveTask={handleSaveTask} deleteTask={handleDeleteTask} taskOrder={taskOrder} setTaskOrder={setTaskOrder} setCurrentPage={setCurrentPage} enableBankingConnections={enableBankingConnections} />;
       case 'Documentation': return <Documentation setCurrentPage={setCurrentPage} />;
       case 'Subscriptions': return <SubscriptionsPage />;
       case 'Debt Payoff': return <DebtPayoffPage />;
@@ -1369,7 +1403,18 @@ const App: React.FC = () => {
     saveLifeEvent: handleSaveLifeEvent,
     deleteLifeEvent: handleDeleteLifeEvent,
   }), [financialGoals, goalOrder, lifeEvents, handleSaveLifeEvent, handleDeleteLifeEvent, handleDeleteFinancialGoal, handleSaveFinancialGoal, handleSetGoalOrder]);
-  const scheduleContextValue = useMemo(() => ({ recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, memberships, saveRecurringTransaction: handleSaveRecurringTransaction, deleteRecurringTransaction: handleDeleteRecurringTransaction, saveRecurringOverride: handleSaveRecurringOverride, deleteRecurringOverride: handleDeleteRecurringOverride, saveLoanPaymentOverrides: handleSaveLoanPaymentOverrides, saveBillPayment: handleSaveBillPayment, deleteBillPayment: handleDeleteBillPayment, markBillAsPaid: handleMarkBillAsPaid, saveMembership: handleSaveMembership, deleteMembership: handleDeleteMembership, }), [billsAndPayments, memberships, handleDeleteBillPayment, handleDeleteRecurringOverride, handleDeleteRecurringTransaction, handleMarkBillAsPaid, handleSaveBillPayment, handleSaveLoanPaymentOverrides, handleSaveRecurringOverride, handleSaveRecurringTransaction, loanPaymentOverrides, recurringTransactionOverrides, recurringTransactions,]);
+  const handleSaveForecastScenario = useCallback((scenario: Omit<ForecastScenario, 'id'> & { id?: string }): ForecastScenario => {
+    const id = scenario.id || `scen-${uuidv4()}`;
+    const full: ForecastScenario = { ...scenario, id, updatedAt: new Date().toISOString() };
+    setForecastScenarios(prev => upsertEntity(prev, full, () => id));
+    return full;
+  }, []);
+
+  const handleDeleteForecastScenario = useCallback((scenarioId: string) => {
+    setForecastScenarios(prev => removeEntityById(prev, scenarioId));
+  }, []);
+
+  const scheduleContextValue = useMemo(() => ({ recurringTransactions, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, forecastScenarios, memberships, saveRecurringTransaction: handleSaveRecurringTransaction, deleteRecurringTransaction: handleDeleteRecurringTransaction, saveRecurringOverride: handleSaveRecurringOverride, deleteRecurringOverride: handleDeleteRecurringOverride, saveLoanPaymentOverrides: handleSaveLoanPaymentOverrides, saveBillPayment: handleSaveBillPayment, deleteBillPayment: handleDeleteBillPayment, markBillAsPaid: handleMarkBillAsPaid, saveForecastScenario: handleSaveForecastScenario, deleteForecastScenario: handleDeleteForecastScenario, saveMembership: handleSaveMembership, deleteMembership: handleDeleteMembership, }), [billsAndPayments, forecastScenarios, memberships, handleDeleteBillPayment, handleDeleteForecastScenario, handleDeleteRecurringOverride, handleDeleteRecurringTransaction, handleMarkBillAsPaid, handleSaveBillPayment, handleSaveForecastScenario, handleSaveLoanPaymentOverrides, handleSaveRecurringOverride, handleSaveRecurringTransaction, loanPaymentOverrides, recurringTransactionOverrides, recurringTransactions,]);
   const newlySyncedCount = useMemo(
     () => transactions.filter(isUnreviewedSync).length,
     [transactions],
@@ -1489,7 +1534,7 @@ const App: React.FC = () => {
                 <ErrorBoundary resetKey={`${currentPage}|${viewingAccountId || ''}|${viewingHoldingSymbol || ''}`}>
                   {ratelessCurrencies.length > 0 && (
                     <Banner tone="attention" className="mb-4" actionLabel="Add a rate" onAction={() => setCurrentPage('Preferences')}>
-                      Totals leave out {ratelessCurrencies.join(', ')}, which {ratelessCurrencies.length === 1 ? 'has' : 'have'} no exchange rate.
+                      Missing exchange rates for {ratelessCurrencies.join(', ')}. Cross-currency totals are incomplete.
                     </Banner>
                   )}
                   <Suspense key={getMainCurrency()} fallback={<PageSkeleton variant={currentPage === 'Dashboard' ? 'dashboard' : ['Accounts', 'Investments', 'Budget', 'Categories'].includes(currentPage) ? 'grid' : (viewingAccountId || viewingHoldingSymbol) ? 'detail' : 'list'} />}>

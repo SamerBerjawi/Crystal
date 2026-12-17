@@ -12,6 +12,9 @@ server/*
 server/src/*
 !server/src/sliceRegistry.ts
 !server/src/warrantBillMatches.ts
+!server/src/businessDays.ts
+!server/src/invoiceSchedule.ts
+!server/src/ledgerReversals.ts
 tests
 docs
 .agents

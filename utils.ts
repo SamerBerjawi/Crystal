@@ -1,3 +1,4 @@
+import businessDays from './server/src/businessDays';
 import { asOfAccountBalance, collectReversedTransactionIds, isCorrection } from './utils/balanceEngine';
 
 
@@ -193,12 +194,15 @@ export const convertToMain = (amount: number, currency: Currency, rates?: Record
 export const convertToEur = (balance: number, currency: Currency, rates?: Record<string, number>): number =>
     convertCurrency(balance, currency, 'EUR', rates);
 
-/** Currencies in use that can't be converted to the main one. */
-export const missingRates = (currencies: (string | null | undefined)[], rates?: Record<string, number>): string[] => {
+/** Rate gaps on either side of the conversions needed for a total. */
+export const missingRates = (currencies: (string | null | undefined)[], rates?: Record<string, number>, destination: Currency = mainCurrency): string[] => {
     const activeRates = rates || dynamicRates;
     const inUse = new Set(currencies.filter(Boolean).map(currency => normalizeCurrency(currency)));
-    inUse.delete(mainCurrency);
-    return [...inUse].filter(code => rateFor(activeRates, code) === null).sort();
+    const target = normalizeCurrency(destination);
+    inUse.delete(target);
+    const missing = [...inUse].filter(code => rateFor(activeRates, code) === null);
+    if (inUse.size && rateFor(activeRates, target) === null) missing.push(target);
+    return missing.sort();
 };
 
 export const getPreferredTimeZone = (fallback?: string): string => {
@@ -344,7 +348,8 @@ export const formatDate = (
     }
 };
 
-export const adjustDateForWeekend = (dateStr: string, strategy: WeekendAdjustment): string => {
+export const adjustDateForWeekend = (dateStr: string, strategy: WeekendAdjustment, closedDates?: readonly string[]): string => {
+    if (Array.isArray(closedDates) && closedDates.length) return businessDays.moveOffClosedDays(dateStr, strategy, closedDates);
     if (strategy === 'on') return dateStr;
     const date = parseLocalDate(dateStr);
     const day = date.getDay(); // 0=Sun, 6=Sat
@@ -1105,7 +1110,11 @@ export function expandRecurringOccurrences(
     let next = parseLocalDate(rt.nextDueDate);
     // Look a week back so an occurrence moved forward by a weekend rule is still found.
     const scanStart = new Date(from);
-    scanStart.setDate(scanStart.getDate() - 7);
+    const closurePadding = businessDays.closureScanPadding(rt.nonBusinessDates);
+    scanStart.setDate(scanStart.getDate() - (closurePadding || 7));
+    const scanEnd = parseLocalDate(toStr);
+    scanEnd.setDate(scanEnd.getDate() + closurePadding);
+    const scanEndIso = toLocalISOString(scanEnd);
     let guard = 0;
     while (next < scanStart && guard++ < 10000) {
         next = advanceRecurrenceDate(next, rt.frequency, rt.frequencyInterval, anchorDay);
@@ -1113,9 +1122,9 @@ export function expandRecurringOccurrences(
     guard = 0;
     while (guard++ < 10000) {
         const rawStr = toLocalISOString(next);
-        if (rawStr > toStr || (endStr && rawStr > endStr)) break;
+        if (rawStr > scanEndIso || (endStr && rawStr > endStr)) break;
         const override = overrideByDate.get(rawStr);
-        const date = override?.date || adjustDateForWeekend(rawStr, rt.weekendAdjustment);
+        const date = override?.date || adjustDateForWeekend(rawStr, rt.weekendAdjustment, rt.nonBusinessDates);
         if (!override?.isSkipped && date >= fromStr && date <= toStr) {
             result.push({
                 originalDate: rawStr,

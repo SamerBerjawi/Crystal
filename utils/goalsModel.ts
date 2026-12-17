@@ -1,7 +1,8 @@
-import type { Account, Currency, FinancialGoal, GoalCategory, GoalProjectionStatus, RecurrenceFrequency } from '../types';
+import type { Account, Currency, FinancialGoal, GoalCategory, GoalMilestone, GoalProjectionStatus, GoalSourceLink, RecurrenceFrequency, RecurringTransactionOverride } from '../types';
 import { advanceRecurrenceDate, parseLocalDate, round2, safeAdd } from '../utils';
 import { addDays, iso, parseAmountInput, type Converter } from './scheduleModel';
-import { firstGoalContributionDate, goalCategoryOf, type ForecastDay } from './forecastModel';
+import type { ForecastDay } from './forecastModel';
+import { contributionDay, firstGoalContributionDate, goalCategoryOf, goalMovements, isActiveGoal } from './goalSchedule';
 
 /*
  * Goals model. A goal is projected from its own saved amount
@@ -33,7 +34,7 @@ export const projectGoal = (g: FinancialGoal, today: Date): GoalProjectionView =
   if (contribution > 0) {
     const frequency = g.frequency || 'monthly';
     const periods = Math.ceil(remaining / contribution);
-    const day = g.dueDateOfMonth || 1;
+    const day = contributionDay(g);
     let d = firstGoalContributionDate(g, today);
     for (let i = 1; i < periods && i < 5000; i++) d = advanceRecurrenceDate(d, frequency, 1, day);
     projectedDate = iso(d);
@@ -128,35 +129,15 @@ export interface TargetGroup { key: string; label: string; items: MonthlyTarget[
 
 const monthName = (ym: string) => parseLocalDate(`${ym}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 
-/** The months a goal asks for money in, and how much each: a dated goal's remainder, or a recurring goal's contribution. */
-const goalEntries = (g: FinancialGoal, today: Date, months: number): { ym: string; amount: number }[] => {
-  const remaining = round2(g.amount - (g.currentAmount ?? 0));
-  if (remaining <= 0) return [];
-  const limit = iso(new Date(today.getFullYear(), today.getMonth() + months, 0));
-  const entries: { ym: string; amount: number }[] = [];
-  if (g.monthlyContribution && g.monthlyContribution > 0) {
-    let left = remaining;
-    for (let i = 0; i < months && left > 0.005; i++) {
-      const d = new Date(today.getFullYear(), today.getMonth() + i, 1);
-      const ym = iso(d).slice(0, 7);
-      const monthEnd = iso(new Date(today.getFullYear(), today.getMonth() + i + 1, 0));
-      if (g.startDate && g.startDate > monthEnd) continue;
-      const end = g.type === 'one-time' ? g.date : g.endDate;
-      if (end && `${ym}-01` > end) break;
-      const monthlyAmt = round2((g.monthlyContribution * perYear(g.frequency)) / 12);
-      const amt = round2(Math.min(left, monthlyAmt));
-      entries.push({ ym, amount: amt });
-      left = round2(left - amt);
-    }
-  } else if (g.type === 'one-time' && g.date && g.date >= iso(today) && g.date <= limit) {
-    entries.push({ ym: g.date.slice(0, 7), amount: remaining });
-  }
-  return entries;
-};
+const goalEntries = (g: FinancialGoal, today: Date, months: number, overrides?: RecurringTransactionOverride[]) =>
+  goalMovements(g, today, new Date(today.getFullYear(), today.getMonth() + months, 0), overrides)
+    .filter(item => !item.excluded && item.date >= iso(today))
+    .map(item => ({ ym: item.date.slice(0, 7), amount: item.amount, accountId: item.accountId }));
 
 const targetGoals = (goals: FinancialGoal[], activeIds: string[]) => {
   const active = new Set(activeIds);
-  return goals.filter(g => !g.isBucket && !g.disabled && !g.completed && active.has(g.id));
+  const byId = new Map(goals.map(goal => [goal.id, goal]));
+  return goals.filter(goal => isActiveGoal(goal, byId, active));
 };
 
 const addTo = (t: MonthlyTarget, category: GoalCategory, amount: number) => {
@@ -169,13 +150,13 @@ const addTo = (t: MonthlyTarget, category: GoalCategory, amount: number) => {
  * goal's contribution every month. By account or by month, in the display currency.
  */
 export const monthlyTargets = (
-  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 6,
+  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 6, overrides?: RecurringTransactionOverride[],
 ): MonthlyTarget[] => {
   const map = new Map<string, MonthlyTarget>();
   for (const g of targetGoals(goals, activeIds)) {
     const category = goalCategoryOf(g);
-    for (const e of goalEntries(g, today, months)) {
-      const [key, label] = by === 'account' ? [g.paymentAccountId || 'none', accountName(g.paymentAccountId) || 'No account'] : [e.ym, monthName(e.ym)];
+    for (const e of goalEntries(g, today, months, overrides)) {
+      const [key, label] = by === 'account' ? [e.accountId || 'none', accountName(e.accountId) || 'No account'] : [e.ym, monthName(e.ym)];
       const t = map.get(key) ?? { key, label, income: 0, savings: 0, expense: 0 };
       addTo(t, category, convert(e.amount, g.currency));
       map.set(key, t);
@@ -189,14 +170,15 @@ export const monthlyTargets = (
  * one account in one month, so nothing is lost to a total.
  */
 export const monthlyTargetGroups = (
-  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 12,
+  goals: FinancialGoal[], activeIds: string[], accountName: (id?: string) => string, today: Date, convert: Converter, by: 'account' | 'month', months = 12, overrides?: RecurringTransactionOverride[], accountFilter?: string,
 ): TargetGroup[] => {
   const cells = new Map<string, { account: string; accountLabel: string; ym: string; target: MonthlyTarget }>();
   for (const g of targetGoals(goals, activeIds)) {
     const category = goalCategoryOf(g);
-    const account = g.paymentAccountId || 'none';
-    const accountLabel = accountName(g.paymentAccountId) || 'No account';
-    for (const e of goalEntries(g, today, months)) {
+    for (const e of goalEntries(g, today, months, overrides)) {
+      if (accountFilter && e.accountId && e.accountId !== accountFilter) continue;
+      const account = e.accountId || 'none';
+      const accountLabel = accountName(e.accountId) || 'No account';
       const id = `${account}|${e.ym}`;
       const cell = cells.get(id) ?? { account, accountLabel, ym: e.ym, target: { key: id, label: '', income: 0, savings: 0, expense: 0 } };
       addTo(cell.target, category, convert(e.amount, g.currency));
@@ -222,6 +204,9 @@ export const monthlyTargetGroups = (
 
 export interface GoalDraft {
   category: GoalCategory | 'bucket';
+  milestones: GoalMilestone[];
+  sourceLinks: GoalSourceLink[];
+  notes: string;
   name: string;
   amount: string;
   saved: string;
@@ -238,12 +223,16 @@ export interface GoalDraft {
 }
 
 export const emptyGoalDraft = (currency: Currency, today: Date, parentId = ''): GoalDraft => ({
-  category: 'savings', name: '', amount: '', saved: '', currency, timing: 'by-date', date: iso(addDays(today, 365)), frequency: 'monthly',
+  category: 'savings',
+  milestones: [], sourceLinks: [], notes: '', name: '', amount: '', saved: '', currency, timing: 'by-date', date: iso(addDays(today, 365)), frequency: 'monthly',
   startDate: iso(today), contribution: '', dayOfMonth: '', paymentAccountId: '', destinationAccountId: '', parentId,
 });
 
 export const draftFromGoal = (g: FinancialGoal): GoalDraft => ({
   category: g.isBucket ? 'bucket' : goalCategoryOf(g),
+  milestones: g.milestones ? g.milestones.map(m => ({ ...m })) : [],
+  sourceLinks: g.sourceLinks ? g.sourceLinks.map(l => ({ ...l })) : [],
+  notes: g.notes ?? '',
   name: g.name,
   amount: g.isBucket ? '' : String(g.amount),
   saved: g.isBucket ? '' : String(g.currentAmount ?? 0),
@@ -266,6 +255,7 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
   const name = draft.name.trim();
   if (!name) return { ok: false, error: 'Add a name' };
   if (draft.category === 'bucket') {
+    if (existing?.bookedContributions?.length) return { ok: false, error: 'Unlink booked contributions before converting this goal to a bucket.' };
     return {
       ok: true,
       goal: {
@@ -279,6 +269,9 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
   if (!(amount > 0)) return { ok: false, error: 'Enter a target amount' };
   const saved = draft.saved.trim() ? round2(parseAmountInput(draft.saved)) : 0;
   if (Number.isNaN(saved) || saved < 0) return { ok: false, error: 'Saved so far must be zero or more' };
+  const attributed = (existing?.bookedContributions ?? []).reduce((total, link) => safeAdd(total, link.manualOverlap), 0);
+  if (saved < attributed) return { ok: false, error: 'Unlink the attributed contributions before reducing manual progress below their total.' };
+
   const contribution = draft.contribution.trim() ? round2(parseAmountInput(draft.contribution)) : undefined;
   if (contribution !== undefined && (Number.isNaN(contribution) || contribution < 0)) return { ok: false, error: 'Check the contribution' };
   const ongoing = draft.timing === 'ongoing';
@@ -286,6 +279,10 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
   if (ongoing && !contribution) return { ok: false, error: 'An ongoing goal needs a contribution' };
   const day = Number(draft.dayOfMonth);
   const usesDay = ongoing ? draft.frequency === 'monthly' || draft.frequency === 'yearly' : !!contribution;
+  const cleanedMilestones = draft.milestones
+    .filter(m => m.name.trim() && m.date && m.amount > 0)
+    .map(m => ({ ...m, name: m.name.trim(), amount: round2(m.amount) }));
+  const cleanedSourceLinks = draft.sourceLinks.filter(l => l.id && l.kind);
   return {
     ok: true,
     goal: {
@@ -299,6 +296,9 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
       currentAmount: saved,
       currency: draft.currency,
       isBucket: false,
+      milestones: cleanedMilestones.length ? cleanedMilestones : undefined,
+      sourceLinks: cleanedSourceLinks.length ? cleanedSourceLinks : undefined,
+      notes: draft.notes.trim() || undefined,
       parentId: draft.parentId || undefined,
       paymentAccountId: draft.paymentAccountId || undefined,
       destinationAccountId: draft.category === 'savings' && draft.destinationAccountId ? draft.destinationAccountId : undefined,

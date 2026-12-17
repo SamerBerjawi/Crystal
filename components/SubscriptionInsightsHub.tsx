@@ -252,15 +252,23 @@ export const SubscriptionInsightsHub: React.FC<SubscriptionInsightsHubProps> = (
               detected.map(candidate => (
                 <li key={candidate.key} className="flex flex-wrap items-center gap-3 py-3">
                   <BrandMark name={candidate.merchant} size={36} />
-                  <div className="min-w-0 flex-1">
-                    <p className="flex min-w-0 items-center gap-2">
+                  <div className="min-w-[160px] flex-1">
+                    <p className="flex min-w-0 flex-wrap items-center gap-2">
                       <span className="type-body-strong truncate text-ink font-semibold">{candidate.merchant}</span>
                       <Badge tone={candidate.confidence === 'high' ? 'positive' : 'attention'}>
                         {candidate.confidence === 'high' ? 'Likely subscription' : 'Possible subscription'}
                       </Badge>
                     </p>
                     <p className="type-caption truncate text-muted mt-0.5">
-                      {FREQUENCY_LABEL[candidate.frequency]}, {candidate.occurrences} payments, last {shortDay(candidate.lastDate)}
+                      {candidate.frequency === 'monthly' && candidate.frequencyInterval === 3
+                        ? 'Quarterly'
+                        : candidate.frequency === 'monthly' && candidate.frequencyInterval === 6
+                          ? 'Semiannual'
+                          : candidate.frequencyInterval && candidate.frequencyInterval > 1
+                            ? `Every ${candidate.frequencyInterval} ${candidate.frequency.replace('ly', 's')}`
+                            : FREQUENCY_LABEL[candidate.frequency]}
+                      , {candidate.occurrences} payments, last {shortDay(candidate.lastDate)}
+                      {candidate.accountChangedFrom ? ' · Payment account changed' : ''}
                     </p>
                   </div>
                   <span className="type-figure-row shrink-0 text-ink font-semibold">
@@ -282,7 +290,7 @@ export const SubscriptionInsightsHub: React.FC<SubscriptionInsightsHubProps> = (
               audit.findings.map(finding => (
                 <li key={finding.key} className="flex flex-wrap items-center gap-3 py-3">
                   <BrandMark name={nameOf(finding.service)} size={36} />
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-[160px] flex-1">
                     <p className="flex min-w-0 flex-wrap items-center gap-2">
                       <span className="type-body-strong text-ink font-semibold">{finding.title}</span>
                       <Badge tone={KIND[finding.kind].tone} icon={KIND[finding.kind].icon}>

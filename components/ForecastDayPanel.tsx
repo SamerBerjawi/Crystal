@@ -5,11 +5,10 @@ import type { ForecastEvent } from '../utils/forecastModel';
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { DateInput } from './ui/Fields';
-import Icon from './ui/Icon';
 import { Amount } from './ui/Money';
 import { SidePanel } from './ui/Overlays';
 
-const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal', ledger: 'Scheduled' };
+const KIND_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property', goal: 'Goal', ledger: 'Booked' };
 
 interface ForecastDayPanelProps {
   date: string;
@@ -25,13 +24,15 @@ interface ForecastDayPanelProps {
   onSkip?: (event: ForecastEvent) => void;
   onWithhold?: (event: ForecastEvent) => void;
   onAdd: () => void;
+  /** Open the shared event sheet for a scheduled or derived payment (P2-02). */
+  onDetails?: (event: ForecastEvent) => void;
 }
 
 const fullDate = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const movable = (event: ForecastEvent) => (event.kind === 'recurring' || event.kind === 'bill') && !event.occurrence?.isReadOnly;
 
 /** A day or a bubble: what happens, what it leaves you with, and a date field to move it (FCT-05). */
-const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balance, title, nextIncomeDate, onClose, onEdit, onMove, onSkip, onWithhold, onAdd }) => {
+const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balance, title, nextIncomeDate, onClose, onEdit, onMove, onSkip, onWithhold, onAdd, onDetails }) => {
   const net = events.reduce((sum, event) => sum + event.amount, 0);
   return (
     <SidePanel
@@ -52,10 +53,18 @@ const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balan
             <li key={event.key} className="rounded-[var(--radius-lg)] bg-inset p-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="type-body-strong truncate text-ink">{event.description}</p>
+                  {onDetails && event.occurrence
+                    ? <button type="button" onClick={() => onDetails(event)} aria-label={`Details for ${event.description}`} className="type-body-strong block max-w-full cursor-pointer truncate text-left text-ink underline-offset-2 hover:underline">{event.description}</button>
+                    : <p className="type-body-strong truncate text-ink">{event.description}</p>}
                   <p className="type-caption mt-0.5 flex flex-wrap items-center gap-1.5 text-muted">
                     {KIND_LABEL[event.kind]}
                     {event.overdue && <Badge tone="attention">Overdue</Badge>}
+                    {event.transferInfo?.inTransitDelta && event.transferInfo.inTransitDelta > 0 && (
+                      <Badge tone="attention">In transit until {event.transferInfo.toDate}</Badge>
+                    )}
+                    {event.transferInfo?.feeAmount && event.transferInfo.feeAmount > 0 && (
+                      <Badge tone="neutral">Fee <Amount value={event.transferInfo.feeAmount} currency={getMainCurrency()} /></Badge>
+                    )}
                   </p>
                 </div>
                 <div className="shrink-0 text-right">
@@ -107,9 +116,16 @@ const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balan
                   </div>
                 </div>
               ) : event.kind === 'goal' ? (
-                <Button className="mt-3" variant="secondary" onPress={() => onEdit(event)}>Edit goal</Button>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {onDetails && <Button variant="secondary" onPress={() => onDetails(event)}>Details</Button>}
+                  <Button variant="secondary" onPress={() => onEdit(event)}>Edit goal</Button>
+                </div>
               ) : event.kind === 'ledger' ? (
-                <p className="type-caption mt-2 flex items-center gap-1.5 text-muted"><Icon name="info" size={16} /> A booked transaction dated ahead. Change it in Transactions.</p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {onDetails && !!event.ledgerTransactionIds?.length &&
+                    <Button variant="secondary" onPress={() => onDetails(event)}>Ledger details</Button>}
+                  <span className="type-caption text-muted">Booked for a future date</span>
+                </div>
               ) : (
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <Button variant="secondary" onPress={() => onEdit(event)}>Adjust in forecast</Button>

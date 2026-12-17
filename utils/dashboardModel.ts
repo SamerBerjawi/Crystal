@@ -1,3 +1,5 @@
+import { goalsWithBookedProgress } from './goalContributions';
+import type { Invoice } from '../types';
 import { holdsMoney } from './accountScope';
 import {
   Account,
@@ -36,6 +38,9 @@ import {
 } from '../utils';
 import {
   forecastFromData,
+  forecastRateGaps,
+  hasUnassignedForecastMovements,
+  isForecastCashAccount,
   horizonTiles,
   mergeWarrantTaxBills,
 } from './forecastModel';
@@ -211,6 +216,8 @@ export const computeDashboardForecast = (params: {
   warrants: Warrant[];
   recurringTransactionOverrides: RecurringTransactionOverride[];
   forecastDuration: ForecastDuration;
+  invoices?: Invoice[];
+  conversionRates?: Record<string, number>;
 }) => {
   const {
     accounts,
@@ -224,6 +231,8 @@ export const computeDashboardForecast = (params: {
     warrants,
     recurringTransactionOverrides,
     forecastDuration,
+    invoices,
+    conversionRates,
   } = params;
 
   const projectionEndDate = new Date();
@@ -249,6 +258,7 @@ export const computeDashboardForecast = (params: {
     {
       recurring: recurringTransactions,
       overrides: recurringTransactionOverrides,
+      invoices,
       bills: mergeWarrantTaxBills(billsAndPayments, warrants, selectedAccounts, accounts),
       accounts,
       transactions,
@@ -259,7 +269,7 @@ export const computeDashboardForecast = (params: {
     activeGoalIds,
     today,
     projectionEndDate > aYearOut ? projectionEndDate : aYearOut,
-    convertToMain
+    (amount, currency) => convertToMain(amount, currency, conversionRates),
   );
 
   const chartEnd = toLocalISOString(projectionEndDate);
@@ -280,7 +290,14 @@ export const computeDashboardForecast = (params: {
     }
     if (!lowest || day.total < lowest.value) lowest = { value: day.total, date: day.date };
   }
+  const missingRates = forecastRateGaps(projection, selectedAccounts, conversionRates);
+  const hasMissingAccounts = !!projection.missingCommitmentAccountIds?.length;
+  const hasUnassigned = hasUnassignedForecastMovements(projection);
+  const hasNonCashAccounts = selectedAccounts.some(account => !isForecastCashAccount(account));
+  const coverage = missingRates.length || hasMissingAccounts || hasUnassigned || hasNonCashAccounts
+    ? { missingRates, hasMissingAccounts, hasUnassigned, hasNonCashAccounts } : undefined;
   const next30Raw = {
+    coverage,
     days: window30.map(day => ({ date: day.date, total: day.total })),
     expectedIn: safeRound(expectedIn, 2),
     goingOut: safeRound(goingOut, 2),
@@ -288,8 +305,10 @@ export const computeDashboardForecast = (params: {
   };
 
   return {
+    goalProgress: goalsWithBookedProgress(financialGoals, accounts, transactions,
+      [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices ?? [], todayIso, projection.goalReceiptClaims),
     forecastChartData: chartData,
-    lowestBalanceForecasts: horizonTiles(projection.days, today),
+    lowestBalanceForecasts: coverage ? [] : horizonTiles(projection.days, today),
     next30Raw,
   };
 };

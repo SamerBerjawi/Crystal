@@ -203,3 +203,14 @@ export function buildPostMergeReconciliation(params: {
     preservedInFlightKeys,
   };
 }
+
+export function shouldApplyRemoteRevision(input: {
+  requestedAt: string | null;
+  currentRevision: string | null;
+  remoteRevision?: string;
+  hasLocalChanges: boolean;
+}): boolean {
+  return !input.hasLocalChanges && input.requestedAt === input.currentRevision
+    && typeof input.remoteRevision === 'string' && input.remoteRevision.length > 0
+    && input.remoteRevision !== input.currentRevision;
+}

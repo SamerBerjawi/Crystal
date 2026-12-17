@@ -1,11 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
-import type { Currency, Invoice, InvoiceDirection, InvoiceItem, InvoiceStatus, InvoiceType } from '../types';
+import type { Currency, Invoice, InvoiceDirection, InvoiceItem, InvoiceStatus, InvoiceType, PaymentTerm } from '../types';
 import { CURRENCY_OPTIONS } from '../constants';
-import { formatCurrency, toLocalISOString } from '../utils';
-import { documentNumber, documentTotals, INVOICE_STATUSES, lineTotal, QUOTE_STATUSES, STATUS_LABELS } from '../utils/invoicesModel';
-import { usePreferencesSelector } from '../contexts/DomainProviders';
+import { round2, toLocalISOString } from '../utils';
+import { documentNumber, documentTotals, INVOICE_STATUSES, invoiceCashAccounts, invoiceInstallmentError, invoiceTermPaymentIds, isIssuedReceivable, lineTotal, QUOTE_STATUSES, STATUS_LABELS } from '../utils/invoicesModel';
+import { parseAmountInput } from '../utils/scheduleModel';
+import { useAccountSelector, usePreferencesSelector } from '../contexts/DomainProviders';
 import { BrandMark } from './ServiceCard';
 import { Button, IconButton } from './ui/Actions';
 import { AmountInput, DateInput, Textarea, TextInput } from './ui/Fields';
@@ -23,6 +24,8 @@ interface InvoiceModalProps {
 
 /** A line while it's being typed. Numbers stay text until saving, so "1." doesn't jump. */
 type DraftLine = Omit<InvoiceItem, 'quantity' | 'unitPrice' | 'discountPercent' | 'total'> & { quantity: string; unitPrice: string; discountPercent: string };
+
+type DraftTerm = Omit<PaymentTerm, 'amount'> & { amount: string };
 
 const TYPES: SwipeTabItem[] = [{ id: 'invoice', title: 'Invoice' }, { id: 'quote', title: 'Quote' }];
 const DIRECTIONS: SwipeTabItem[] = [{ id: 'sent', title: 'You bill them' }, { id: 'received', title: 'They bill you' }];
@@ -44,6 +47,7 @@ const Section: React.FC<{ title: string; aside?: React.ReactNode; children: Reac
 /** Rapport's sectioned invoice form: a full panel, and a full-height sheet on phones (`DOC-03`). */
 const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, initialType = 'invoice' }) => {
   const defaultCurrency = usePreferencesSelector(p => ((p.currency || 'EUR').split(' ')[0] as Currency) || 'EUR');
+  const accounts = useAccountSelector(value => value);
   const isEditing = !!invoice;
   const initial = useRef({
     type: invoice?.type ?? initialType,
@@ -53,12 +57,14 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
     date: invoice?.date ?? toLocalISOString(new Date()),
     dueDate: invoice?.dueDate ?? '',
     currency: invoice?.currency ?? defaultCurrency,
+    paymentAccountId: invoice?.paymentAccountId ?? '',
     entityName: invoice?.entityName ?? '',
     entityEmail: invoice?.entityEmail ?? '',
     entityAddress: invoice?.entityAddress ?? '',
     taxRate: invoice?.taxRate ? String(invoice.taxRate) : '',
     globalDiscount: invoice?.globalDiscountValue ? String(invoice.globalDiscountValue) : '',
     notes: invoice?.notes ?? '',
+    terms: (invoice?.paymentTerms ?? []).map(term => ({ ...term, amount: String(term.amount) })) as DraftTerm[],
     lines: invoice?.items.length
       ? invoice.items.map(({ total: _total, ...item }) => ({ ...item, quantity: String(item.quantity), unitPrice: String(item.unitPrice), discountPercent: item.discountPercent ? String(item.discountPercent) : '' }))
       : [blankLine()],
@@ -70,12 +76,23 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
   const totals = useMemo(() => documentTotals(draft.lines.map(toNumbers), parseFloat(draft.globalDiscount) || 0, parseFloat(draft.taxRate) || 0), [draft.lines, draft.globalDiscount, draft.taxRate]);
   const statuses = draft.type === 'quote' ? QUOTE_STATUSES : INVOICE_STATUSES;
   const statusOptions = [...statuses, ...(statuses.includes(draft.status) ? [] : [draft.status])].map(id => ({ id, label: STATUS_LABELS[id] }));
+  const showReceivingAccount = isIssuedReceivable(draft);
+  const receivingAccounts = invoiceCashAccounts(accounts, draft.currency);
+  const oldReceivingAccount = draft.paymentAccountId && !receivingAccounts.some(account => account.id === draft.paymentAccountId)
+    ? [{ id: draft.paymentAccountId, label: 'Previous account (unavailable)' }]
+    : [];
   const isDirty = JSON.stringify(draft) !== JSON.stringify(initial.current);
 
   const changeType = (type: InvoiceType) => {
     const statusFits = (type === 'quote' ? QUOTE_STATUSES : INVOICE_STATUSES).includes(draft.status);
     update({ type, status: statusFits ? draft.status : 'draft', number: isEditing ? draft.number : documentNumber(type, Date.now()) });
   };
+
+  const updateTerm = (id: string, patch: Partial<DraftTerm>) => {
+    update({ terms: draft.terms.map(term => term.id === id ? { ...term, ...patch } : term) });
+  };
+  const editableTerms = draft.type === 'invoice' && draft.direction === 'sent' &&
+    (draft.status === 'draft' || isIssuedReceivable(draft));
 
   const removeLine = (id: string) => update({ lines: draft.lines.length > 1 ? draft.lines.filter(line => line.id !== id) : [blankLine()] });
 
@@ -92,6 +109,17 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
       toast.error(draft.type === 'quote' ? 'Valid-until date cannot be before issue date' : 'Due date cannot be before issue date');
       return;
     }
+    const termsChanged = editableTerms && JSON.stringify(draft.terms) !== JSON.stringify(initial.current.terms);
+    const paymentTerms = termsChanged ? draft.terms.map(term => {
+      const original = invoice?.paymentTerms?.find(row => row.id === term.id);
+      const oldDraft = initial.current.terms.find(row => row.id === term.id);
+      if (original && JSON.stringify(oldDraft) === JSON.stringify(term)) return original;
+      return { ...term, label: term.label.trim(), amount: round2(parseAmountInput(term.amount)) };
+    }) : invoice?.paymentTerms;
+    if (termsChanged && paymentTerms) {
+      const error = invoiceInstallmentError(paymentTerms, totals.total);
+      if (error) { toast.error(error); return; }
+    }
     const items: InvoiceItem[] = draft.lines
       .map(line => {
         const numbers = toNumbers(line);
@@ -101,8 +129,11 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
     onSave({
       id: invoice?.id,
       linkedTransactionId: invoice?.linkedTransactionId,
+      paymentTerms,
       paidDate: invoice?.paidDate,
-      paymentAccountId: invoice?.paymentAccountId,
+      paymentAccountId: showReceivingAccount
+        ? draft.paymentAccountId || undefined
+        : invoice?.paymentAccountId,
       type: draft.type,
       direction: draft.direction,
       status: draft.status,
@@ -157,6 +188,13 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
               <DateInput label="Date" value={draft.date} onChange={date => update({ date })} />
               <DateInput label={draft.type === 'quote' ? 'Valid until' : 'Due'} value={draft.dueDate} onChange={dueDate => update({ dueDate })} />
             </div>
+            {showReceivingAccount && (
+              <Select label="Receiving account"
+                options={[{ id: 'unassigned', label: 'Unassigned' }, ...receivingAccounts.map(account => ({ id: account.id, label: account.name })), ...oldReceivingAccount]}
+                value={draft.paymentAccountId || 'unassigned'}
+                onChange={id => update({ paymentAccountId: id === 'unassigned' ? '' : id })}
+              />
+            )}
           </Section>
 
           <Section title={draft.direction === 'sent' ? 'Client' : 'Supplier'} aside={draft.entityName.trim() ? <BrandMark name={draft.entityName} /> : undefined}>
@@ -201,16 +239,34 @@ const InvoiceModal: React.FC<InvoiceModalProps> = ({ onClose, onSave, invoice, i
             </dl>
           </Section>
           <Textarea label="Notes and payment terms" rows={4} value={draft.notes} onChange={notes => update({ notes })} />
-          {!!invoice?.paymentTerms?.length && (
-            <Section title="Payment terms">
-              <ul className="space-y-1">
-                {invoice.paymentTerms.map(term => (
-                  <li key={term.id} className="flex justify-between gap-3">
-                    <span className="type-body min-w-0 truncate text-ink">{term.label}</span>
-                    <span className="type-figure-row shrink-0 text-ink"><Amount value={term.amount} currency={draft.currency} /></span>
-                  </li>
-                ))}
-              </ul>
+          {(editableTerms || draft.terms.length > 0) && (
+            <Section title="Installments" aside={editableTerms && (
+              <Button variant="secondary" size="sm" icon="add-01" onPress={() => update({
+                terms: [...draft.terms, { id: uuidv4(), label: '', percentage: 0, amount: '', dueDate: '', status: 'pending' }],
+              })}>Add installment</Button>
+            )}>
+              {draft.terms.length > 0 && <ul className="divide-y divide-line">
+                {draft.terms.map((term, index) => {
+                  const editable = editableTerms && term.status === 'pending' && !invoiceTermPaymentIds(term).length;
+                  return (
+                    <li key={term.id} className="space-y-2 py-3">
+                      {editable ? <>
+                        <div className="flex items-end gap-1">
+                          <TextInput className="min-w-0 flex-1" label={`Installment ${index + 1} name`} value={term.label} onChange={label => updateTerm(term.id, { label })} />
+                          <IconButton icon="delete-02" label={`Remove installment ${index + 1}`} onPress={() => update({ terms: draft.terms.filter(row => row.id !== term.id) })} />
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <AmountInput label={`Installment ${index + 1} amount`} value={term.amount} onChange={amount => updateTerm(term.id, { amount })} currency={draft.currency} />
+                          <DateInput label={`Installment ${index + 1} due date`} value={term.dueDate} onChange={dueDate => updateTerm(term.id, { dueDate })} />
+                        </div>
+                      </> : <div className="flex justify-between gap-3">
+                        <span className="type-body min-w-0 truncate text-ink">{term.label}</span>
+                        <span className="type-figure-row shrink-0 text-ink"><Amount value={Number(term.amount)} currency={term.currency ?? draft.currency} /></span>
+                      </div>}
+                    </li>
+                  );
+                })}
+              </ul>}
             </Section>
           )}
         </div>

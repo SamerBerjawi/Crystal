@@ -76,6 +76,16 @@ export const initializeDatabase = async () => {
         `);
         await db.query(`ALTER TABLE financial_data ADD COLUMN IF NOT EXISTS last_request_id VARCHAR(128)`);
 
+        await db.query(`
+            CREATE TABLE IF NOT EXISTS planning_calendar_feeds (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                id UUID NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                dates TEXT[] NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        `);
+
         // Server-issued single-use OAuth state nonces for Enable Banking callbacks (SEC-006).
         await db.query(`
             CREATE TABLE IF NOT EXISTS enable_banking_auth_states (

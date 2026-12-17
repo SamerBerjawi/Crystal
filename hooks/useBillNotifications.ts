@@ -1,7 +1,7 @@
 import { useLocalDay } from "./useLocalDay";
 import { useMemo, useState, useEffect } from 'react';
 import { RecurringTransaction, BillPayment, Currency, Task } from '../types';
-import { parseLocalDate } from '../utils';
+import { adjustDateForWeekend, parseLocalDate, round2, safeSubtract } from '../utils';
 
 export interface BillNotificationItem {
   id: string;
@@ -40,7 +40,9 @@ export function useBillNotifications({
 
     // Process Unpaid Bills
     billsAndPayments.forEach((bill) => {
-      if (bill.status !== 'unpaid') return;
+      if (bill.status !== 'unpaid' && bill.status !== 'partial') return;
+      const remaining = round2(safeSubtract(Math.abs(bill.amount), bill.status === 'partial' ? bill.paidAmount ?? 0 : 0));
+      if (remaining <= 0) return;
       const dueDate = parseLocalDate(bill.dueDate);
       const diffTime = dueDate.getTime() - today.getTime();
       const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -65,7 +67,7 @@ export function useBillNotifications({
           id: `bill-${bill.id}-${bill.dueDate}`,
           sourceType: 'bill',
           description: bill.description,
-          amount: Math.abs(bill.amount),
+          amount: remaining,
           currency: bill.currency || 'EUR',
           dueDateStr: bill.dueDate,
           dueDate,
@@ -82,7 +84,10 @@ export function useBillNotifications({
       if (rt.type === 'income') return; // Only process bills/expenses/transfers
       if (!rt.nextDueDate) return;
 
-      const dueDate = parseLocalDate(rt.nextDueDate);
+      const expected = Array.isArray(rt.nonBusinessDates) && rt.nonBusinessDates.length
+        ? adjustDateForWeekend(rt.nextDueDate, rt.weekendAdjustment, rt.nonBusinessDates)
+        : rt.nextDueDate;
+      const dueDate = parseLocalDate(expected);
       const diffTime = dueDate.getTime() - today.getTime();
       const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
       const remindDays = rt.notifyDaysBefore ?? 3;
@@ -109,7 +114,7 @@ export function useBillNotifications({
           description: rt.description,
           amount: Math.abs(rt.amount),
           currency: rt.currency || 'EUR',
-          dueDateStr: rt.nextDueDate,
+          dueDateStr: expected,
           dueDate,
           daysUntilDue: diffDays,
           statusText,

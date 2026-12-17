@@ -1,5 +1,5 @@
-import type { Account, BillPayment, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
-import { convertToMain, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
+import type { Account, BillPayment, Category, Invoice, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
+import { convertCurrency, convertToMain, getMainCurrency, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../utils';
 import { asOfAccountBalance, collectSplitParentIds, confirmedFutureTransactions, effectiveBalanceEffect } from './balanceEngine';
 import { buildOccurrences, isOpen, matchPaid, OVERDUE_DAYS } from './scheduleModel';
 import { countsIn } from './accountScope';
@@ -47,19 +47,36 @@ interface SafeToSpendInput {
   overrides?: RecurringTransactionOverride[];
   cushion?: number;
   referenceDate?: Date;
+  invoices?: Invoice[];
+  categories?: Category[];
+  conversionRates?: Record<string, number>;
 }
 
-export function computeSafeToSpend({ accounts, transactions, recurringItems, bills, overrides = [], cushion = 0, referenceDate = new Date() }: SafeToSpendInput): SafeToSpend {
+export function computeSafeToSpend({
+  accounts,
+  transactions,
+  recurringItems,
+  bills,
+  overrides = [],
+  cushion = 0,
+  referenceDate = new Date(),
+  invoices = [],
+  categories = [],
+  conversionRates,
+}: SafeToSpendInput): SafeToSpend {
   const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
   const todayStr = toLocalISOString(today);
   const spending = spendingAccounts(accounts);
   const ids = new Set(spending.map(account => account.id));
   const accountsById = new Map(accounts.map(account => [account.id, account]));
   const splitParentIds = collectSplitParentIds(transactions);
+  const mainCurrency = getMainCurrency();
+  const toMain = (amt: number, cur: string) => (conversionRates ? convertCurrency(amt, cur, mainCurrency, conversionRates) : convertToMain(amt, cur));
 
   const cash = spending.reduce((sum, account) => {
-    const balance = asOfAccountBalance(account, transactions, todayStr, undefined, splitParentIds);
-    return safeAdd(sum, convertToMain(balance, account.currency));
+    const balance = asOfAccountBalance(account, transactions, todayStr, conversionRates, splitParentIds);
+    const converted = toMain(balance, account.currency);
+    return safeAdd(sum, converted);
   }, 0);
 
   const lookahead = new Date(today);
@@ -72,6 +89,8 @@ export function computeSafeToSpend({ accounts, transactions, recurringItems, bil
     recurring: recurringItems,
     overrides,
     bills,
+    invoices,
+    categories,
     accounts,
     transactions,
     from: today,
@@ -138,10 +157,10 @@ export function computeSafeToSpend({ accounts, transactions, recurringItems, bil
     if (o.type === 'transfer') {
       if (!o.accountId || !ids.has(o.accountId)) continue;
       if (o.toAccountId && ids.has(o.toAccountId)) continue; // internal transfer between two spending accounts
-      payments.push({ date: o.date, description: o.description, amount: convertToMain(o.amount, o.currency) });
+      payments.push({ date: o.date, description: o.description, amount: toMain(o.amount, o.currency) });
     } else if (o.type === 'expense' || o.type === 'payment') {
       if (!o.accountId || !ids.has(o.accountId)) continue;
-      payments.push({ date: o.date, description: o.description, amount: convertToMain(o.amount, o.currency) });
+      payments.push({ date: o.date, description: o.description, amount: toMain(o.amount, o.currency) });
     }
   }
 
@@ -155,12 +174,12 @@ export function computeSafeToSpend({ accounts, transactions, recurringItems, bil
       if (pair && ids.has(pair.accountId)) continue;
     }
     const acc = accountsById.get(tx.accountId);
-    const effect = effectiveBalanceEffect(tx, acc);
+    const effect = effectiveBalanceEffect(tx, acc, conversionRates);
     if (effect < 0) {
       payments.push({
         date: d,
         description: tx.merchant || tx.description,
-        amount: convertToMain(Math.abs(effect), acc?.currency || tx.currency),
+        amount: toMain(Math.abs(effect), acc?.currency || tx.currency),
       });
     }
   }

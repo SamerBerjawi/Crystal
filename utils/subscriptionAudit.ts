@@ -1,5 +1,6 @@
 import type { Currency, RecurringTransaction, Transaction } from '../types';
 import { convertCurrency, getMainCurrency, parseLocalDate, round2, safeAdd } from '../utils';
+import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
 import { addDays, iso, monthlyEquivalent, type Converter } from './scheduleModel';
 import { normalizeString } from './subscriptionsModel';
 import { isCorrection } from './balanceEngine';
@@ -44,7 +45,11 @@ export interface SubscriptionAudit {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const daysBetween = (from: string, to: string) => Math.round((parseLocalDate(to).getTime() - parseLocalDate(from).getTime()) / DAY_MS);
+const daysBetween = (from: string, to: string) => {
+  const a = parseLocalDate(from.slice(0, 10));
+  const b = parseLocalDate(to.slice(0, 10));
+  return Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / DAY_MS);
+};
 
 /** Services that people tend to double up on. A shared category elsewhere (two loans, say) is not a finding. */
 const OVERLAP_WORDS = ['stream', 'video', 'music', 'tv', 'news', 'cloud', 'storage', 'game', 'gaming', 'fitness', 'gym', 'software', 'app', 'subscription', 'podcast', 'book', 'learning'];
@@ -65,12 +70,14 @@ const label = (rt: RecurringTransaction) => rt.merchant || rt.description;
  * always count. Others are matched by name, and only from the day the series starts: an older charge at the same
  * merchant may be another plan, and "since you started" should not reach back before you did.
  */
-const chargesOf = (rt: RecurringTransaction, transactions: Transaction[]) => {
+const chargesOf = (rt: RecurringTransaction, transactions: Transaction[], todayIso: string) => {
   const name = normalizeString(rt.merchant || rt.description);
   const currency = (rt.currency || 'EUR') as Currency;
   const expectedAmount = Math.abs(rt.amount);
+  const reversed = collectReversedTransactionIds(transactions);
+  const splitParents = collectSplitParentIds(transactions);
   return transactions
-    .filter(tx => tx.type === 'expense' && !tx.transferId && !isCorrection(tx) && !tx.isSplitParent && !tx.isCombinedParent)
+    .filter(tx => tx.type === 'expense' && tx.date.slice(0, 10) <= todayIso && !tx.isPending && !tx.isReversed && !reversed.has(tx.id) && !tx.transferId && !tx.isBalanceAdjustment && !tx.isMarketAdjustment && !isRestatedForBalance(tx, splitParents))
     .map(tx => ({
       tx,
       amount: round2(tx.currency && tx.currency !== currency ? convertCurrency(Math.abs(tx.amount), tx.currency, currency) : Math.abs(tx.amount)),
@@ -97,7 +104,7 @@ export const subscriptionAudit = (
   const findings: AuditFinding[] = [];
 
   active.forEach(rt => {
-    const charges = chargesOf(rt, transactions).filter(charge => charge.date <= todayIso);
+    const charges = chargesOf(rt, transactions, todayIso);
     const first = charges[0];
     const last = charges[charges.length - 1];
     const perYear = Math.max(1, Math.round(365 / intervalDays(rt)));

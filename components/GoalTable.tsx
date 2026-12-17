@@ -18,6 +18,8 @@ interface GoalTableProps {
   accounts: Account[];
   today: Date;
   onEdit: (goal: FinancialGoal) => void;
+  onContribute?: (goal: FinancialGoal) => void;
+  onShowForecast?: (goal: FinancialGoal) => void;
   onDelete: (goal: FinancialGoal) => void;
   onToggleComplete: (goal: FinancialGoal) => void;
 }
@@ -36,7 +38,7 @@ const CATEGORY_LABEL = { savings: 'Saving', expense: 'Spending', income: 'Income
 const shortDate = (date?: string) => (date ? parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 
 /** Goals as a sortable list (GOL-05). */
-const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, onDelete, onToggleComplete }) => {
+const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, onDelete, onToggleComplete, onShowForecast, onContribute }) => {
   const [sortField, setSortField] = useState<SortField>('date');
   const [isAscending, setAscending] = useState(true);
   const [grouping, setGrouping] = useState('all');
@@ -137,8 +139,16 @@ const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, o
                     </td>
                     <td className="type-body whitespace-nowrap px-3 py-2 text-ink">{shortDate(view.date)}</td>
                     <td className="type-body whitespace-nowrap px-3 py-2 text-ink">{shortDate(view.projectedDate)}</td>
-                    <td className="px-3 py-2"><Badge tone={status.tone}>{status.label}</Badge></td>
+                    <td className="px-3 py-2">
+                      <Badge tone={status.tone}>{status.label}</Badge>
+                    </td>
                     <td className="px-1 py-2 text-right">
+                      {onShowForecast && !goal.isBucket && !isGoalDone(goal) && (
+                        <IconButton icon="chart-evaluation" label={'Next forecast movement for ' + goal.name} tooltipPlacement="left" onPress={() => onShowForecast(goal)} />
+                      )}
+                      {onContribute && !goal.isBucket && (
+                        <IconButton icon="add-01" label={`Contributions for ${goal.name}`} tooltipPlacement="left" onPress={() => onContribute(goal)} />
+                      )}
                       <IconButton icon="delete-02" label={`Delete ${goal.name}`} tooltipPlacement="left" onPress={() => onDelete(goal)} />
                     </td>
                   </tr>

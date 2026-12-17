@@ -22,6 +22,7 @@ export const ENTITY_ARRAY_KEYS = [
   'incomeCategories',
   'expenseCategories',
   'billsAndPayments',
+  'forecastScenarios',
   'invoices',
   'tags',
   'predictions',

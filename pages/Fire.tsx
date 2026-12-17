@@ -2,9 +2,19 @@ import { useLocalDate } from '../hooks/useLocalDay';
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { toLocalISOString, getMainCurrency, round2 } from '../utils';
 import { balanceHistory, defaultFireAccounts, monthlyCashflow, trailingSavings } from '../utils/fireModel';
-import { buildCone, computeFireMilestones, normalizeFireSettings, type FireSettings, type PlanEvent } from '../utils/fireCone';
-import { useAccountSelector, usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
-import { useCategoryContext, useGoalsContext } from '../contexts/FinancialDataContext';
+import {
+  buildCone, computeFireMilestones, DEFAULTS as FIRE_DEFAULTS, normalizeFireSettings,
+  type FireDisplayBasis, type FireScenarioMode, type FireSettings, type PlanEvent,
+} from '../utils/fireCone';
+import {
+  collectDeduplicatedFireEvents, compareFireScenarios,
+  computeFireCashInputs, computeFireSensitivityMatrix, projectFanDisplayBasis,
+} from '../utils/firePlanning3';
+import { forecastFromData, forecastScopeAccounts, isForecastCashAccount, NO_ASSUMPTIONS, rangeEnd } from '../utils/forecastModel';
+import { makeConverter } from '../utils/scheduleModel';
+import { useAccountSelector, useInvoicesContext, usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
+import { useCategoryContext, useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { useInsightsView } from '../contexts/InsightsViewContext';
 import { FanChart, OddsChart } from '../components/FireCharts';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import { Button } from '../components/ui/Actions';
@@ -96,10 +106,14 @@ const FirePage: React.FC = () => {
   const accounts = useAccountSelector(a => a);
   const transactions = useTransactionSelector(t => t);
   const { expenseCategories } = useCategoryContext();
-  const { financialGoals } = useGoalsContext();
+  const { financialGoals, goalOrder, lifeEvents } = useGoalsContext();
+  const { recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
+  const { invoices } = useInvoicesContext();
+  const { activeGoalIds } = useInsightsView();
   const { preferences, setPreferences } = usePreferencesContext();
   const currency = getMainCurrency();
   const today = useLocalDate();
+  const convert = useMemo(() => makeConverter(currency, preferences.conversionRates), [currency, preferences.conversionRates]);
   const [fanView, setFanView] = useState<'chart' | 'table'>('chart');
 
   const tweak = useMemo(() => normalizeFireSettings(preferences.fire), [preferences.fire]);
@@ -112,6 +126,37 @@ const FirePage: React.FC = () => {
     return defaultCounted.map(a => a.id);
   }, [tweak.accountIds, defaultCounted]);
 
+  const cashAccounts = useMemo(() => accounts.filter(a => a.status !== 'closed' && isForecastCashAccount(a)), [accounts]);
+  const scopeAccounts = useMemo(() => forecastScopeAccounts(accounts), [accounts]);
+  const forecastEnd1Y = useMemo(() => rangeEnd('1Y', today), [today]);
+  const cushion = preferences.safeToSpendCushion ?? 0;
+  const nearTermProjection = useMemo(
+    () => forecastFromData(
+      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: billsAndPayments, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+      scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, NO_ASSUMPTIONS,
+      { goalOrder, globalCushion: cushion },
+    ),
+    [recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, goalOrder, cushion],
+  );
+
+  const investableSharePct = tweak.investableSharePct ?? 100;
+  const useForecastHandoff = tweak.useForecastHandoff ?? false;
+
+  const cashBreakdown = useMemo(
+    () => computeFireCashInputs({
+      accounts,
+      transactions,
+      expenseCategories,
+      today,
+      conversionRates: preferences.conversionRates,
+      nearTermProjection,
+      investableSharePct,
+      useForecastHandoff,
+      showAdjustments: preferences.showBalanceAdjustments ?? true,
+    }),
+    [accounts, transactions, expenseCategories, today, preferences.conversionRates, nearTermProjection, investableSharePct, useForecastHandoff, preferences.showBalanceAdjustments],
+  );
+
   const base = useMemo(() => {
     const idSet = new Set(selectedIds);
     const counted = defaultFireAccounts(accounts).filter(a => idSet.has(a.id));
@@ -122,14 +167,34 @@ const FirePage: React.FC = () => {
       accountCount: counted.length,
       months: trailing.months,
       spending: trailing.months > 0 ? Math.round((trailing.spending / trailing.months) * 12) : 0,
-      saving: trailing.months > 0 ? Math.max(0, Math.round(trailing.saved / trailing.months)) : 0,
+      saving: cashBreakdown.recommendedInvestableMonthly > 0
+        ? Math.round(cashBreakdown.recommendedInvestableMonthly)
+        : (trailing.months > 0 ? Math.max(0, Math.round(trailing.saved / trailing.months)) : 0),
     };
-  }, [accounts, selectedIds, transactions, today, preferences.showBalanceAdjustments, expenseCategories, preferences.conversionRates, currency]);
+  }, [accounts, selectedIds, transactions, today, preferences.showBalanceAdjustments, expenseCategories, preferences.conversionRates, cashBreakdown.recommendedInvestableMonthly]);
 
-  const events = tweak.events ?? [];
+  const rawEvents = tweak.events ?? [];
+  const { merged: events, skippedDuplicatesCount } = useMemo(
+    () => collectDeduplicatedFireEvents({
+      manualEvents: rawEvents,
+      goals: financialGoals,
+      lifeEvents,
+      today,
+      conversionRates: preferences.conversionRates,
+    }),
+    [rawEvents, financialGoals, lifeEvents, today, preferences.conversionRates],
+  );
+
+  const fireMode: FireScenarioMode = tweak.mode ?? 'standard';
+  const displayBasis: FireDisplayBasis = tweak.displayBasis ?? 'real';
+  const inflationRate = tweak.inflationRate ?? 0.025;
+  const effectiveTaxRate = tweak.effectiveTaxRate ?? 0;
+  const reducedWorkMonthly = tweak.reducedWorkMonthly ?? 0;
+  const reducedWorkYears = tweak.reducedWorkYears ?? 0;
+
   const hasHistory = base.spending > 0;
   const spending = tweak.spending ?? (hasHistory ? base.spending : 30000);
-  const saving = tweak.saving ?? base.saving;
+  const saving = fireMode === 'partial-coast' ? 0 : (tweak.saving ?? base.saving);
   const mean = tweak.expectedReturn ?? 0.05;
   const vol = tweak.volatility ?? 0.12;
   const planYears = tweak.planYears ?? 35;
@@ -146,50 +211,56 @@ const FirePage: React.FC = () => {
     events,
     pensionMonthly,
     pensionStartYears,
+    reducedWorkMonthly: fireMode === 'reduced-work' || reducedWorkMonthly > 0 ? reducedWorkMonthly : 0,
+    reducedWorkYears: fireMode === 'reduced-work' || reducedWorkYears > 0 ? reducedWorkYears : 0,
+    effectiveTaxRate,
   });
 
+  const baseConeInput = useMemo(
+    () => ({
+      start: base.portfolio,
+      monthlySaving: inputs.saving,
+      annualSpending: inputs.spending,
+      expectedReturn: inputs.mean,
+      volatility: inputs.vol,
+      planYears: inputs.planYears,
+      today,
+      events: inputs.events,
+      pensionMonthly: inputs.pensionMonthly,
+      pensionStartYears: inputs.pensionStartYears,
+      reducedWorkMonthly: inputs.reducedWorkMonthly,
+      reducedWorkYears: inputs.reducedWorkYears,
+      effectiveTaxRate: inputs.effectiveTaxRate,
+      retireInYears: inputs.stopIn,
+      maxWaitYears: 35,
+      paths: 1500,
+    }),
+    [base.portfolio, inputs, today],
+  );
+
   const cone = useMemo(
-    () =>
-      spending > 0
-        ? buildCone({
-            start: base.portfolio,
-            monthlySaving: inputs.saving,
-            annualSpending: inputs.spending,
-            expectedReturn: inputs.mean,
-            volatility: inputs.vol,
-            planYears: inputs.planYears,
-            today,
-            events: inputs.events,
-            pensionMonthly: inputs.pensionMonthly,
-            pensionStartYears: inputs.pensionStartYears,
-            retireInYears: inputs.stopIn,
-            maxWaitYears: 35,
-            paths: 1500,
-          })
-        : null,
-    [base.portfolio, inputs, today, spending],
+    () => (spending > 0 ? buildCone(baseConeInput) : null),
+    [baseConeInput, spending],
   );
 
   const milestones = useMemo(
-    () =>
-      cone
-        ? computeFireMilestones(
-            {
-              start: base.portfolio,
-              monthlySaving: inputs.saving,
-              annualSpending: inputs.spending,
-              expectedReturn: inputs.mean,
-              volatility: inputs.vol,
-              planYears: inputs.planYears,
-              today,
-              events: inputs.events,
-              pensionMonthly: inputs.pensionMonthly,
-              pensionStartYears: inputs.pensionStartYears,
-            },
-            cone,
-          )
-        : null,
-    [cone, base.portfolio, inputs, today],
+    () => (cone ? computeFireMilestones(baseConeInput, cone) : null),
+    [cone, baseConeInput],
+  );
+
+  const displayFan = useMemo(
+    () => (cone ? projectFanDisplayBasis(cone.chosen.fan, displayBasis, inflationRate) : []),
+    [cone, displayBasis, inflationRate],
+  );
+
+  const scenarioComparison = useMemo(
+    () => (cone ? compareFireScenarios(baseConeInput, cone) : []),
+    [cone, baseConeInput],
+  );
+
+  const sensitivityRows = useMemo(
+    () => (cone ? computeFireSensitivityMatrix(baseConeInput, cone.chosen.years) : []),
+    [cone, baseConeInput],
   );
 
   const accountOptions = useMemo<PickerOption[]>(
@@ -201,20 +272,21 @@ const FirePage: React.FC = () => {
 
   const pullableGoals = useMemo(() => {
     const todayStr = toLocalISOString(today);
-    const existingKeys = new Set(events.map(e => `${e.label}|${e.date}`));
+    const existingKeys = new Set(rawEvents.flatMap(e => [...(e.sourceId ? [e.sourceId] : []), `${e.label}|${e.date}`]));
     return financialGoals.filter(
-      g => !g.completed && !g.disabled && g.date && g.date > todayStr && g.amount > g.currentAmount && !existingKeys.has(`${g.name}|${g.date}`),
+      g => !g.completed && !g.disabled && g.date && g.date > todayStr && g.amount > g.currentAmount && !existingKeys.has(`goal:${g.id}`) && !existingKeys.has(`${g.name}|${g.date}`),
     );
-  }, [financialGoals, events, today]);
+  }, [financialGoals, rawEvents, today]);
 
   const pullFromGoals = () => {
     const added: PlanEvent[] = pullableGoals.map(g => ({
       id: `goal:${g.id}`,
+      sourceId: `goal:${g.id}`,
       label: g.name,
       date: g.date!,
       amount: -round2(Math.max(0, g.amount - g.currentAmount)),
     }));
-    set({ events: [...events, ...added].sort((a, b) => a.date.localeCompare(b.date)) });
+    set({ events: [...rawEvents, ...added].sort((a, b) => a.date.localeCompare(b.date)) });
   };
 
   if (defaultCounted.length === 0) {
@@ -268,9 +340,62 @@ const FirePage: React.FC = () => {
     <div className="space-y-6 pb-8">
       <PageHeader
         title="Financial independence"
-        subtitle="Monte Carlo simulation across 1,500 market paths in today's money."
+        subtitle="Monte Carlo simulation across 1,500 seeded market paths with cash-flow handoff."
         stats={stats}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl
+              items={[{ id: 'real', label: 'Real (today €)' }, { id: 'nominal', label: 'Nominal' }]}
+              activeId={displayBasis}
+              onChange={id => set({ displayBasis: id as FireDisplayBasis })}
+            />
+          </div>
+        }
       />
+
+      {/* Economic Savings vs Cash Surplus Breakdown (P6-04, A66) */}
+      <section className={CARD} aria-label="Cash flow and savings handoff">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="type-card-title text-ink">Cash surplus vs. economic savings</h2>
+            <p className="type-caption text-muted">
+              Separates economic savings (after loan interest) from principal debt paydown so mortgage equity never impersonates investable cash (A66).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="neutral">Seed #{FIRE_DEFAULTS.seed} · 1,500 paths</Badge>
+            <Button
+              size="sm"
+              variant={useForecastHandoff ? 'primary' : 'secondary'}
+              onPress={() => set({ useForecastHandoff: !useForecastHandoff })}
+            >
+              {useForecastHandoff ? 'Using 1Y Forecast surplus' : 'Use 1Y Forecast handoff'}
+            </Button>
+          </div>
+        </div>
+        <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-[var(--radius-md)] bg-inset/50 px-3 py-2">
+            <dt className="type-caption text-muted">Economic savings / mo</dt>
+            <dd className="type-figure-row text-ink"><Amount value={cashBreakdown.economicMonthlySavings} currency={currency} /></dd>
+          </div>
+          <div className="rounded-[var(--radius-md)] bg-inset/50 px-3 py-2">
+            <dt className="type-caption text-muted">Debt principal paid / mo</dt>
+            <dd className="type-figure-row text-ink"><Amount value={cashBreakdown.monthlyPrincipalPaid} currency={currency} /></dd>
+          </div>
+          <div className="rounded-[var(--radius-md)] bg-inset/50 px-3 py-2">
+            <dt className="type-caption text-muted">Cash surplus after principal</dt>
+            <dd className="type-figure-row text-money-in"><Amount value={cashBreakdown.cashSurplusAfterPrincipal} currency={currency} /></dd>
+          </div>
+          <div className="rounded-[var(--radius-md)] bg-inset/50 px-3 py-2">
+            <dt className="type-caption text-muted">1Y Forecast surplus / mo</dt>
+            <dd className="type-figure-row text-ink">
+              {cashBreakdown.nearTermForecastMonthlySurplus !== null ? (
+                <Amount value={cashBreakdown.nearTermForecastMonthlySurplus} currency={currency} />
+              ) : '—'}
+            </dd>
+          </div>
+        </dl>
+      </section>
 
       {cone && chosen && (
         <section className={CARD} aria-live="polite">
@@ -319,20 +444,20 @@ const FirePage: React.FC = () => {
               onChange={id => setFanView(id as 'chart' | 'table')}
             />
           </div>
-          {chosen && fanView === 'chart' && <FanChart fan={chosen.fan} retireAt={chosen.years} currency={currency} />}
+          {chosen && fanView === 'chart' && <FanChart fan={displayFan} retireAt={chosen.years} currency={currency} />}
           {chosen && fanView === 'table' && (
             <div className="max-h-72 overflow-y-auto">
               <table className="w-full text-left">
                 <thead className="sticky top-0 bg-solid">
                   <tr className="border-b border-line type-label text-muted">
-                    <th className="py-1.5 pr-2">Year</th>
+                    <th className="py-1.5 pr-2">Year ({displayBasis === 'nominal' ? 'nominal' : 'real'})</th>
                     <th className="py-1.5 px-2 text-right">Poor (p10)</th>
                     <th className="py-1.5 px-2 text-right">Median (p50)</th>
                     <th className="py-1.5 pl-2 text-right">Strong (p90)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {chosen.fan.filter((_, i) => i % 5 === 0 || i === chosen.fan.length - 1).map(pt => (
+                  {displayFan.filter((_, i) => i % 5 === 0 || i === displayFan.length - 1).map(pt => (
                     <tr key={pt.year} className="type-caption">
                       <td className="py-1.5 pr-2 font-medium text-ink">{today.getFullYear() + pt.year} (+{pt.year}y)</td>
                       <td className="py-1.5 px-2 text-right text-muted"><Amount value={pt.p10} currency={currency} /></td>
@@ -349,25 +474,53 @@ const FirePage: React.FC = () => {
 
       <section className={CARD}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="type-card-title text-ink">Try a change</h2>
-          {preferences.fire && (
-            <Button variant="ghost" size="sm" onPress={() => setPreferences(prev => ({ ...prev, fire: undefined }))}>
-              Back to my numbers
-            </Button>
-          )}
+          <div>
+            <h2 className="type-card-title text-ink">Life timeline &amp; assumptions</h2>
+            <p className="type-caption text-muted">Explore standard, early, Coast FIRE, or partial retirement bridge phases.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl
+              items={[
+                { id: 'standard', label: 'Standard' },
+                { id: 'early', label: 'Early' },
+                { id: 'partial-coast', label: 'Coast FIRE' },
+                { id: 'reduced-work', label: 'Reduced work' },
+              ]}
+              activeId={fireMode}
+              onChange={id => set({ mode: id as FireScenarioMode })}
+              scrollable
+            />
+            {preferences.fire && (
+              <Button variant="ghost" size="sm" onPress={() => setPreferences(prev => ({ ...prev, fire: undefined }))}>
+                Back to my numbers
+              </Button>
+            )}
+          </div>
         </div>
         <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-3">
           <Slider label="Stop working in (years)" minValue={0} maxValue={35} step={1} value={chosen?.years ?? 0} onChange={stopIn => set({ stopIn })} />
           <Slider label="Spent each year" minValue={spendRange.min} maxValue={spendRange.max} step={500} value={spending} onChange={v => set({ spending: v })} formatOptions={fmtMoney} />
-          <Slider label="Saved each month" minValue={saveRange.min} maxValue={saveRange.max} step={50} value={saving} onChange={v => set({ saving: v })} formatOptions={fmtMoney} />
+          <Slider label="Invested each month" minValue={saveRange.min} maxValue={saveRange.max} step={50} value={saving} onChange={v => set({ saving: v, mode: 'standard' })} formatOptions={fmtMoney} />
         </div>
 
-        <h3 className="type-label mt-5 mb-2 text-muted">Market &amp; retirement assumptions</h3>
+        <h3 className="type-label mt-5 mb-2 text-muted">Market, tax &amp; retirement bridge assumptions</h3>
         <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-3">
           <Slider label="Yearly return after inflation" minValue={-0.15} maxValue={0.15} step={0.005} value={mean} onChange={v => set({ expectedReturn: v })} formatOptions={{ style: 'percent', maximumFractionDigits: 1 }} />
           <Slider label="Ups and downs (volatility)" minValue={0} maxValue={0.5} step={0.01} value={vol} onChange={v => set({ volatility: v })} formatOptions={{ style: 'percent', maximumFractionDigits: 0 }} />
           <Slider label="It must last (years)" minValue={10} maxValue={60} step={1} value={planYears} onChange={v => set({ planYears: v })} />
         </div>
+        <div className="mt-2 grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-3">
+          <Slider label="Surplus invested" minValue={0} maxValue={1} step={0.05} value={investableSharePct / 100} onChange={v => set({ investableSharePct: Math.round(v * 100) })} formatOptions={{ style: 'percent', maximumFractionDigits: 0 }} />
+          <Slider label="Configured tax on withdrawals" minValue={0} maxValue={0.45} step={0.01} value={effectiveTaxRate} onChange={v => set({ effectiveTaxRate: v })} formatOptions={{ style: 'percent', maximumFractionDigits: 0 }} />
+          <Slider label="Inflation (nominal view)" minValue={0} maxValue={0.08} step={0.005} value={inflationRate} onChange={v => set({ inflationRate: v })} formatOptions={{ style: 'percent', maximumFractionDigits: 1 }} />
+        </div>
+
+        {(fireMode === 'reduced-work' || reducedWorkMonthly > 0) && (
+          <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3 md:grid-cols-2">
+            <Slider label="Reduced-work monthly income" minValue={0} maxValue={6000} step={100} value={reducedWorkMonthly} onChange={v => set({ reducedWorkMonthly: v })} formatOptions={fmtMoney} />
+            <Slider label="Bridge phase duration (years)" minValue={0} maxValue={20} step={1} value={reducedWorkYears} onChange={v => set({ reducedWorkYears: v })} />
+          </div>
+        )}
 
         <h3 className="type-label mt-5 mb-2 text-muted">Post-retirement income &amp; portfolio scope</h3>
         <div className="grid grid-cols-1 items-end gap-x-6 gap-y-3 md:grid-cols-3">
@@ -391,6 +544,73 @@ const FirePage: React.FC = () => {
         onPullGoals={pullFromGoals}
       />
 
+      {skippedDuplicatesCount > 0 && (
+        <p className="type-caption text-muted">
+          Deduplicated {skippedDuplicatesCount} goal or life event overlap(s) so shared milestones never subtract twice (A68).
+        </p>
+      )}
+
+      {/* Scenario Comparison & Sensitivity Matrix (P6-06) */}
+      {cone && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <section className={CARD} aria-label="FIRE scenario comparison">
+            <h2 className="type-card-title text-ink">Pathway comparison</h2>
+            <p className="type-caption mb-3 text-muted">Compares stopping paths cleanly; simulated outcomes are not liquid cash.</p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="border-b border-line type-label text-muted">
+                    <th className="py-1.5 pr-2">Pathway</th>
+                    <th className="py-1.5 px-2 text-right">Stop in</th>
+                    <th className="py-1.5 px-2 text-right">Save/mo</th>
+                    <th className="py-1.5 px-2 text-right">Odds</th>
+                    <th className="py-1.5 pl-2 text-right">Median end</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {scenarioComparison.map(row => (
+                    <tr key={row.id} className="type-caption">
+                      <td className="py-2 pr-2 font-medium text-ink">{row.label}</td>
+                      <td className="py-2 px-2 text-right text-muted">{row.retireInYears}y</td>
+                      <td className="py-2 px-2 text-right text-muted"><Amount value={row.monthlySaving} currency={currency} /></td>
+                      <td className="py-2 px-2 text-right font-semibold text-ink">{pct(row.odds)}</td>
+                      <td className="py-2 pl-2 text-right text-ink"><Amount value={row.endMedian} currency={currency} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className={CARD} aria-label="FIRE sensitivity analysis">
+            <h2 className="type-card-title text-ink">Sensitivity matrix</h2>
+            <p className="type-caption mb-3 text-muted">How survival odds react to saving, spending, and return assumptions.</p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="border-b border-line type-label text-muted">
+                    <th className="py-1.5 pr-2">Driver</th>
+                    <th className="py-1.5 px-2 text-right">Downside</th>
+                    <th className="py-1.5 px-2 text-right">Baseline</th>
+                    <th className="py-1.5 pl-2 text-right">Upside</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {sensitivityRows.map(r => (
+                    <tr key={r.label} className="type-caption">
+                      <td className="py-2 pr-2 font-medium text-ink">{r.label}</td>
+                      <td className="py-2 px-2 text-right text-muted">{r.lowLabel}: <span className="font-semibold text-ink">{pct(r.lowOdds)}</span></td>
+                      <td className="py-2 px-2 text-right text-ink">{pct(r.baseOdds)}</td>
+                      <td className="py-2 pl-2 text-right text-muted">{r.highLabel}: <span className="font-semibold text-ink">{pct(r.highOdds)}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
       <section className={CARD}>
         <h2 className="type-card-title mb-2 text-ink">Where this starts</h2>
         <dl className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -413,7 +633,7 @@ const FirePage: React.FC = () => {
           </div>
         </dl>
         <p className="type-caption mt-4 text-muted">
-          Each of 1,500 possible futures draws a random return every month around the real return you set. Everything is in today&apos;s money. Modeled odds are uncertain. The 25× target assumes a 4% withdrawal rate after pension income begins. The simulation ignores tax and assumes steady saving and spending.
+          Reproducible seeded simulation (seed {FIRE_DEFAULTS.seed}, 1,500 paths) drawing monthly log returns around real return. Modeled odds and ending balances are hypothetical projections, never cash or guaranteed income. The 25× target assumes a 4% withdrawal rate net of pension income. {effectiveTaxRate > 0 ? `Configured ${Math.round(effectiveTaxRate * 100)}% withdrawal tax applied.` : 'Tax is 0% unless explicitly configured above.'}
         </p>
       </section>
     </div>

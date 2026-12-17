@@ -299,7 +299,71 @@ export type EnableBankingLinkPayload =
   | { linkedAccountId: string; syncStartDate: string }
   | { newAccount: Omit<Account, 'id'>; syncStartDate: string };
 
+export type SpendingAllowanceMode = 'manual' | 'auto';
+export type AllowanceCarryPolicy = 'none' | 'carry-unused';
+
+export interface AllowanceAccountAllocation {
+  accountId: string;
+  amount: number;
+}
+
+export interface AllowanceSeasonalAmount {
+  id: string;
+  fromDate: string;
+  toDate: string;
+  amount: number;
+  label?: string;
+}
+
+export interface SpendingAllowanceConfig {
+  kind: 'allowance';
+  mode: SpendingAllowanceMode;
+  accountAllocations?: AllowanceAccountAllocation[];
+  eligibleAccountIds?: string[];
+  eligibleCategories?: string[];
+  excludedTransactionIds?: string[];
+  carryPolicy?: AllowanceCarryPolicy;
+  /** Optional auto-reconciliation setting to also deduct same-currency pending authorizations. */
+  includePendingInAuto?: boolean;
+  seasonalAmounts?: AllowanceSeasonalAmount[];
+  originBudgetCategory?: string;
+}
+
+export type ScheduledIncomeKind = 'salary' | 'bonus' | 'holiday-pay' | 'additional-salary' | 'benefit' | 'reimbursement' | 'rent' | 'refund' | 'dividend' | 'sale-proceeds' | 'credited-interest';
+export interface ScheduledIncomeDetails {
+  kind?: ScheduledIncomeKind;
+  conditional?: boolean;
+}
+
+export interface SubscriptionPriceRevision {
+  id: string;
+  effectiveDate: string;
+  amount: number;
+  status: 'confirmed' | 'estimated';
+  note?: string;
+}
+
+export interface SubscriptionLifecycleDetails {
+  cancellationDeadline?: string;
+  accessEndsOn?: string;
+  noticeDays?: number;
+  billingTerm?: 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'custom';
+  prepaidNonRefundable?: boolean;
+  priceHistory?: SubscriptionPriceRevision[];
+}
+
 export interface RecurringTransaction {
+  /** Evidence for an existing occurrence when its explicitly linked booked receipt disappears. */
+  deletedReceiptIds?: Record<string, string>;
+  /** Original native amounts of explicitly linked receipts that were reduced, by date and ledger ID. */
+  reducedReceiptAmounts?: Record<string, Record<string, number>>;
+  /** Keep this scheduled payment out of automatic date suggestions. */
+  fixedPaymentDate?: boolean;
+  incomeDetails?: ScheduledIncomeDetails;
+  /** Optional subscription lifecycle metadata & effective-dated price revisions (P4-07, A61, A62). */
+  subscriptionDetails?: SubscriptionLifecycleDetails;
+  /** Optional explicit spending allowance semantics (P3-03 / P3-04). */
+  spendingAllowance?: SpendingAllowanceConfig;
   id: string;
   accountId: string; // from account for transfers
   toAccountId?: string; // to account for transfers
@@ -316,6 +380,7 @@ export interface RecurringTransaction {
   nextDueDate: string;
   dueDateOfMonth?: number; // Day of month (1-31) for monthly/yearly recurrences
   weekendAdjustment: WeekendAdjustment;
+  nonBusinessDates?: string[]; // Additional user-configured closure dates for expected payments.
   isSynthetic?: boolean;
   /** The day you paused it. A paused item leaves totals and forecasts until you resume it (D-093). */
   pausedAt?: string;
@@ -356,6 +421,8 @@ export interface RecurringTransactionOverride {
   suppressed?: boolean;
   /** Marked resolved by hand, without a ledger transaction. No cash movement is created. */
   manualResolution?: boolean;
+  /** Manually closed spending-allowance period without carry-forward debt (P3-03/P3-04). */
+  closedPeriod?: boolean;
   reason?: string;
   /** Increases on every write; a stale write or undo with an older revision is a conflict. */
   revision?: number;
@@ -553,11 +620,57 @@ export type GoalType = 'one-time' | 'recurring';
 
 export type GoalCategory = 'savings' | 'expense' | 'income';
 
+export type GoalKind =
+  | 'virtual-reserve'
+  | 'transfer'
+  | 'expense-milestone'
+  | 'expected-income'
+  | 'investment'
+  | 'debt-reduction'
+  | 'ongoing'
+  | 'project';
+
+export type GoalPriority = 'mandatory' | 'protected' | 'flexible';
+
+export interface GoalFundingSource {
+  accountId: string;
+  /** Share of each contribution sourced from this account (0-100). */
+  sharePct?: number;
+  /** Optional explicit contribution cap/amount per period from this account. */
+  amount?: number;
+}
+
+export interface GoalSourceLink {
+  kind: 'bill' | 'invoice' | 'trip' | 'recurring';
+  id: string;
+  label?: string;
+}
+
+export interface GoalMilestone {
+  id: string;
+  name: string;
+  kind: 'deposit' | 'installment' | 'final-payment' | 'income';
+  amount: number;
+  date: string;
+  accountId?: string;
+  currency?: Currency;
+  priority?: GoalPriority;
+  sourceLink?: GoalSourceLink;
+  paid?: boolean;
+  paidTransactionId?: string;
+}
+
 export type GoalProjectionStatus = 'on-track' | 'at-risk' | 'off-track';
 
 export interface GoalProjection {
   projectedDate: string;
   status: GoalProjectionStatus;
+}
+
+export interface GoalContributionLink {
+  transactionId: string;
+  /** Part of the saved manual baseline explicitly attributed to this receipt. */
+  manualOverlap: number;
 }
 
 export interface FinancialGoal {
@@ -567,7 +680,8 @@ export interface FinancialGoal {
   goalCategory?: GoalCategory;
   transactionType: 'income' | 'expense';
   amount: number; // This is the TARGET amount
-  currentAmount: number; // This is the current saved amount
+  currentAmount: number; // Manual progress baseline, before explicit booked contribution reconciliation.
+  bookedContributions?: GoalContributionLink[];
   currency: Currency;
   parentId?: string;
   isBucket?: boolean;
@@ -584,6 +698,28 @@ export interface FinancialGoal {
   dueDateOfMonth?: number;
   completed?: boolean;
   disabled?: boolean;
+  /** Explicit Goal 3.0 lifecycle classification (P4-01). Legacy records derive a display kind without altering semantics. */
+  goalKind?: GoalKind;
+  /** Priority used for reserve allocation and funding optimization (mandatory > protected > flexible). */
+  priority?: GoalPriority;
+  /** Explicitly earmarks funded savings as a virtual account reserve without moving bank cash (P4-01/P4-03). */
+  isVirtualReserve?: boolean;
+  /** Account whose cash balance holds this virtual reserve (defaults to destinationAccountId or paymentAccountId). */
+  reserveAccountId?: string;
+  /** Marks this reserve as part of the user's emergency cushion (for global cushion overlap checks). */
+  isEmergencyCushion?: boolean;
+  /** Multiple funding accounts for contributions/sinking funds (P4-03). */
+  fundingSources?: GoalFundingSource[];
+  /** Links to external planning obligations (bills, invoices, trips, recurring series) so milestones never double-count. */
+  sourceLinks?: GoalSourceLink[];
+  /** Booked expense ledger transaction IDs that consumed/settled a reserved expense goal (A52). */
+  expenseTransactionIds?: string[];
+  /** Explicit manual expense settled override when a reserved expense has been spent. */
+  expenseSettledAmount?: number;
+  /** Project milestones for phased or multi-date project goals (P4-04). */
+  milestones?: GoalMilestone[];
+  /** User notes on the goal. */
+  notes?: string;
   // For UI display, calculated dynamically
   projection?: GoalProjection;
 }
@@ -603,6 +739,12 @@ export interface Budget {
   amount: number;
   period: 'monthly'; // For now, only monthly
   currency: Currency;
+  /** Optional month-specific target overrides keyed by month number '1'..'12' (P3-02). */
+  seasonalAmounts?: Record<string, number>;
+  /** Optional analytics tag distinguishing essential vs discretionary spending limits (P3-02). */
+  classification?: 'essential' | 'discretionary';
+  /** Optional per-budget rollover of unused/overspent delta from previous month (P3-02). */
+  rollover?: boolean;
 }
 
 export interface BudgetSuggestion {
@@ -817,6 +959,8 @@ export interface AppPreferences {
   dismissedBillNotifications?: string[];
   /** Insight card ids you dismissed on the Overview (utils/insightsModel.ts). */
   dismissedInsights?: string[];
+  /** Dismissed historical spending-allowance suggestions (P3-05). */
+  dismissedAllowanceSuggestions?: string[];
   /** A66: rule suggestions you dismissed on Rules (suggestion ids are built from the evidence, so new evidence shows again). */
   dismissedRuleSuggestions?: string[];
   /** AT-802: Data checks you dismissed on All accounts (ids come from the evidence). */
@@ -869,6 +1013,22 @@ export interface AppPreferences {
   dashboardHiddenWidgets?: Record<string, string[]>;
   /** Held back from Safe to spend, in EUR. */
   safeToSpendCushion?: number;
+  /** Financial Action Center (P7-01) user dismissals: issueKey -> ISO timestamp when dismissed. */
+  actionIssueDismissals?: Record<string, string>;
+  /** Financial Action Center (P7-01) user snoozes: issueKey -> wake YYYY-MM-DD date. */
+  actionIssueSnoozes?: Record<string, string>;
+  /** Optional recurring planning workflow configurations (P7-02). */
+  recurringWorkflows?: RecurringWorkflowConfig[];
+  /** Completion history for recurring planning workflows (P7-02). */
+  workflowCompletionHistory?: WorkflowCompletionRecord[];
+  /** Privacy default for workflow/action notifications: false (no monetary amounts in banners by default, P7-02). */
+  actionNotificationShowAmounts?: boolean;
+  /** Immutable, versioned as-of forecast snapshots (P7-03). */
+  forecastSnapshots?: ForecastSnapshot[];
+  /** Explicit auto-snapshot cadence and retention configuration (P7-03). */
+  forecastSnapshotConfig?: ForecastSnapshotConfig;
+  /** How goal virtual reserves combine with global `safeToSpendCushion`: stack both or avoid double-counting emergency overlap. */
+  goalReserveCushionPolicy?: 'stack' | 'overlap';
   /** Account-level flag (kept with the data, not the browser) so onboarding does not reappear on a new device. */
   onboardingCompleted?: boolean;
   /** Savings sprints the user started; synced across devices. */
@@ -887,9 +1047,16 @@ export interface AppPreferences {
 }
 
 // New types for Bills & Payments
-export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
+export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled' | 'waived';
 
 export interface BillPayment {
+  /** Keep this scheduled payment out of automatic date suggestions. */
+  fixedPaymentDate?: boolean;
+  incomeDetails?: ScheduledIncomeDetails;
+  /** Derived legacy tax amount whose currency has not been confirmed. */
+  currencyUnverified?: boolean;
+  /** Display history for a linked ledger payment that stopped covering this bill. */
+  reopeningReason?: 'deleted' | 'reversed' | 'coverage-reduced';
   id: string;
   description: string;
   amount: number; // positive for deposit, negative for payment
@@ -900,8 +1067,11 @@ export interface BillPayment {
   status: BillPaymentStatus;
   resolvedDate?: string;
   linkedTransactionId?: string;
+  /** Further payments that settle this bill with the first (P2-03, A28). */
+  linkedTransactionIds?: string[];
   accountId?: string; // The account it was paid from/to
   toAccountId?: string; // Destination account when type === 'transfer'
+  tripId?: string; // Explicit one-time payment created from Trips.
   warrantId?: string;
   merchant?: string;
   category?: string;
@@ -945,9 +1115,11 @@ export interface InvoiceItem {
   total: number;
 }
 
-export type PaymentTermStatus = 'pending' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled';
+export type PaymentTermStatus = 'pending' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled' | 'waived';
 
 export interface PaymentTerm {
+  /** Native currency for warrant-tax terms. Older terms may have no recorded currency. */
+  currency?: Currency;
   id: string;
   label: string; // e.g. "Deposit", "Completion"
   percentage: number; // % of total
@@ -958,6 +1130,8 @@ export interface PaymentTerm {
   accountId?: string;
   resolvedDate?: string;
   linkedTransactionId?: string;
+  linkedTransactionIds?: string[]; // Additional booked installments for a warrant tax term.
+  reopeningReason?: BillPayment['reopeningReason'];
 }
 
 export interface Invoice {
@@ -1049,6 +1223,60 @@ export interface CleanupProposal {
   changes: CleanupChange[];
 }
 
+export type ForecastScenarioChangeKind =
+  | 'income-shift'
+  | 'add-event'
+  | 'defer-bill'
+  | 'override-bill-amount'
+  | 'suppress-bill'
+  | 'adjust-allowance'
+  | 'toggle-goal'
+  | 'pause-series';
+
+export interface ForecastScenarioChange {
+  id: string;
+  kind: ForecastScenarioChangeKind;
+  label: string;
+  targetId?: string;
+  accountId?: string;
+  amount?: number;
+  date?: string;
+  endDate?: string;
+  cadence?: 'one-time' | 'monthly';
+  pctDelta?: number;
+  delayDays?: number;
+  goalActive?: boolean;
+  /** Captured target revision/value at authoring time for conflict checks during apply (A73). */
+  snapshotValue?: string;
+}
+
+export interface ForecastScenarioAssumptions {
+  incomeChange: number;
+  excludeConditionalIncome?: boolean;
+  excludeSpendingAllowances?: boolean;
+  allowanceChange?: number;
+  marketReturn: number;
+  inflation: number;
+  creditedInterestOnly?: boolean;
+  fxShockPct?: number;
+  incomeDelayDays?: number;
+  extraMonthlyDebtCost?: number;
+}
+
+export interface ForecastScenario {
+  id: string;
+  name: string;
+  description?: string;
+  version: number;
+  baselineRevision: string;
+  createdAt: string;
+  updatedAt: string;
+  assumptions: ForecastScenarioAssumptions;
+  changes: ForecastScenarioChange[];
+  suppressDebtAccountIds?: string[];
+  isStressPreset?: boolean;
+}
+
 export interface FinancialData {
   accounts: Account[];
   transactions: Transaction[];
@@ -1068,6 +1296,7 @@ export interface FinancialData {
   expenseCategories: Category[];
   preferences: AppPreferences;
   billsAndPayments: BillPayment[];
+  forecastScenarios?: ForecastScenario[];
   accountOrder?: string[];
   tags?: Tag[];
   manualWarrantPrices?: Record<string, number | undefined>;
@@ -1098,6 +1327,80 @@ export interface Task {
   linkedEntityType?: 'goal' | 'bill' | 'account';
   linkedEntityId?: string;
   linkedEntityName?: string;
+  /** Optional reference to a deterministic Financial Action Center issue key (P7-01). Completing the task never marks the financial obligation settled (A79). */
+  sourceIssueKey?: string;
+}
+
+export type RecurringWorkflowTemplateId =
+  | 'monthly-review'
+  | 'annual-plan'
+  | 'tax-prep'
+  | 'insurance-renewal'
+  | 'subscription-review'
+  | 'loan-verification';
+
+export type RecurringWorkflowCadence = 'monthly' | 'quarterly' | 'semi-annual' | 'yearly';
+
+export interface RecurringWorkflowConfig {
+  id: RecurringWorkflowTemplateId;
+  title: string;
+  cadence: RecurringWorkflowCadence;
+  targetPage: Page;
+  enabled: boolean;
+  nextDueDate: string; // YYYY-MM-DD
+  lastCompletedAt?: string;
+}
+
+export interface WorkflowCompletionRecord {
+  id: string;
+  workflowId: RecurringWorkflowTemplateId;
+  completedDate: string; // YYYY-MM-DD
+  completedAt: string; // ISO timestamp
+  periodKey: string;
+}
+
+export type ForecastSnapshotCadence = 'off' | 'weekly' | 'monthly';
+
+export interface ForecastSnapshotConfig {
+  cadence: ForecastSnapshotCadence;
+  maxRetained: number;
+  lastAutoSnapshotDate?: string;
+}
+
+export interface ForecastSnapshot {
+  id: string;
+  version: number;
+  createdAt: string;
+  asOfDate: string;
+  targetEndDate: string;
+  horizonDays: number;
+  scopeAccountIds: string[];
+  currency: Currency;
+  scenarioId: string;
+  scenarioName: string;
+  modeLabel: string;
+  assumptions: {
+    incomeChange: number;
+    excludeConditionalIncome?: boolean;
+    excludeSpendingAllowances?: boolean;
+    allowanceChange?: number;
+    marketReturn: number;
+    inflation: number;
+    creditedInterestOnly?: boolean;
+  };
+  conversionRatesSnapshot: Record<string, number>;
+  baselineRevision: string;
+  openingCash: number;
+  projectedClosingCash: number;
+  projectedLowestCash: number;
+  projectedLowestDate: string;
+  committedInflows: number;
+  committedOutflows: number;
+  estimatedAllowancesTotal: number;
+  goalTransfersTotal: number;
+  eventCount: number;
+  sourceType: 'explicit' | 'scheduled';
+  immutable: true;
 }
 
 export interface Warrant {
@@ -1112,6 +1415,8 @@ export interface Warrant {
   taxType?: 'amount' | 'percentage';
   taxValue?: number;
   taxAmount?: number;
+  /** Verified denomination of the fixed tax amount. */
+  taxCurrency?: Currency;
   taxAccountId?: string;
   taxPayments?: PaymentTerm[];
 }
@@ -1140,6 +1445,16 @@ export interface ScraperConfig {
   options: ScraperOptions;
 }
 
+export interface DebtContractTerms {
+  effectiveRateChanges?: { effectiveMonth: number; newRate: number }[];
+  paymentHolidays?: number[];
+  balloonAmount?: number;
+  balloonMonth?: number;
+  earlyRepaymentFeePct?: number;
+  earlyRepaymentFeeFlat?: number;
+  payoffCutoffMonths?: number;
+}
+
 /** What you set yourself in the debt payoff planner: extra monthly payment, lump sum, active strategy, excluded debts, and rate/payment overrides. */
 export interface DebtPlanSettings {
   extra?: number;
@@ -1147,6 +1462,12 @@ export interface DebtPlanSettings {
   strategy?: 'avalanche' | 'snowball' | 'minimums';
   excludedIds?: string[];
   overrides?: Record<string, { rate?: number; payment?: number }>;
+  /** Optional Phase 6 contract & advanced strategy preferences (strictly additive). */
+  fundingAccountId?: string;
+  periodicLumpAmount?: number;
+  periodicLumpEveryMonths?: number;
+  targetPayoffMonths?: number;
+  contracts?: Record<string, DebtContractTerms>;
 }
 
 export interface ScheduledPayment {

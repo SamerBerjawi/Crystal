@@ -4,11 +4,13 @@ import { toast } from 'sonner';
 import type { Account, Currency, HoldingSummary, InvestmentSubType, InvestmentTransaction, PaymentTerm, Transaction, Warrant } from '../types';
 import { CURRENCY_OPTIONS } from '../constants';
 import { convertCurrency, formatCurrency, toLocalISOString, getMainCurrency } from '../utils';
+import { isArchivedPaymentTermStatus, warrantTaxScheduleTotals, warrantTaxTermsForSave } from '../utils/forecastModel';
 import { parseAmountInput } from '../utils/scheduleModel';
 import { usePreferencesContext } from '../contexts/DomainProviders';
 import { useDebounce } from '../hooks/useDebounce';
 import { fetchSymbolMetadata, searchSymbols, type SymbolMetadata } from '../src/services/twelveDataService';
 import { Button, IconButton } from './ui/Actions';
+import { Amount } from './ui/Money';
 import { AmountInput, DateInput, Switch, TextInput } from './ui/Fields';
 import { ConfirmDialog, SidePanel } from './ui/Overlays';
 import { Select, type PickerOption } from './ui/Pickers';
@@ -85,6 +87,7 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
     grantPrice: warrantToEdit ? String(warrantToEdit.grantPrice) : '10.00',
     taxType: warrantToEdit?.taxType ?? ('percentage' as 'amount' | 'percentage'),
     taxValue: String(warrantToEdit?.taxValue ?? 0),
+    taxCurrency: warrantToEdit ? warrantToEdit.taxCurrency ?? '' : getMainCurrency(),
     taxAccountId: defaultTaxAccountId,
   });
   const [draft, setDraft] = useState(initial.current);
@@ -142,8 +145,19 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
   const total = num(draft.quantity) * num(draft.price);
   const grantCurrency = warrantToEdit?.grantCurrency ?? (warrantToEdit ? configs[warrantToEdit.isin]?.currency ?? 'EUR' : getMainCurrency());
   const grantTotal = num(draft.grantQuantity) * num(draft.grantPrice);
-  const taxAmount = draft.taxType === 'percentage' ? (grantTotal * num(draft.taxValue)) / 100 : num(draft.taxValue);
-  const taxLeft = taxAmount - taxPayments.reduce((sum, payment) => sum + payment.amount, 0);
+  const taxInputsChanged = draft.taxType !== initial.current.taxType || draft.taxValue !== initial.current.taxValue
+    || (draft.taxType === 'percentage' && (draft.grantQuantity !== initial.current.grantQuantity || draft.grantPrice !== initial.current.grantPrice));
+  const calculatedTax = draft.taxType === 'percentage' ? (grantTotal * num(draft.taxValue)) / 100 : num(draft.taxValue);
+  const taxAmount = !taxInputsChanged && warrantToEdit?.taxAmount !== undefined ? warrantToEdit.taxAmount : calculatedTax;
+  const taxCurrency = draft.taxType === 'amount' ? draft.taxCurrency || undefined :
+    warrantToEdit ? warrantToEdit.grantCurrency : grantCurrency;
+  const resolvedTaxAccountId = draft.taxAccountId || undefined;
+  const resolvedTaxPayments = warrantTaxTermsForSave(
+    taxPayments, warrantToEdit?.taxPayments?.map(term => term.id) ?? [], cashAccounts, resolvedTaxAccountId,
+  );
+  const { remaining: taxLeft, subtotals, unverifiedCount } = warrantTaxScheduleTotals(resolvedTaxPayments, taxAmount, taxCurrency);
+  const proposedAmount = cashAccounts.find(account => account.id === resolvedTaxAccountId)?.currency === taxCurrency
+    ? Math.max(0, taxLeft ?? 0) : 0;
 
   const save = (data: unknown, cashTx?: Omit<Transaction, 'id'>, newAccount?: Omit<Account, 'id'>, isGrant = false) => {
     if (isGrant && onSaveGrant) onSaveGrant(data as Omit<Warrant, 'id'>);
@@ -208,18 +222,16 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
       toast.error('Enter a quantity and a grant price');
       return;
     }
-    if (taxPayments.length > 0 && Math.abs(taxLeft) >= 0.01) {
-      toast.error(`Tax instalments are ${formatCurrency(Math.abs(taxLeft), getMainCurrency())} ${taxLeft > 0 ? 'short' : 'over'}`);
+    if (taxPayments.length > 0 && taxLeft !== undefined && Math.abs(taxLeft) >= 0.01) {
+      toast.error(`Tax instalments are ${formatCurrency(Math.abs(taxLeft), taxCurrency)} ${taxLeft > 0 ? 'short' : 'over'}`);
       return;
     }
-    const resolvedTaxAccountId = draft.taxAccountId || undefined;
-    const resolvedTaxPayments = taxPayments.map(tp => ({
-      ...tp,
-      accountId: tp.accountId || resolvedTaxAccountId,
-    }));
     save({
-      id: warrantToEdit?.id, isin, name: draft.grantName.trim() || isin, grantDate: draft.grantDate, quantity: num(draft.grantQuantity), grantPrice: num(draft.grantPrice), grantCurrency,
-      taxType: draft.taxType, taxValue: num(draft.taxValue), taxAmount, taxAccountId: resolvedTaxAccountId, taxPayments: resolvedTaxPayments,
+      id: warrantToEdit?.id, isin, name: draft.grantName.trim() || isin, grantDate: draft.grantDate, quantity: num(draft.grantQuantity), grantPrice: num(draft.grantPrice), grantCurrency: warrantToEdit ? warrantToEdit.grantCurrency : grantCurrency,
+      taxType: warrantToEdit && !taxInputsChanged ? warrantToEdit.taxType : draft.taxType,
+      taxValue: warrantToEdit && !taxInputsChanged ? warrantToEdit.taxValue : num(draft.taxValue),
+      taxAmount, taxCurrency: draft.taxType === 'amount' ? taxCurrency : undefined,
+      taxAccountId: resolvedTaxAccountId, taxPayments: resolvedTaxPayments,
     }, undefined, undefined, true);
   };
 
@@ -372,7 +384,9 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
                 <p className="type-label mb-1.5 text-ink">Tax</p>
                 <SmoothTab fullWidth className="w-full" items={TAX_TYPES} value={draft.taxType} onChange={taxType => update({ taxType: taxType as 'amount' | 'percentage' })} label="Tax calculation type" />
               </div>
-              <TextInput label={draft.taxType === 'percentage' ? 'Tax rate (%)' : 'Tax amount'} inputMode="decimal" value={draft.taxValue} onChange={taxValue => update({ taxValue })} help={`Tax comes to ${formatCurrency(taxAmount, getMainCurrency())}.`} />
+              <TextInput label={draft.taxType === 'percentage' ? 'Tax rate (%)' : 'Tax amount'} inputMode="decimal" value={draft.taxValue} onChange={taxValue => update({ taxValue })} help={taxCurrency ? `Tax comes to ${formatCurrency(taxAmount, taxCurrency)}.` : `Tax comes to ${taxAmount.toLocaleString()} in an unverified currency.`} />
+              {draft.taxType === 'amount' && <Select label="Tax currency" options={CURRENCIES} value={draft.taxCurrency}
+                placeholder="Unverified currency" onChange={taxCurrency => update({ taxCurrency })} />}
               {cashAccounts.length > 0 && (
                 <Select
                   label="Pay tax from"
@@ -390,47 +404,72 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
               <section aria-label="Tax instalments" className="space-y-3 rounded-[var(--radius-lg)] bg-inset p-4">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="type-label text-ink">Instalments</h3>
-                  <Button variant="secondary" size="sm" icon="add-01" onPress={() => setTaxPayments(items => [...items, { id: uuidv4(), label: `Tax payment ${items.length + 1}`, percentage: 0, amount: taxLeft > 0 ? taxLeft : 0, dueDate: today, status: 'pending', accountId: draft.taxAccountId || undefined }])}>Add</Button>
+                  <Button variant="secondary" size="sm" icon="add-01" onPress={() => setTaxPayments(items => [...items, { id: uuidv4(), label: `Tax payment ${items.length + 1}`, percentage: 0, amount: proposedAmount, dueDate: today, status: 'pending', accountId: draft.taxAccountId || undefined }])}>Add</Button>
                 </div>
-                {taxPayments.map(payment => (
-                  <div key={payment.id} className="space-y-2 border-t border-line pt-3">
-                    <div className="flex items-end gap-1">
-                      <TextInput className="min-w-0 flex-1" label="Name" value={payment.label} onChange={label => updatePayment(payment.id, { label })} />
-                      <IconButton icon="delete-02" label={`Remove ${payment.label}`} onPress={() => setTaxPayments(items => items.filter(item => item.id !== payment.id))} />
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <AmountInput label="Amount" currency={getMainCurrency()} value={String(payment.amount)} onChange={value => updatePayment(payment.id, { amount: num(value) })} />
-                      <DateInput label="Due" value={payment.dueDate} onChange={dueDate => updatePayment(payment.id, { dueDate })} />
-                    </div>
-                    {cashAccounts.length > 0 && (
+                {taxPayments.map(payment => {
+                  const accountCurrency = cashAccounts.find(account => account.id === (payment.accountId || draft.taxAccountId))?.currency;
+                  const legacy = !payment.currency && warrantToEdit?.taxPayments?.some(term => term.id === payment.id);
+                  return (
+                    <div key={payment.id} className="space-y-2 border-t border-line pt-3">
+                      <div className="flex items-end gap-1">
+                        <TextInput className="min-w-0 flex-1" label="Name" value={payment.label} onChange={label => updatePayment(payment.id, { label })} />
+                        <IconButton icon="delete-02" label={`Remove ${payment.label}`} onPress={() => setTaxPayments(items => items.filter(item => item.id !== payment.id))} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <AmountInput label="Amount" currency={payment.currency ?? accountCurrency ?? getMainCurrency()} value={String(payment.amount)} onChange={value => updatePayment(payment.id, { amount: num(value) })} />
+                        <DateInput label="Due" value={payment.dueDate} onChange={dueDate => updatePayment(payment.id, { dueDate })} />
+                      </div>
+                      {legacy && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="type-caption text-muted">Unverified currency</p>
+                          {accountCurrency && <Button variant="secondary" size="sm" onPress={() => updatePayment(payment.id, { currency: accountCurrency })}>
+                            Confirm {accountCurrency}
+                          </Button>}
+                        </div>
+                      )}
+                      {cashAccounts.length > 0 && (
+                        <Select
+                          label="Account"
+                          options={cashAccountOptions(payment.accountId || draft.taxAccountId)}
+                          value={payment.accountId || draft.taxAccountId}
+                          onChange={accountId => updatePayment(payment.id, { accountId })}
+                        />
+                      )}
                       <Select
-                        label="Account"
-                        options={cashAccountOptions(payment.accountId || draft.taxAccountId)}
-                        value={payment.accountId || draft.taxAccountId}
-                        onChange={accountId => updatePayment(payment.id, { accountId })}
+                        label="Status"
+                        options={[
+                          { id: 'pending', label: 'Pending' },
+                          { id: 'partial', label: 'Partially settled' },
+                          { id: 'paid', label: 'Paid' },
+                          { id: 'withheld', label: 'Withheld from income' },
+                          { id: 'expired', label: 'Expired' },
+                          { id: 'cancelled', label: 'Cancelled' },
+                          { id: 'waived', label: 'Waived' },
+                        ]}
+                        value={payment.status}
+                        onChange={status => updatePayment(payment.id, {
+                          status: status as PaymentTerm['status'],
+                          resolvedDate: (status === 'paid' || isArchivedPaymentTermStatus(status as PaymentTerm['status']))
+                            ? (payment.resolvedDate || today)
+                            : undefined,
+                        })}
                       />
+                    </div>
+                  );
+                })}
+                {taxPayments.length > 0 && (
+                  <div className="type-caption space-y-1 text-muted">
+                    {taxLeft !== undefined ? (
+                      <p>{Math.abs(taxLeft) < 0.01 ? 'Instalments match the tax.' : `${formatCurrency(Math.abs(taxLeft), taxCurrency)} ${taxLeft > 0 ? 'still to schedule' : 'too much scheduled'}.`}</p>
+                    ) : (
+                      <>
+                        <p>To compare with the grant tax, all instalments need the same verified currency as the tax.</p>
+                        {subtotals.map(([currency, amount]) => <p key={currency}>{currency} subtotal <Amount value={amount} currency={currency} /></p>)}
+                        {unverifiedCount > 0 && <p>Unverified instalments: {unverifiedCount}</p>}
+                      </>
                     )}
-                    <Select
-                      label="Status"
-                      options={[
-                        { id: 'pending', label: 'Pending' },
-                        { id: 'partial', label: 'Partially settled' },
-                        { id: 'paid', label: 'Paid' },
-                        { id: 'withheld', label: 'Withheld from income' },
-                        { id: 'expired', label: 'Expired' },
-                        { id: 'cancelled', label: 'Cancelled' },
-                      ]}
-                      value={payment.status}
-                      onChange={status => updatePayment(payment.id, {
-                        status: status as PaymentTerm['status'],
-                        resolvedDate: (status === 'paid' || status === 'withheld' || status === 'expired' || status === 'cancelled')
-                          ? (payment.resolvedDate || today)
-                          : undefined,
-                      })}
-                    />
                   </div>
-                ))}
-                {taxPayments.length > 0 && <p className="type-caption text-muted">{Math.abs(taxLeft) < 0.01 ? 'Instalments match the tax.' : `${formatCurrency(Math.abs(taxLeft), getMainCurrency())} ${taxLeft > 0 ? 'still to schedule' : 'too much scheduled'}.`}</p>}
+                )}
               </section>
             </>
           )}

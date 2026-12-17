@@ -10,6 +10,7 @@ import {
   estimateSerializedBytes,
   hasMaterialFinancialData,
   resolveConflictWithAuthoritativeFetch,
+  shouldApplyRemoteRevision,
 } from '../utils/persistenceSync';
 
 /**
@@ -73,6 +74,7 @@ const createRequestId = (): string => {
 
 interface UseFinancialPersistenceParams {
   isAuthenticated: boolean;
+  isLocked: boolean;
   isDemoMode: boolean;
   isDataLoaded: boolean;
   isDevEnvironment: boolean;
@@ -90,6 +92,7 @@ interface UseFinancialPersistenceParams {
 
 export function useFinancialPersistence({
   isAuthenticated,
+  isLocked,
   isDemoMode,
   isDataLoaded,
   isDevEnvironment,
@@ -121,6 +124,45 @@ export function useFinancialPersistence({
     (data: FinancialData) => PERSISTED_SLICE_KEYS.filter(key => data[key] !== savedSlicesRef.current[key]),
     [savedSlicesRef],
   );
+
+  useEffect(() => {
+    if (!isAuthenticated || isLocked || isDemoMode || !isDataLoaded) return;
+    let pending: AbortController | undefined;
+    const hasLocalChanges = () => baselinePendingRef.current || restoreInProgressRef.current
+      || saveInFlightRef.current || getDirtyKeys(latestDataRef.current).length > 0;
+    const refresh = async () => {
+      if (pending || document.visibilityState !== 'visible' || hasLocalChanges()) return;
+      const requestedAt = lastUpdatedAtRef.current;
+      const dirtyVersion = dirtyVersionRef.current;
+      const request = new AbortController();
+      pending = request;
+      try {
+        const response = await authorizedFetch('/api/data', { signal: request.signal, cache: 'no-store' });
+        if (!response.ok) return;
+        const remote = await response.json() as FinancialData | null;
+        if (remote && !request.signal.aborted && shouldApplyRemoteRevision({
+          requestedAt,
+          currentRevision: lastUpdatedAtRef.current,
+          remoteRevision: remote.lastUpdatedAt,
+          hasLocalChanges: dirtyVersionRef.current !== dirtyVersion || hasLocalChanges(),
+        })) {
+          loadAllFinancialData(remote, { skipNextSave: true });
+        }
+      } catch {
+        // Keep the current snapshot when the refresh is interrupted or offline.
+      } finally {
+        pending = undefined;
+      }
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      pending?.abort();
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [authorizedFetch, baselinePendingRef, getDirtyKeys, isAuthenticated, isDataLoaded, isDemoMode, isLocked,
+    lastUpdatedAtRef, latestDataRef, loadAllFinancialData, restoreInProgressRef]);
 
   const markSliceDirty = useCallback((_slice?: keyof FinancialData) => {
     if (restoreInProgressRef.current) return;

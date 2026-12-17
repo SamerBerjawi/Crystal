@@ -5,12 +5,14 @@ import { accountHasCard, computeAccountDisplayBalance, isMealVoucherAccount, top
 import { computeOperatingAccountMetrics, computeSavingsAccountMetrics, isSavingsInterestTransaction, plannedInterestDraft } from '../../utils/accountDetailModel';
 import { dailyBalanceHistory, isoMonth, lastMonths, monthLabel, monthlyBalanceHistory, monthlyFlows, splitByLabel, statementPeriodFor } from '../../utils/accountPagesModel';
 import { transferPartners } from '../../utils/accountLinks';
-import { liveSeries } from '../../utils/scheduleModel';
+import { liveSeries, type Occurrence } from '../../utils/scheduleModel';
 import { mergeWarrantTaxBills } from '../../utils/forecastModel';
-import { useAccountsContext, usePreferencesSelector, useWarrantsContext } from '../../contexts/DomainProviders';
+import { useAccountsContext, useInvoicesContext, usePreferencesSelector, useWarrantsContext } from '../../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext } from '../../contexts/FinancialDataContext';
 import { useInsightsView } from '../../contexts/InsightsViewContext';
 import CardFace from '../CardFace';
+import EventDetailSheet from '../EventDetailSheet';
+import RecurringOverrideModal from '../RecurringOverrideModal';
 import RecurringTransactionModal from '../RecurringTransactionModal';
 import { MerchantLogo } from '../EntityIcon';
 import { Row } from '../ui/Display';
@@ -69,7 +71,7 @@ const Runway: React.FC<{ account: Account; todayBalance: number; amounts: { date
       .sort((a, b) => Math.abs(b.own) - Math.abs(a.own))
       .slice(0, 8)
       .map(event => ({ date: parseLocalDate(event.date), title: event.description, description: `${event.own > 0 ? '+' : ''}${Math.round(event.own)} ${account.currency}`, color: event.own > 0 ? 'var(--money-in)' : 'var(--money-out)' }));
-    if (projection.lowest && projection.lowest.value < todayBalance) pins.push({ date: parseLocalDate(projection.lowest.date), title: 'Lowest point ahead', description: `${Math.round(projection.lowest.value)} ${account.currency}`, color: 'var(--amber)' });
+    if (!projection.missingRates.length && projection.lowest && projection.lowest.value < todayBalance) pins.push({ date: parseLocalDate(projection.lowest.date), title: 'Lowest point ahead', description: `${Math.round(projection.lowest.value)} ${account.currency}`, color: 'var(--amber)' });
     return { points: all, todayIndex: history.length - 1, markers: pins };
   }, [todayBalance, amounts, projection, account.currency]);
   return (
@@ -77,7 +79,7 @@ const Runway: React.FC<{ account: Account; todayBalance: number; amounts: { date
       {...tile}
       title="Cash runway"
       subtitle="The last 30 days, and the next 30 from your schedule, bills, cards, loans and goals"
-      action={projection.lowest ? <span className="type-caption text-right text-muted">Lowest ahead<br /><span className="type-figure-row text-ink"><Amount value={projection.lowest.value} currency={account.currency} tone="loss" /></span> {shortDay(projection.lowest.date)}</span> : undefined}
+      action={projection.missingRates.length ? <span className="type-caption text-attention-text">Missing rates for {projection.missingRates.join(', ')}</span> : projection.lowest ? <span className="type-caption text-right text-muted">Lowest ahead<br /><span className="type-figure-row text-ink"><Amount value={projection.lowest.value} currency={account.currency} tone="loss" /></span> {shortDay(projection.lowest.date)}</span> : undefined}
     >
       <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1">
@@ -98,6 +100,11 @@ const Runway: React.FC<{ account: Account; todayBalance: number; amounts: { date
 const ComingUp: React.FC<{ account: Account; todayBalance: number; onOpenAccount: (id: string) => void; accounts: Account[]; tile?: Tile }> = ({ account, todayBalance, onOpenAccount, accounts, tile }) => {
   const projection = useAccountProjection(account, todayBalance, 30);
   const items = projection.events.slice(0, 7);
+  const { recurringTransactionOverrides, saveRecurringOverride, deleteRecurringOverride } = useScheduleContext();
+  // A scheduled payment opens the shared event sheet (P2-02); a plain move still opens the other account.
+  const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
+  const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
+  const accountName = (id?: string) => (id ? accounts.find(item => item.id === id)?.name : undefined);
   return (
     <Section {...tile} title="Coming up" subtitle="Next 30 days">
       {items.length === 0 ? <p className="type-body text-muted">Nothing scheduled. Nice.</p> : (
@@ -113,12 +120,30 @@ const ComingUp: React.FC<{ account: Account; todayBalance: number; onOpenAccount
                   title={event.description}
                   context={`${shortDay(event.date)}${other ? ` · ${event.own < 0 ? 'to' : 'from'} ${other.name}` : ''}`}
                   trailing={<Amount value={event.own} currency={account.currency} tone="flow" />}
-                  onPress={other ? () => onOpenAccount(other.id) : undefined}
+                  onPress={event.occurrence ? () => setDetailItem(event.occurrence!) : other ? () => onOpenAccount(other.id) : undefined}
                 />
               </li>
             );
           })}
         </ul>
+      )}
+      {detailItem && (
+        <EventDetailSheet
+          occurrence={detailItem}
+          accountName={accountName}
+          onClose={() => setDetailItem(null)}
+          onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
+        />
+      )}
+      {overrideItem && (
+        <RecurringOverrideModal
+          occurrence={overrideItem}
+          accounts={accounts}
+          recurringTransactionOverrides={recurringTransactionOverrides}
+          onClose={() => setOverrideItem(null)}
+          onSave={saveRecurringOverride}
+          onDelete={deleteRecurringOverride}
+        />
       )}
     </Section>
   );
@@ -169,6 +194,7 @@ const TopMerchants: React.FC<{ account: Account; own: Transaction[]; tile?: Tile
 export const CheckingLayout: React.FC<AccountPanelProps> = props => {
   const { account } = props;
   const page = useAccountPage(account, props);
+  const { invoices } = useInvoicesContext();
   const { recurringTransactions: everySeries, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
   const { warrants } = useWarrantsContext();
   const { activeGoalIds } = useInsightsView();
@@ -178,11 +204,12 @@ export const CheckingLayout: React.FC<AccountPanelProps> = props => {
     showBalanceAdjustments: props.showBalanceAdjustments,
     recurringTransactions,
     recurringTransactionOverrides,
+    invoices,
     billsAndPayments: mergeWarrantTaxBills(billsAndPayments, warrants, [], page.accounts),
     financialGoals: page.goals,
     activeGoalIds,
     loanPaymentOverrides,
-  }), [account, page.accounts, page.transactions, page.conversionRates, props.showBalanceAdjustments, recurringTransactions, recurringTransactionOverrides, billsAndPayments, warrants, page.goals, activeGoalIds, loanPaymentOverrides]);
+  }), [account, page.accounts, page.transactions, page.conversionRates, props.showBalanceAdjustments, recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices, warrants, page.goals, activeGoalIds, loanPaymentOverrides]);
   const { change } = useBalanceChange(page.todayBalance, page.amounts, 30);
   const flows = useMemo(() => monthlyFlows(page.amounts, 12), [page.amounts]);
   const current = flows[flows.length - 1];
@@ -196,7 +223,9 @@ export const CheckingLayout: React.FC<AccountPanelProps> = props => {
       value={page.todayBalance}
       heroNote={<><Amount value={change} currency={account.currency} /> in the last 30 days</>}
       kpis={[
-        { label: 'Safe to spend', value: money(operating.safeToSpend, account), context: 'After the next 14 days' },
+        { label: 'Safe to spend',
+          value: operating.missingForecastRates.length ? 'Unavailable' : money(operating.safeToSpend, account),
+          context: operating.missingForecastRates.length ? `Missing rates for ${operating.missingForecastRates.join(', ')}` : 'After the next 14 days' },
         { label: 'In this month', value: money(current?.in ?? 0, account) },
         { label: 'Out this month', value: money(current?.out ?? 0, account) },
         { label: 'Monthly spending', value: money(operating.avgMonthlySpend, account), context: 'Average of 3 months' },

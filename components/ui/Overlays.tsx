@@ -74,6 +74,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({ isOpen, onClose, title
           className={cn('flex flex-col rounded-t-[var(--radius-2xl)] bg-solid shadow-lg', SHEET_HEIGHTS[current], className)}
         >
           <AriaDialog
+            aria-label={hideHeader ? title : undefined}
             render={domProps => <section {...domProps} aria-modal="true" />}
             className="flex min-h-0 flex-1 flex-col outline-none"
           >
@@ -190,6 +191,7 @@ export const ResponsiveOverlay: React.FC<ResponsiveOverlayProps> = ({ kind, isOp
           style={kind === 'side' || kind === 'dialog' ? { maxWidth: width } : undefined}
         >
           <AriaDialog
+            aria-label={hideHeader ? title : undefined}
             render={domProps => <section {...domProps} aria-modal="true" />}
             className="flex min-h-0 flex-1 flex-col outline-none"
           >
