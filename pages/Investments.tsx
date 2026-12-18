@@ -847,7 +847,7 @@ const Investments: React.FC<InvestmentsProps> = ({
                                     title={item.symbol}
                                     trigger={<IconButton icon="more-horizontal" label={`Actions for ${item.kindLabel.toLowerCase()} of ${item.symbol}`} tooltipPlacement="left" />}
                                     items={[
-                                      { id: 'open', label: 'Open holding', icon: 'view', onAction: () => setOpenSymbol(item.symbol) },
+                                      { id: 'open', label: 'Open holding', icon: 'view', onAction: () => handleOpenHolding(item.symbol) },
                                       { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => setTradeForm({ trade: item.trade, grant: item.grant }) },
                                       { id: 'delete', label: 'Delete', icon: 'delete-02', isDestructive: true, startsGroup: true, onAction: () => setActivityToDelete({ id: item.id, isGrant: !!item.grant, label: `${item.kindLabel.toLowerCase()} of ${item.symbol}` }) },
                                     ]}

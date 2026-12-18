@@ -194,7 +194,11 @@ export function useAppRouter(isAuthenticated: boolean, isDataLoaded: boolean) {
   const handleOpenHoldingDetail = useCallback((holdingSymbol: string) => {
     setViewingHoldingSymbol(holdingSymbol);
     setCurrentPageState('HoldingDetail');
-    navigateToPath(pageToPath('HoldingDetail', holdingSymbol), false);
+    const activeTab = typeof window !== 'undefined' && window.location.pathname.startsWith('/investments')
+      ? new URLSearchParams(window.location.search).get('tab')
+      : null;
+    const tabSuffix = activeTab ? `?tab=${encodeURIComponent(activeTab)}` : '';
+    navigateToPath(pageToPath('HoldingDetail', holdingSymbol) + tabSuffix, false);
   }, [navigateToPath]);
 
   // Account links use the stable id (ACC-11); a name is still accepted from older callers.
