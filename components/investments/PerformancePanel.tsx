@@ -23,11 +23,12 @@ const PerformancePanel: React.FC<{
   performance: Performance;
   currency: string;
   apiKey?: string;
+  yourHistory?: { date: string; price: number }[];
   onOpenHolding: (symbol: string) => void;
   twr?: TwrResult;
   risk?: FlowAdjustedRiskMetrics;
   attribution?: PortfolioAttributionBridge;
-}> = ({ performance, currency, apiKey, onOpenHolding, twr, risk, attribution }) => {
+}> = ({ performance, currency, apiKey, yourHistory, onOpenHolding, twr, risk, attribution }) => {
   const { portfolio, contributions, concentration, holdings } = performance;
   const xirrDiagnostics = evaluateRobustXirr(portfolio.flows);
   if (holdings.length === 0) return <EmptyState icon="chart-line-data-01" title="No trades to measure yet" description="Add buys and sales, and Crystal will work out what your investments earned each year." />;
@@ -114,7 +115,34 @@ const PerformancePanel: React.FC<{
         <p className="type-caption mt-3 text-muted">* Under {MIN_RELIABLE_DAYS} days of history, so the yearly rate is only a rough guide. Amounts use today's exchange rates, and prices are the ones you or the quote service last set.</p>
       </section>
 
-      <BenchmarkSection performance={performance} currency={currency} apiKey={apiKey} />
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+        <div className="min-w-0 lg:col-span-8">
+          <BenchmarkSection performance={performance} currency={currency} apiKey={apiKey} yourHistory={yourHistory} />
+        </div>
+        <section className={`${CARD} lg:col-span-4`} aria-label="Concentration">
+          <h2 className="type-card-title mb-1 text-ink">How spread out it is</h2>
+          {concentration.top ? (
+            <>
+              <p className="type-body text-ink">{LEVEL_TEXT[concentration.level]}</p>
+              <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div><dt className="type-caption text-muted">Largest holding</dt><dd className="type-figure-md text-ink">{pct(concentration.top.share, 0)}</dd><p className="type-caption text-muted">{concentration.top.symbol}</p></div>
+                <div><dt className="type-caption text-muted">Top three together</dt><dd className="type-figure-md text-ink">{pct(concentration.top3Share, 0)}</dd></div>
+                <div><dt className="type-caption text-muted">Works like</dt><dd className="type-figure-md text-ink">{concentration.effectiveHoldings.toFixed(1)}</dd><p className="type-caption text-muted">equal holdings</p></div>
+              </dl>
+              <h3 className="type-label mt-4 mb-2 text-muted">By currency</h3>
+              <ul className="space-y-2">
+                {concentration.currencies.map(c => (
+                  <li key={c.currency} className="grid grid-cols-[3.5rem_minmax(0,1fr)_3rem] items-center gap-3">
+                    <span className="type-body text-ink">{c.currency}</span>
+                    <span className="block h-2 overflow-hidden rounded-full bg-inset" aria-hidden><span className="block h-full rounded-full bg-primary" style={{ width: `${c.share * 100}%` }} /></span>
+                    <span className="type-caption text-right text-muted">{pct(c.share, 0)}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : <p className="type-body text-muted">Nothing held right now.</p>}
+        </section>
+      </div>
 
       {(risk || attribution) && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -154,30 +182,6 @@ const PerformancePanel: React.FC<{
           )}
         </div>
       )}
-
-      <section className={CARD} aria-label="Concentration">
-        <h2 className="type-card-title mb-1 text-ink">How spread out it is</h2>
-        {concentration.top ? (
-          <>
-            <p className="type-body text-ink">{LEVEL_TEXT[concentration.level]}</p>
-            <dl className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div><dt className="type-caption text-muted">Largest holding</dt><dd className="type-figure-md text-ink">{pct(concentration.top.share, 0)}</dd><p className="type-caption text-muted">{concentration.top.symbol}</p></div>
-              <div><dt className="type-caption text-muted">Top three together</dt><dd className="type-figure-md text-ink">{pct(concentration.top3Share, 0)}</dd></div>
-              <div><dt className="type-caption text-muted">Works like</dt><dd className="type-figure-md text-ink">{concentration.effectiveHoldings.toFixed(1)}</dd><p className="type-caption text-muted">equal holdings</p></div>
-            </dl>
-            <h3 className="type-label mt-4 mb-2 text-muted">By currency</h3>
-            <ul className="space-y-2">
-              {concentration.currencies.map(c => (
-                <li key={c.currency} className="grid grid-cols-[3.5rem_minmax(0,1fr)_3rem] items-center gap-3">
-                  <span className="type-body text-ink">{c.currency}</span>
-                  <span className="block h-2 overflow-hidden rounded-full bg-inset" aria-hidden><span className="block h-full rounded-full bg-primary" style={{ width: `${c.share * 100}%` }} /></span>
-                  <span className="type-caption text-right text-muted">{pct(c.share, 0)}</span>
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : <p className="type-body text-muted">Nothing held right now.</p>}
-      </section>
     </div>
   );
 };

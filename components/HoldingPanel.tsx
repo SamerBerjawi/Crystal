@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import type { Account, Currency, HoldingSummary, InvestmentTransaction, PriceHistoryEntry, Warrant } from '../types';
 import { convertCurrency, formatCurrency, parseLocalDate, toLocalISOString, getMainCurrency } from '../utils';
 import { CANDLE_MIN_POINTS, formatHoldingType } from '../utils/investments';
-import { replayInvestmentPositions } from '../utils/investmentEngine';
+import { replayInvestmentPositions, type AcquisitionLot, type DisposalRecord } from '../utils/investmentEngine';
+import { buildInvestmentActivityRows } from '../utils/investmentLedger';
 import { summarizeInvestmentIncome } from '../utils/investmentIncome';
 import { resolveQuoteOnDate } from '../utils/investmentValuations';
 import { curveNatural } from '@visx/curve';
@@ -92,13 +93,9 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, accounts,
     return dates[0];
   }, [trades, grants]);
 
-  const activity = useMemo(() => [
-    ...trades.map(trade => ({ id: trade.id, date: trade.date, label: trade.type?.toLowerCase() === 'buy' ? 'Buy' : 'Sell', quantity: trade.quantity, price: trade.price, tradeCurrency: trade.currency ?? 'EUR', onEdit: () => onEditTrade(trade) })),
-    ...grants.map(grant => ({ id: grant.id, date: grant.grantDate, label: 'Grant', quantity: grant.quantity, price: grant.grantPrice, tradeCurrency: grant.grantCurrency ?? currency, onEdit: () => onEditGrant(grant) })),
-  ].sort((a, b) => (a.date < b.date ? 1 : -1)), [trades, grants, currency, onEditTrade, onEditGrant]);
-
   const descendingLog = useMemo(() => [...priceLog].reverse(), [priceLog]);
   const todayIso = toLocalISOString(new Date());
+  const reportingCurrency = getMainCurrency();
   const quoteInfo = useMemo(() => resolveQuoteOnDate(priceLog, todayIso, { holdingCurrency: currency }), [priceLog, todayIso, currency]);
   const scopedAccounts = useMemo(() => accounts ?? (account ? [account] : []), [accounts, account]);
   const accountById = useMemo(() => new Map(scopedAccounts.map(a => [a.id, a])), [scopedAccounts]);
@@ -116,6 +113,128 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, accounts,
     () => positionReplay.positions.flatMap(p => p.lots.filter(l => l.remainingQuantity > 1e-8)),
     [positionReplay.positions]
   );
+
+  const mergedActivity = useMemo(() => {
+    const lotsByEventId = new Map<string, AcquisitionLot>();
+    for (const pos of positionReplay.positions) {
+      for (const lot of pos.lots) lotsByEventId.set(lot.sourceEventId, lot);
+    }
+    const disposalsByEventId = new Map<string, DisposalRecord>();
+    for (const disp of positionReplay.disposals) {
+      disposalsByEventId.set(disp.eventId, disp);
+    }
+
+    const activityRows = buildInvestmentActivityRows({
+      trades,
+      warrants: grants,
+      accounts: scopedAccounts,
+      today: todayIso,
+      unresolvedEvents: positionReplay.unresolvedEvents,
+      currencyOf: () => currency,
+    });
+
+    const matchedLotIds = new Set<string>();
+    const fmtQty = (q: number) => q.toLocaleString(undefined, { maximumFractionDigits: 6 });
+
+    type MergedActivityItem = {
+      id: string;
+      date: string;
+      kindLabel: string;
+      badgeTone: 'positive' | 'attention' | 'neutral' | 'negative';
+      statusLabel?: string;
+      statusTone?: 'attention' | 'negative' | 'neutral';
+      basisMissing?: boolean;
+      primaryText: React.ReactNode;
+      lotNote?: string;
+      totalAmount: number;
+      currency: Currency;
+      onEdit?: () => void;
+    };
+
+    const items: MergedActivityItem[] = activityRows.map(row => {
+      const lot = row.isGrant && row.grant
+        ? (lotsByEventId.get(`warrant:${row.grant.id}`) ?? lotsByEventId.get(row.grant.id))
+        : lotsByEventId.get(row.id);
+      if (lot) matchedLotIds.add(lot.id);
+      const disposal = disposalsByEventId.get(row.id);
+
+      let lotNote: string | undefined;
+      let basisMissing = false;
+      if (lot) {
+        if (!lot.basisKnown) basisMissing = true;
+        if (lot.remainingQuantity <= 1e-8) {
+          lotNote = 'Closed lot';
+        } else if (Math.abs(lot.remainingQuantity - lot.originalQuantity) < 1e-8) {
+          lotNote = 'Open FIFO lot';
+        } else {
+          lotNote = `${fmtQty(lot.remainingQuantity)} of ${fmtQty(lot.originalQuantity)} left (FIFO)`;
+        }
+      } else if (disposal) {
+        if (!disposal.basisComplete || disposal.gainReporting === null) {
+          basisMissing = true;
+          lotNote = 'FIFO basis incomplete';
+        } else {
+          const g = disposal.gainReporting;
+          lotNote = `FIFO ${g >= 0 ? '+' : '−'}${formatCurrency(Math.abs(g), reportingCurrency)}`;
+        }
+      }
+
+      const cashOnly = row.eventType === 'dividend' || row.eventType === 'interest' || row.eventType === 'fee' || row.eventType === 'withholding';
+      const badgeTone: MergedActivityItem['badgeTone'] =
+        row.eventType === 'sell' || row.eventType === 'fee' || row.eventType === 'transfer_out' || row.eventType === 'expiry'
+          ? 'attention'
+          : row.eventType === 'grant' || row.eventType === 'split' || row.eventType === 'reverse_split'
+            ? 'neutral'
+            : 'positive';
+
+      return {
+        id: row.id,
+        date: row.date,
+        kindLabel: row.kindLabel,
+        badgeTone,
+        statusLabel: row.status !== 'booked' ? row.status : undefined,
+        statusTone: row.status === 'unresolved' ? 'negative' : row.status === 'pending' || row.status === 'future' ? 'attention' : 'neutral',
+        basisMissing,
+        primaryText: cashOnly
+          ? <>Cash <Amount value={row.netNative} currency={row.currency} /></>
+          : <>{fmtQty(row.quantity)} at <Amount value={row.price} currency={row.currency} /></>,
+        lotNote,
+        totalAmount: cashOnly ? row.netNative : row.grossNative,
+        currency: row.currency,
+        onEdit: row.trade
+          ? () => onEditTrade(row.trade!)
+          : row.grant
+            ? () => onEditGrant(row.grant!)
+            : undefined,
+      };
+    });
+
+    // Include any opening-position (or unmatched) lots so no lot is hidden
+    for (const pos of positionReplay.positions) {
+      for (const lot of pos.lots) {
+        if (matchedLotIds.has(lot.id)) continue;
+        const closed = lot.remainingQuantity <= 1e-8;
+        const lotNote = closed
+          ? 'Closed lot'
+          : Math.abs(lot.remainingQuantity - lot.originalQuantity) < 1e-8
+            ? 'Open FIFO lot'
+            : `${fmtQty(lot.remainingQuantity)} of ${fmtQty(lot.originalQuantity)} left (FIFO)`;
+        items.push({
+          id: lot.id,
+          date: lot.acquiredDate,
+          kindLabel: 'Opening',
+          badgeTone: 'neutral',
+          basisMissing: !lot.basisKnown,
+          primaryText: <>{fmtQty(lot.originalQuantity)} at <Amount value={lot.unitCostNative} currency={lot.nativeCurrency} /></>,
+          lotNote,
+          totalAmount: lot.originalQuantity * lot.unitCostNative,
+          currency: lot.nativeCurrency,
+        });
+      }
+    }
+
+    return items.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }, [positionReplay, trades, grants, scopedAccounts, todayIso, currency, reportingCurrency, onEditTrade, onEditGrant]);
   const symbolIncome = useMemo(
     () => summarizeInvestmentIncome({ transactions: trades, reportingCurrency: getMainCurrency(), asOfDate: todayIso }),
     [trades, todayIso]
@@ -242,25 +361,38 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, accounts,
         )}
       </section>
 
-      <section aria-label="Activity" className="mt-5 border-t border-line pt-4">
+      <section aria-label="Activity and lots" className="mt-5 border-t border-line pt-4">
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h3 className="type-card-title text-ink">Activity</h3>
-            {activity.length > 0 && <span className="type-caption text-muted">({activity.length})</span>}
+            <h3 className="type-card-title text-ink">Activity & lots</h3>
+            {mergedActivity.length > 0 && <span className="type-caption text-muted">({mergedActivity.length})</span>}
           </div>
-          <Button variant="ghost" size="sm" icon="add-01" onPress={onTrade}>Add trade</Button>
+          <div className="flex items-center gap-3">
+            {openLots.length > 0 && (
+              <span className="type-caption text-muted">{openLots.length} open FIFO</span>
+            )}
+            <Button variant="ghost" size="sm" icon="add-01" onPress={onTrade}>Add trade</Button>
+          </div>
         </div>
-        {activity.length === 0 ? <p className="type-body mt-1 text-muted">No trades yet.</p> : (
+        {mergedActivity.length === 0 ? <p className="type-body mt-1 text-muted">No trades or open lots yet.</p> : (
           <ul className="mt-1 divide-y divide-line">
-            {activity.map(item => (
-              <li key={item.id} className="flex min-h-12 items-center gap-2 py-1">
-                <Badge tone={item.label === 'Sell' ? 'attention' : item.label === 'Grant' ? 'neutral' : 'positive'}>{item.label}</Badge>
+            {mergedActivity.map(item => (
+              <li key={item.id} className="flex min-h-12 items-center gap-2 py-1.5">
+                <div className="flex shrink-0 items-center gap-1">
+                  <Badge tone={item.badgeTone}>{item.kindLabel}</Badge>
+                  {item.statusLabel && <Badge tone={item.statusTone ?? 'neutral'}>{item.statusLabel}</Badge>}
+                  {item.basisMissing && <Badge tone="attention">Basis unknown</Badge>}
+                </div>
                 <span className="min-w-0 flex-1">
-                  <span className="type-body block truncate text-ink">{item.quantity.toLocaleString()} at <Amount value={item.price} currency={item.tradeCurrency} /></span>
-                  <span className="type-caption block text-muted">{fullDate(item.date)}</span>
+                  <span className="type-body block truncate text-ink">{item.primaryText}</span>
+                  <span className="type-caption block text-muted">
+                    {fullDate(item.date)}{item.lotNote ? ` · ${item.lotNote}` : ''}
+                  </span>
                 </span>
-                <span className="type-figure-row shrink-0 text-ink"><Amount value={item.quantity * item.price} currency={item.tradeCurrency} /></span>
-                <IconButton icon="pencil-edit-02" label={`Edit ${item.label.toLowerCase()} from ${fullDate(item.date)}`} tooltipPlacement="left" onPress={item.onEdit} />
+                <span className="type-figure-row shrink-0 text-ink"><Amount value={item.totalAmount} currency={item.currency} /></span>
+                {item.onEdit && (
+                  <IconButton icon="pencil-edit-02" label={`Edit ${item.kindLabel.toLowerCase()} from ${fullDate(item.date)}`} tooltipPlacement="left" onPress={item.onEdit} />
+                )}
               </li>
             ))}
           </ul>
@@ -282,28 +414,6 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, accounts,
                 </li>
               );
             })}
-          </ul>
-        </section>
-      )}
-
-      {openLots.length > 0 && (
-        <section aria-label="Acquisition lots" className="mt-5 border-t border-line pt-4">
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="type-card-title text-ink">Acquisition lots (FIFO)</h3>
-            <span className="type-caption text-muted">{openLots.length} open</span>
-          </div>
-          <ul className="divide-y divide-line">
-            {openLots.slice(0, 8).map(lot => (
-              <li key={lot.id} className="flex min-h-10 items-center justify-between gap-2 py-1">
-                <span className="min-w-0">
-                  <span className="type-body text-ink">{fullDate(lot.acquiredDate)}</span>
-                  {!lot.basisKnown && <Badge tone="attention" className="ml-2">Basis unknown</Badge>}
-                </span>
-                <span className="type-caption shrink-0 tabular-nums text-muted">
-                  {lot.remainingQuantity.toLocaleString(undefined, { maximumFractionDigits: 6 })} @ <Amount value={lot.unitCostNative} currency={lot.nativeCurrency} />
-                </span>
-              </li>
-            ))}
           </ul>
         </section>
       )}

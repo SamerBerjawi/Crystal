@@ -171,6 +171,10 @@ const Investments: React.FC<InvestmentsProps> = ({
   const accountRows = useMemo(() => activeAccounts.filter(account => !account.symbol && (activeSegment === 'all' || segmentOf({ type: 'Standard', subType: account.subType }) === activeSegment)), [activeAccounts, activeSegment]);
   const logFor = useCallback((symbol: string) => mergedPriceLog(priceHistory[symbol], accountBySymbol.get(symbol)?.priceHistory), [priceHistory, accountBySymbol]);
 
+  const pricedHoldingsInView = useMemo(
+    () => holdingsInSegment(everything.holdings, activeSegment).filter(h => !h.priceUnavailable),
+    [everything, activeSegment]
+  );
   const portfolioHistory = useMemo(() => buildPortfolioHistory({
     holdings: holdingsInSegment(everything.holdings, activeSegment),
     warrants: activeSegment === 'all' || activeSegment === 'Warrant' ? warrants : [],
@@ -188,7 +192,6 @@ const Investments: React.FC<InvestmentsProps> = ({
   const chartWindow = useMemo(() => historyWindow(portfolioHistory, range === 'all' ? null : Number(range), new Date()), [portfolioHistory, range]);
   const chartData = useMemo(() => chartWindow.points.map(point => ({ date: shortDate(point.date), value: point.price })), [chartWindow]);
   const [allocationView, setAllocationView] = useState<'type' | 'currency' | 'broker' | 'ownership' | 'sector' | 'geography'>('type');
-  const [holdingsViewMode, setHoldingsViewMode] = useState<'consolidated' | 'by_account'>('consolidated');
 
   const currencyAllocation = useMemo(() => {
     const byCurr = new Map<string, number>();
@@ -288,6 +291,22 @@ const Investments: React.FC<InvestmentsProps> = ({
     () => buildPerformance({ totalPortfolioValue: current.value, trades: tradesInView, grants: grantsInView, holdings: holdingsInSegment(everything.holdings, activeSegment), today: new Date(), toEur, currencyOf }),
     [tradesInView, grantsInView, everything, activeSegment, toEur, currencyOf, current.value, today],
   );
+  const performanceHistory = useMemo(() => buildPortfolioHistory({
+    holdings: pricedHoldingsInView,
+    warrants: (activeSegment === 'all' || activeSegment === 'Warrant')
+      ? warrants.filter(w => pricedHoldingsInView.some(h => h.symbol === w.isin))
+      : [],
+    investmentTransactions: tradesInView.filter(tx => pricedHoldingsInView.some(h => h.symbol === tx.symbol)),
+    allSegments: false,
+    priceHistoryFor: logFor,
+    prices,
+    nonSymbolAccounts: [],
+    transactionsByAccount: {},
+    toEur,
+    currencyOf,
+    currentValuation: performance.portfolio.value,
+    today,
+  }), [pricedHoldingsInView, activeSegment, warrants, tradesInView, logFor, prices, toEur, currencyOf, performance.portfolio.value, today]);
   const activityReplay = useMemo(() => replayInvestmentPositions({
     accounts: investmentAccounts,
     trades: tradesInView,
@@ -485,10 +504,10 @@ const Investments: React.FC<InvestmentsProps> = ({
     asOfDate: today,
     toEur,
     currencyOf,
-    viewMode: holdingsViewMode,
+    viewMode: 'consolidated',
     statusFilter: showInactive ? 'all' : 'active',
     search: holdingQuery,
-  }), [shownHoldings, investmentAccounts, investmentTransactions, warrants, prices, priceHistory, today, toEur, currencyOf, holdingsViewMode, showInactive, holdingQuery]);
+  }), [shownHoldings, investmentAccounts, investmentTransactions, warrants, prices, priceHistory, today, toEur, currencyOf, showInactive, holdingQuery]);
 
   const holdingRows: HoldingRow[] = useMemo(() => workspaceRows.map(ws => {
     const holding = ws.holding;
@@ -498,7 +517,6 @@ const Investments: React.FC<InvestmentsProps> = ({
 
     return {
       rowKey: ws.rowKey,
-      accountLabel: holdingsViewMode === 'by_account' ? ws.accountName : undefined,
       priceLocked: ws.priceLocked,
       holding,
       trend: historyWindow(log, 30, new Date()).points.map(point => ({ value: point.price })),
@@ -512,7 +530,7 @@ const Investments: React.FC<InvestmentsProps> = ({
         { id: 'trade', label: 'Trade', icon: 'arrow-data-transfer-horizontal', onAction: () => setTradeForm({ mode: 'trade', symbol: holding.symbol }) },
       ],
     };
-  }), [workspaceRows, holdingsViewMode, logFor, updatingSymbols, updateHoldingPrice, handleOpenHolding]);
+  }), [workspaceRows, logFor, updatingSymbols, updateHoldingPrice, handleOpenHolding]);
 
   const filteredHoldingRows = holdingRows;
 
@@ -522,7 +540,7 @@ const Investments: React.FC<InvestmentsProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `crystal-holdings-${holdingsViewMode}-${today}.csv`;
+    link.download = `crystal-holdings-${today}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -728,18 +746,10 @@ const Investments: React.FC<InvestmentsProps> = ({
                   <div className="min-w-0">
                     <h2 className="type-card-title text-ink">Holdings</h2>
                     <p className="type-caption text-muted">
-                      {filteredHoldingRows.length} {holdingsViewMode === 'by_account' ? 'account positions' : 'held'} · {moverRows.filter(row => row.gain >= 0).length} up · {moverRows.filter(row => row.gain < 0).length} down on cost
+                      {filteredHoldingRows.length} held · {moverRows.filter(row => row.gain >= 0).length} up · {moverRows.filter(row => row.gain < 0).length} down on cost
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
-                    <SegmentedControl
-                      items={[
-                        { id: 'consolidated', label: 'Consolidated' },
-                        { id: 'by_account', label: 'By account' },
-                      ]}
-                      activeId={holdingsViewMode}
-                      onChange={id => setHoldingsViewMode(id as 'consolidated' | 'by_account')}
-                    />
                     <TextInput label={<span className="sr-only">Search holdings</span>} placeholder="Search by name or symbol" value={holdingQuery} onChange={setHoldingQuery} className="w-64 max-sm:w-full [&_label]:mb-0" />
                     <Switch isSelected={showInactive} onChange={setShowInactive}>Show sold</Switch>
                     <Button variant="secondary" size="sm" icon="download" isDisabled={workspaceRows.length === 0} onPress={handleExportHoldingsCsv}>Export CSV</Button>
@@ -767,7 +777,7 @@ const Investments: React.FC<InvestmentsProps> = ({
             </div>
           )}
 
-          {tab === 'performance' && <PerformancePanel performance={performance} currency={getMainCurrency()} apiKey={preferences.twelveDataApiKey} onOpenHolding={handleOpenHolding} />}
+          {tab === 'performance' && <PerformancePanel performance={performance} currency={getMainCurrency()} apiKey={preferences.twelveDataApiKey} yourHistory={performanceHistory} onOpenHolding={handleOpenHolding} />}
 
           {tab === 'activity' && (
             <Board>

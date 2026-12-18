@@ -5,7 +5,7 @@ import type { Currency } from '../../types';
 import type { Performance } from '../../utils/investmentMetrics';
 import { BENCHMARK_PRESETS, choiceKey, fetchBenchmarkHistory, parseChoice, type BenchmarkChoice, type BenchmarkSeries } from '../../src/services/benchmarkService';
 import { formatCurrency, parseLocalDate } from '../../utils';
-import { ChartTooltip, Grid, Line, LineChart, LineSeriesTerminalMarker, ProjectionLine, XAxis, YAxis } from '../../src/components/charts';
+import { ChartTooltip, Grid, Line, LineChart, LineSeriesTerminalMarker, XAxis, YAxis } from '../../src/components/charts';
 import { useChartStable, useYScale } from '../../src/components/charts/chart-context';
 import { SpotlightIndicator } from '../../src/components/charts/spotlight-indicator';
 import { HorizonArea } from '../ForecastHorizonChart';
@@ -46,81 +46,112 @@ const YourHoldingsMarker: React.FC<{ yourValue: number }> = ({ yourValue }) => {
 };
 (YourHoldingsMarker as React.FC<{ yourValue: number }> & { __isPostOverlay?: boolean }).__isPostOverlay = true;
 
-/** The money you put in, what each index would have made of it, and your own holdings' worth today. */
-const GrowthChart: React.FC<{ lines: { key: string; label: string; color: string; points: BenchmarkResult['points'] }[]; yourValue: number; currency: string; hideValues: boolean }> = ({ lines, yourValue, currency, hideValues }) => {
+/** The money you put in, what each index would have made of it, and what your holdings were worth over time. */
+const GrowthChart: React.FC<{ lines: { key: string; label: string; color: string; points: BenchmarkResult['points'] }[]; yourHistory?: { date: string; price: number }[]; yourValue: number; currency: string; hideValues: boolean }> = ({ lines, yourHistory, yourValue, currency, hideValues }) => {
+  const normalizedYours = useMemo(() => {
+    const pts = (yourHistory ?? [])
+      .filter(p => p?.date && Number.isFinite(p.price))
+      .map(p => ({ date: p.date.slice(0, 10), value: p.price }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    return pts;
+  }, [yourHistory]);
+  const hasYourSeries = normalizedYours.length >= 2;
+
   const chartData = useMemo(() => {
     if (lines.length === 0) return [];
     const dateSet = new Set<string>();
     lines.forEach(l => l.points.forEach(p => dateSet.add(p.date)));
+    if (hasYourSeries) {
+      const benchStart = lines[0]?.points[0]?.date;
+      normalizedYours.forEach(p => {
+        if (!benchStart || p.date >= benchStart) dateSet.add(p.date);
+      });
+    }
     const sortedDates = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
     const cursors = lines.map(() => 0);
+    let yourCursor = 0;
 
-    return sortedDates.map(isoDate => {
+    return sortedDates.map((isoDate, idx) => {
       const row: Record<string, unknown> = {
         date: parseLocalDate(isoDate),
         invested: 0,
       };
       let investedSet = false;
-      lines.forEach((line, idx) => {
+      lines.forEach((line, lIdx) => {
         const pts = line.points;
         if (pts.length === 0) return;
-        while (cursors[idx] + 1 < pts.length && pts[cursors[idx] + 1].date <= isoDate) {
-          cursors[idx] += 1;
+        while (cursors[lIdx] + 1 < pts.length && pts[cursors[lIdx] + 1].date <= isoDate) {
+          cursors[lIdx] += 1;
         }
-        const matched = pts[cursors[idx]];
+        const matched = pts[cursors[lIdx]];
         row[line.key] = matched.index;
         if (!investedSet) {
           row.invested = matched.invested;
           investedSet = true;
         }
       });
+      if (hasYourSeries) {
+        while (yourCursor + 1 < normalizedYours.length && normalizedYours[yourCursor + 1].date <= isoDate) {
+          yourCursor += 1;
+        }
+        const isLast = idx === sortedDates.length - 1;
+        row.yours = isoDate < normalizedYours[0].date
+          ? 0
+          : isLast && yourValue > 0
+            ? yourValue
+            : normalizedYours[yourCursor].value;
+      }
       return row;
     });
-  }, [lines]);
+  }, [lines, normalizedYours, hasYourSeries, yourValue]);
 
   const tick = useMemo(() => spanTick(chartData as { date: Date }[]), [chartData]);
   const primary = lines[0];
   if (!primary || chartData.length < 2) return null;
 
-  const firstDate = chartData[0].date as Date;
-  const lastDate = chartData[chartData.length - 1].date as Date;
   const currencyTyped = currency as Currency;
 
   return (
-    <div aria-label="What each index would have made of the same money, against the money you put in and what your holdings are worth now." role="region">
+    <div aria-label="What each index would have made of the same money, against the money you put in and your holdings over time." role="region">
       <LineChart
         data={chartData}
         xDataKey="date"
-        revealSignature={`${lines.map(l => l.key).join('-')}-${chartData.length}`}
+        revealSignature={`${lines.map(l => l.key).join('-')}-${chartData.length}-${hasYourSeries ? 'y' : 'n'}`}
         yDomainTween
         aspectRatio=""
         className="h-[240px] w-full md:h-[260px]"
         margin={{ top: 16, right: 16, bottom: 28, left: hideValues ? 16 : 56 }}
       >
         <Grid horizontal numTicksRows={4} stroke="var(--line)" />
-        <SpotlightIndicator seriesKey={primary.key} color={primary.color} />
-        <HorizonArea seriesKey={primary.key} color={primary.color} curve={curveNatural} />
+        <SpotlightIndicator seriesKey={hasYourSeries ? 'yours' : primary.key} color={hasYourSeries ? 'var(--primary)' : primary.color} />
+        <HorizonArea seriesKey={hasYourSeries ? 'yours' : primary.key} color={hasYourSeries ? 'var(--primary)' : primary.color} curve={curveNatural} />
         <XAxis numTicks={5} tickMode="domain" tickFormatter={tick} />
         {!hideValues && <YAxis numTicks={4} tickFormatter={v => compact(v, currency)} />}
         <Line dataKey="invested" label="Money put in" stroke="var(--muted)" strokeWidth={1.5} strokeDasharray="5,5" curve={curveNatural} fadeEdges={false} />
         {lines.map(l => (
           <Line key={l.key} dataKey={l.key} label={l.label} stroke={l.color} strokeWidth={2.25} curve={curveNatural} fadeEdges={false} />
         ))}
-        <LineSeriesTerminalMarker dataKey={primary.key} stroke={primary.color} fill={primary.color} />
-        {yourValue > 0 && (
-          <ProjectionLine
-            data={[{ date: firstDate, value: yourValue }, { date: lastDate, value: yourValue }]}
-            stroke="var(--primary)"
-            strokeOpacity={0.35}
-            strokeDasharray="3,4"
-            strokeWidth={1.25}
-            showEndMarker={false}
-          />
+        {hasYourSeries && (
+          <Line dataKey="yours" label="Your holdings" stroke="var(--primary)" strokeWidth={2.5} curve={curveNatural} fadeEdges={false} />
         )}
-        {yourValue > 0 && <YourHoldingsMarker yourValue={yourValue} />}
+        <LineSeriesTerminalMarker dataKey={hasYourSeries ? 'yours' : primary.key} stroke={hasYourSeries ? 'var(--primary)' : primary.color} fill={hasYourSeries ? 'var(--primary)' : primary.color} />
+        {!hasYourSeries && yourValue > 0 && <YourHoldingsMarker yourValue={yourValue} />}
         <ChartTooltip
           showCrosshair
           rows={point => [
+            ...(hasYourSeries && typeof point.yours === 'number'
+              ? [{
+                  color: 'var(--primary)',
+                  label: 'Your holdings',
+                  value: hideValues ? '•••' : formatCurrency(point.yours, currencyTyped),
+                }]
+              : yourValue > 0
+                ? [{
+                    color: 'var(--primary)',
+                    label: 'Your holdings today',
+                    value: hideValues ? '•••' : formatCurrency(yourValue, currencyTyped),
+                  }]
+                : []),
             ...lines.map(l => ({
               color: l.color,
               label: l.label,
@@ -131,13 +162,6 @@ const GrowthChart: React.FC<{ lines: { key: string; label: string; color: string
               label: 'Money put in',
               value: hideValues ? '•••' : formatCurrency(Number(point.invested ?? 0), currencyTyped),
             },
-            ...(yourValue > 0
-              ? [{
-                  color: 'var(--primary)',
-                  label: 'Your holdings today',
-                  value: hideValues ? '•••' : formatCurrency(yourValue, currencyTyped),
-                }]
-              : []),
           ]}
         />
       </LineChart>
@@ -145,7 +169,7 @@ const GrowthChart: React.FC<{ lines: { key: string; label: string; color: string
   );
 };
 
-const BenchmarkSection: React.FC<{ performance: Performance; currency: string; apiKey?: string; hideValues?: boolean }> = ({ performance, currency, apiKey, hideValues = false }) => {
+const BenchmarkSection: React.FC<{ performance: Performance; currency: string; apiKey?: string; yourHistory?: { date: string; price: number }[]; hideValues?: boolean }> = ({ performance, currency, apiKey, yourHistory, hideValues = false }) => {
   const [picks, setPicks] = useState<BenchmarkChoice[]>(loadPicks);
   const [custom, setCustom] = useState('');
   const [customError, setCustomError] = useState('');
@@ -217,10 +241,15 @@ const BenchmarkSection: React.FC<{ performance: Performance; currency: string; a
             <p className="type-body mt-4 text-muted">Choose an index above to see how it would have done.</p>
           ) : (
             <div className="mt-4 space-y-4">
-              {drawn.length > 0 && <GrowthChart lines={drawn} yourValue={portfolio.value} currency={currency} hideValues={hideValues} />}
+              {drawn.length > 0 && <GrowthChart lines={drawn} yourHistory={yourHistory} yourValue={portfolio.value} currency={currency} hideValues={hideValues} />}
               <div className="flex flex-wrap gap-x-4 gap-y-1 type-caption text-muted">
                 <span className="flex items-center gap-1.5"><span className="inline-block h-0 w-4 border-t-2 border-dashed border-muted" />Money put in</span>
-                <span className="flex items-center gap-1.5"><span className="inline-block size-2.5 rounded-full border-2 border-primary bg-surface" />Your holdings today</span>
+                <span className="flex items-center gap-1.5">
+                  {yourHistory && yourHistory.length >= 2
+                    ? <span className="inline-block h-0.5 w-4 rounded-full bg-primary" />
+                    : <span className="inline-block size-2.5 rounded-full border-2 border-primary bg-surface" />}
+                  {yourHistory && yourHistory.length >= 2 ? 'Your holdings' : 'Your holdings today'}
+                </span>
                 {results.map(r => <span key={choiceKey(r.choice)} className="flex items-center gap-1.5"><span className="inline-block h-0.5 w-4 rounded-full" style={{ background: r.color }} />{r.choice.label}</span>)}
               </div>
               <ul className="divide-y divide-line">

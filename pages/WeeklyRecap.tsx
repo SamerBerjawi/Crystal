@@ -9,6 +9,7 @@ import { SidePanel } from '../components/ui/Overlays';
 import { EmptyState } from '../components/ui/States';
 import { useAccountSelector, useTransactionSelector } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { compactTick } from '../components/accounts/charts';
 import { Bar, BarChart, BarXAxis, ChartTooltip, Grid, TrendLine, YAxis } from '../src/components/charts';
 import { convertToMain, formatCurrency, getMainCurrency } from '../utils';
 import { parentCategoryName } from '../utils/budgetModel';
@@ -230,7 +231,7 @@ const WeeklyRecap: React.FC = () => {
               >
                 <Grid horizontal />
                 <Bar dataKey="Spent" lineCap="round" />
-                <YAxis yAxisId="left" />
+                <YAxis yAxisId="left" numTicks={4} tickFormatter={compactTick} />
                 <TrendLine dataKey="Spent" stroke="var(--chart-1)" />
                 <BarXAxis />
                 <ChartTooltip valueFormatter={(value: number) => formatCurrency(value, currency)} />
