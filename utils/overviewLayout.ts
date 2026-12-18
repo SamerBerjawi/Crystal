@@ -62,6 +62,10 @@ export const OVERVIEW_WIDGETS: Record<string, OverviewWidgetMeta> = {
   askCrystal: { title: 'Ask Crystal', tab: 'summary', purpose: 'Quick prompts or tool shortcuts', icon: 'auto_awesome', span: 6, rows: 2 },
   financialSnapshot: { title: 'Financial snapshot', tab: 'summary', purpose: '8 core metrics with module links', icon: 'dashboard-square-02', span: 6, rows: 3, deps: ['ratios'] },
   financialHealth: { title: 'Financial health', tab: 'wealth', purpose: 'Overall score across 7 pillars', icon: 'shield', span: 6, rows: 4, deps: ['forecast', 'ratios'] },
+  cashFlowSnapshot: { title: 'Cash flow snapshot', tab: 'upcoming', purpose: 'Today, 30d, 90d & 1Y outlook', icon: 'fast_forward', span: 6, rows: 3, deps: ['forecast'] },
+  upcomingEvents: { title: 'Upcoming events', tab: 'upcoming', purpose: 'Incoming & outgoing payments ahead', icon: 'calendar_check', span: 3, rows: 4, deps: ['forecast'] },
+  financialTimeline: { title: 'Financial timeline', tab: 'summary', purpose: 'Past, today & future money stream', icon: 'rows', span: 6, rows: 4, deps: ['forecast'] },
+  calendarPreview: { title: 'Calendar preview', tab: 'upcoming', purpose: 'Mini month view of money dates', icon: 'calendar-03', span: 3, rows: 4, phoneHeight: 380, deps: ['forecast'] },
 };
 
 /** Returns true if any mounted widget declares the given data dependency. */
@@ -81,8 +85,8 @@ const DEFAULT_PHONE_ORDER = ['safeToSpend', 'forecastHorizon', 'accountsSummary'
  */
 type TabDefault = string | [string, number, number];
 const TAB_DEFAULTS: Record<OverviewTab, TabDefault[]> = {
-  summary: [['safeToSpend', 2, 4], ['netWorthOverTime', 4, 4], ['financialSnapshot', 6, 3], ['accountsSummary', 2, 4], ['recentActivity', 4, 4], ['cardsStack', 6, 3], ['askCrystal', 6, 2]],
-  upcoming: [['forecastHorizon', 3, 3], ['todayWidget', 3, 6], ['financialRunway', 3, 3], ['insights', 6, 2], 'creditCardStatements'],
+  summary: [['safeToSpend', 2, 4], ['netWorthOverTime', 4, 4], ['financialSnapshot', 6, 3], ['accountsSummary', 2, 4], ['recentActivity', 4, 4], ['financialTimeline', 6, 4], ['cardsStack', 6, 3], ['askCrystal', 6, 2]],
+  upcoming: [['cashFlowSnapshot', 6, 3], ['upcomingEvents', 3, 4], ['calendarPreview', 3, 4], ['forecastHorizon', 3, 3], ['financialRunway', 3, 3], ['insights', 6, 2], 'creditCardStatements'],
   spending: [['moneyFlow', 6, 5], ['financialOverview', 3, 4], ['merchantPareto', 3, 4], 'spendingCalendar', ['outflowsByCategory', 6, 4], 'cashflowSankey'],
   wealth: [['financialHealth', 6, 4], ['overviewKpis', 6, 3], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
 };
@@ -169,7 +173,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     summary: 'Runway, bills & goals',
     tabs: {
       ...TAB_DEFAULTS,
-      summary: [['safeToSpend', 2, 3], ['forecastHorizon', 4, 3], ['todayWidget', 3, 5], ['financialRunway', 3, 2], ['goalsRings', 3, 3]],
+      summary: [['cashFlowSnapshot', 6, 3], ['safeToSpend', 2, 3], ['forecastHorizon', 4, 3], ['upcomingEvents', 3, 4], ['calendarPreview', 3, 4], ['financialTimeline', 6, 4], ['goalsRings', 3, 3], ['financialRunway', 3, 3]],
     },
   },
   {

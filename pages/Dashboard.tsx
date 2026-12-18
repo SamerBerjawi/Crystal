@@ -31,6 +31,12 @@ import { mergeWarrantTaxBills } from '../utils/forecastModel';
 import { isUncategorised } from '../utils/overviewSummary';
 import { buildPriorityItems, type PriorityItem, type QuickActionId } from '../utils/priorityCenter';
 import { computeFinancialHealth, type FinancialHealthResult } from '../utils/financialHealthModel';
+import {
+  buildCalendarPreview,
+  buildFinancialTimeline,
+  buildUpcomingEvents,
+  computeCashFlowSnapshot,
+} from '../utils/dashboardPhase4Model';
 import { fetchAssistantSettings } from '../utils/assistantApi';
 import { OVERVIEW_TABS, OVERVIEW_WIDGETS, applyTemplateLayouts, createCustomTemplate, isOverviewTab, layoutNeeds, overviewTabKey, resolveTabLayout, restoreTabDefaultLayout, sortPinnedFirst, toConfig, type DashboardTemplate } from '../utils/overviewLayout';
 import { setUrlTab, useUrlTab } from '../hooks/useUrlTab';
@@ -192,10 +198,10 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const needsForecast = (activeWidgetIds.has('goalsRings') && financialGoals.some(goal => goal.bookedContributions?.length))
     || activeTab === 'upcoming'
     || Array.from(activeWidgetIds).some(id => id === 'netWorthOverTime' ? showForecast : Boolean(OVERVIEW_WIDGETS[id]?.deps?.includes('forecast')));
-  const { forecastChartData, lowestBalanceForecasts, next30Raw, goalProgress } = useMemo(
+  const { forecastChartData, lowestBalanceForecasts, next30Raw, goalProgress, forecastDays, forecastEvents } = useMemo(
     () => {
       if (!needsForecast) {
-        return { goalProgress: financialGoals, forecastChartData: [], lowestBalanceForecasts: [], next30Raw: { days: [], expectedIn: 0, goingOut: 0, lowest: null, coverage: undefined } };
+        return { goalProgress: financialGoals, forecastChartData: [], lowestBalanceForecasts: [], next30Raw: { days: [], expectedIn: 0, goingOut: 0, lowest: null, coverage: undefined }, forecastDays: [], forecastEvents: [] };
       }
       return computeDashboardForecast({ accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, invoices, warrants, recurringTransactionOverrides, forecastDuration, conversionRates });
     },
@@ -442,12 +448,36 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     });
   }, [needsHealth, lowestBalanceForecasts, analyticsAccounts, analyticsTransactions, goalProgress, loanPaymentOverrides, liquidityRatio, savingsRate, preferences.safeToSpendCushion, eurToDisplay, preferredCurrency, isPrivate]);
 
+  const cashFlowHorizons = useMemo(() => {
+    if (!activeWidgetIds.has('cashFlowSnapshot')) return [];
+    return computeCashFlowSnapshot(forecastDays, referenceDay, preferences.safeToSpendCushion ?? 0);
+  }, [activeWidgetIds, forecastDays, referenceDay, preferences.safeToSpendCushion]);
+
+  const upcomingEventsSummary = useMemo(() => {
+    if (!activeWidgetIds.has('upcomingEvents')) return { incoming: [], outgoing: [], all: [], totalIn: 0, totalOut: 0, net: 0 };
+    return buildUpcomingEvents(forecastEvents, referenceDay, 30);
+  }, [activeWidgetIds, forecastEvents, referenceDay]);
+
+  const timelineDays = useMemo(() => {
+    if (!activeWidgetIds.has('financialTimeline')) return [];
+    return buildFinancialTimeline(analyticsTransactions, forecastEvents, referenceDay);
+  }, [activeWidgetIds, analyticsTransactions, forecastEvents, referenceDay]);
+
+  const calendarPreview = useMemo(() => {
+    if (!activeWidgetIds.has('calendarPreview')) {
+      const ref = parseLocalDate(referenceDay);
+      return { year: ref.getFullYear(), month: ref.getMonth(), monthLabel: '', leadingEmptyDays: 0, days: [] };
+    }
+    return buildCalendarPreview(analyticsTransactions, forecastEvents, parseLocalDate(referenceDay));
+  }, [activeWidgetIds, analyticsTransactions, forecastEvents, referenceDay]);
+
   const allWidgets: Widget[] = useMemo(() => {
     return buildDashboardWidgets({
       income, expenses, incomeChange, expenseChange, periodFlowBuckets, preferredCurrency, eurToDisplay, displayToEur, toPreferred, safeToSpend, setCushion, accounts, transactions, conversionRates, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, tasks, allRecurringItems, billsAndPayments, financialGoals: goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, next30, lowestBalanceForecasts, creditCardStatements, analyticsTransactions, analyticsSelectedAccountIds, expenseCategories, incomeCategories, allCategories, handleCategoryClick, calendarTransactions, handleCalendarDay, netWorthData, netWorthTrendColor, showForecast, showGoals, lifeEvents: showLifeEvents ? lifeEvents : EMPTY_EVENTS, selectedAccountIds, budgets, duration, handleBudgetClick, recentTransactions, handleTransactionClick, filteredTransactions, activeInsights, dismissInsight, aiReady, onOpenAssistant,
       netWorth, cashAvailable, totalAssets, totalDebt, investmentsTotal, savingsRate, netWorthChange, periodLabel, incomeDeltaBadge: incomeChange, expenseDeltaBadge: expenseChange, savingsDeltaBadge: monthDeltas.saved.badge, financialHealth,
+      cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview,
     });
-  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
+  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
 
   const saveLayout = useCallback((next: WidgetConfig[]) => {
     setPreferences(prev => ({ ...prev, dashboardLayouts: { ...(prev.dashboardLayouts || {}), [layoutKey]: sortPinnedFirst(next) } }));

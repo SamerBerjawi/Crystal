@@ -23,13 +23,23 @@ import { sortAccountsByType } from '../../utils/accountsModel';
 import { AssetGroup } from '../../utils/dashboardModel';
 import { DASHBOARD_TEMPLATES, type DashboardTemplate } from '../../utils/overviewLayout';
 import type { FinancialHealthResult } from '../../utils/financialHealthModel';
+import type {
+  CalendarPreviewMonth,
+  CashFlowHorizonItem,
+  TimelineDayGroup,
+  UpcomingEventsSummary,
+} from '../../utils/dashboardPhase4Model';
 import type { PriorityItem, QuickActionId } from '../../utils/priorityCenter';
 import type { SafeToSpend } from '../../utils/safeToSpend';
 import type { Insight } from '../../utils/insightsModel';
 import type { HorizonTile } from '../../utils/forecastModel';
 import AskCrystalWidget from './AskCrystalWidget';
+import CalendarPreviewWidget from './CalendarPreviewWidget';
+import CashFlowSnapshotWidget from './CashFlowSnapshotWidget';
 import FinancialHealthWidget from './FinancialHealthWidget';
 import FinancialSnapshotWidget from './FinancialSnapshotWidget';
+import FinancialTimelineWidget from './FinancialTimelineWidget';
+import UpcomingEventsWidget from './UpcomingEventsWidget';
 import WelcomePriorityCenter from './WelcomePriorityCenter';
 import QuickActionsBar from './QuickActionsBar';
 import CreditCardStatementCard from '../CreditCardStatementCard';
@@ -196,6 +206,10 @@ export interface BuildDashboardWidgetsParams {
   expenseDeltaBadge?: string | null;
   savingsDeltaBadge?: string | null;
   financialHealth: FinancialHealthResult;
+  cashFlowHorizons: CashFlowHorizonItem[];
+  upcomingEventsSummary: UpcomingEventsSummary;
+  timelineDays: TimelineDayGroup[];
+  calendarPreview: CalendarPreviewMonth;
 }
 
 export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] => [
@@ -607,6 +621,67 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     component: FinancialHealthWidget,
     props: {
       health: p.financialHealth,
+    },
+  },
+  {
+    id: 'cashFlowSnapshot',
+    name: 'Cash flow snapshot',
+    icon: 'fast_forward',
+    description: 'Today, 30d, 90d & 1Y outlook',
+    defaultW: 6,
+    defaultH: 3,
+    component: CashFlowSnapshotWidget,
+    props: {
+      horizons: p.cashFlowHorizons,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onOpenPlanning: () => p.setCurrentPage('Forecasting'),
+    },
+  },
+  {
+    id: 'upcomingEvents',
+    name: 'Upcoming events',
+    icon: 'calendar_check',
+    description: 'Incoming & outgoing payments ahead',
+    defaultW: 3,
+    defaultH: 4,
+    component: UpcomingEventsWidget,
+    props: {
+      summary: p.upcomingEventsSummary,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onOpenSchedule: () => p.setCurrentPage('Schedule & Bills', 'upcoming'),
+    },
+  },
+  {
+    id: 'financialTimeline',
+    name: 'Financial timeline',
+    icon: 'rows',
+    description: 'Past, today & future money stream',
+    defaultW: 6,
+    defaultH: 4,
+    component: FinancialTimelineWidget,
+    props: {
+      days: p.timelineDays,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onOpenTransactions: () => p.setCurrentPage('Transactions'),
+      onOpenPlanning: () => p.setCurrentPage('Forecasting'),
+    },
+  },
+  {
+    id: 'calendarPreview',
+    name: 'Calendar preview',
+    icon: 'calendar-03',
+    description: 'Mini month view of money dates',
+    defaultW: 3,
+    defaultH: 4,
+    component: CalendarPreviewWidget,
+    props: {
+      calendar: p.calendarPreview,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onOpenCalendar: () => p.setCurrentPage('Schedule & Bills', 'calendar'),
     },
   },
 ];
