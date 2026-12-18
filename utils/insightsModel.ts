@@ -12,7 +12,15 @@ import { isCorrection } from './balanceEngine';
  * `convert`, and written by an injected `format`, so this file needs no rates or locale.
  */
 
-export type InsightKind = 'cashFlow' | 'idleCash' | 'spendingAnomaly' | 'savingsRate' | 'subscriptions';
+export type InsightKind =
+  | 'cashFlow'
+  | 'idleCash'
+  | 'spendingAnomaly'
+  | 'savingsRate'
+  | 'subscriptions'
+  | 'recordMonth'
+  | 'incomeIncrease'
+  | 'largePurchase';
 export type InsightTone = 'attention' | 'positive' | 'neutral';
 
 export interface Insight {
@@ -21,6 +29,8 @@ export interface Insight {
   kind: InsightKind;
   tone: InsightTone;
   title: string;
+  /** Short scannable figure or delta badge (e.g. "+24%", "€1,450"). */
+  metric?: string;
   body: string;
   /** Where "Open" goes. */
   page?: Page;
@@ -59,6 +69,7 @@ export const cashFlowWarning = (input: InsightInput): Insight[] => {
     kind: 'cashFlow',
     tone: 'attention',
     title: 'Your balance is heading below zero',
+    metric: input.format(low.total),
     body: `The forecast reaches ${input.format(low.total)} on ${low.date}. Move money in or move a payment before then.`,
     page: 'Forecasting',
   }];
@@ -79,6 +90,7 @@ export const idleCash = (input: InsightInput): Insight[] => {
     kind: 'idleCash',
     tone: 'neutral',
     title: `${input.format(idle)} is sitting idle`,
+    metric: input.format(idle),
     body: `Your checking accounts hold ${input.format(checking)}, and you spend about ${input.format(monthly)} a month. Savings or investments could put the extra to work.`,
     page: 'Accounts',
   }];
@@ -99,6 +111,7 @@ export const spendingAnomalies = (input: InsightInput, limit = 2): Insight[] => 
       kind: 'spendingAnomaly' as const,
       tone: 'attention' as const,
       title: `${item.category} is running high`,
+      metric: `+${Math.round(((item.now - item.usual) / Math.max(1, item.usual)) * 100)}%`,
       body: `${input.format(item.now)} so far this month, against about ${input.format(item.usual)} in a usual month.`,
       page: 'Budget' as const,
     }));
@@ -139,6 +152,7 @@ export const savingsRateChange = (input: InsightInput): Insight[] => {
     kind: 'savingsRate',
     tone: up ? 'positive' : 'attention',
     title: up ? 'You saved more than usual' : 'You saved less than usual',
+    metric: `${Math.round(latest)}%`,
     body: `You kept ${Math.round(latest)}% of your income last month, ${up ? 'up' : 'down'} ${Math.round(Math.abs(delta))} points on the ${Math.round(usual)}% of the months before.`,
     page: 'Reports' as Page,
   }];
@@ -165,8 +179,93 @@ export const subscriptionAudit = (input: InsightInput): Insight[] => {
     kind: 'subscriptions',
     tone: trial ? 'attention' : 'neutral',
     title: 'Check what you subscribe to',
+    metric: `${input.format(monthly)}/mo`,
     body: parts.join(' '),
     page: 'Subscriptions',
+  }];
+};
+
+/** Last full month had the highest positive net savings of the past 6 months. */
+export const recordSavingsMonth = (input: InsightInput): Insight[] => {
+  const last = shiftMonth(monthOf(input.today), -1);
+  const lastFlow = monthFlow(input, last);
+  const lastNet = round2(lastFlow.income - lastFlow.spend);
+  if (!(lastNet > 0)) return [];
+
+  const priorNets = [1, 2, 3, 4, 5].map(back => {
+    const f = monthFlow(input, shiftMonth(last, -back));
+    return f.income > 0 || f.spend > 0 ? round2(f.income - f.spend) : null;
+  }).filter((n): n is number => n !== null);
+
+  if (priorNets.length < 2) return [];
+  if (lastNet <= Math.max(...priorNets)) return [];
+
+  return [{
+    id: `recordMonth-${monthKey(last)}`,
+    kind: 'recordMonth',
+    tone: 'positive',
+    title: 'Record savings month',
+    metric: input.format(lastNet),
+    body: `Net savings of ${input.format(lastNet)} beat the previous ${priorNets.length} months.`,
+    page: 'Reports',
+  }];
+};
+
+/** Last full month income rose >= 15% above the prior 3-month average. */
+export const incomeIncrease = (input: InsightInput): Insight[] => {
+  const last = shiftMonth(monthOf(input.today), -1);
+  const { income: lastInc } = monthFlow(input, last);
+  if (!(lastInc > 0)) return [];
+  const prior = [1, 2, 3]
+    .map(back => monthFlow(input, shiftMonth(last, -back)).income)
+    .filter(v => v > 0);
+  if (prior.length < 2) return [];
+  const avg = prior.reduce((s, v) => safeAdd(s, v), 0) / prior.length;
+  const pct = ((lastInc - avg) / avg) * 100;
+  if (pct < 15) return [];
+
+  return [{
+    id: `incomeIncrease-${monthKey(last)}`,
+    kind: 'incomeIncrease',
+    tone: 'positive',
+    title: 'Income up',
+    metric: `+${Math.round(pct)}%`,
+    body: `${input.format(round2(lastInc))} last month vs ${input.format(round2(avg))} average.`,
+    page: 'Transactions',
+  }];
+};
+
+/** A single recent purchase that stands out against a usual month's spending. */
+export const largePurchaseAlert = (input: InsightInput): Insight[] => {
+  const current = monthOf(input.today);
+  const { total: monthly } = averageSpendTotal(input, current);
+  if (!(monthly > 0)) return [];
+  const threshold = Math.max(250, monthly * 0.35);
+  const todayIso = input.today.toISOString().slice(0, 10);
+  const twoWeeksAgo = new Date(input.today.getFullYear(), input.today.getMonth(), input.today.getDate() - 14)
+    .toISOString()
+    .slice(0, 10);
+
+  const candidates = input.transactions
+    .filter(t => {
+      const day = t.date.slice(0, 10);
+      return t.type === 'expense' && !t.transferId && !isCorrection(t) && !t.isSplitParent && !t.isCombinedParent && day >= twoWeeksAgo && day <= todayIso;
+    })
+    .map(t => ({ tx: t, amount: round2(Math.abs(input.convert(t.amount, t.currency))) }))
+    .filter(item => item.amount >= threshold)
+    .sort((a, b) => b.amount - a.amount);
+
+  const top = candidates[0];
+  if (!top) return [];
+  const label = (top.tx.merchant || top.tx.description || top.tx.category || 'Purchase').trim();
+  return [{
+    id: `largePurchase-${top.tx.id}`,
+    kind: 'largePurchase',
+    tone: 'attention',
+    title: label,
+    metric: input.format(top.amount),
+    body: `Single purchase on ${top.tx.date.slice(0, 10)} (${Math.round((top.amount / monthly) * 100)}% of a typical month).`,
+    page: 'Transactions',
   }];
 };
 
@@ -177,7 +276,10 @@ export const generateInsights = (input: InsightInput): Insight[] =>
   [
     ...cashFlowWarning(input),
     ...spendingAnomalies(input),
+    ...largePurchaseAlert(input),
     ...savingsRateChange(input),
+    ...recordSavingsMonth(input),
+    ...incomeIncrease(input),
     ...idleCash(input),
     ...subscriptionAudit(input),
   ].sort((a, b) => TONE_ORDER[a.tone] - TONE_ORDER[b.tone]);

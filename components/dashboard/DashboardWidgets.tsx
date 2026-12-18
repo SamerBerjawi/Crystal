@@ -1,4 +1,4 @@
-import React, { lazy, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Account,
   BillPayment,
@@ -15,6 +15,7 @@ import {
   RecurringTransactionOverride,
   Task,
   Transaction,
+  WatchlistItemKind,
   Widget,
   LifeEvent,
 } from '../../types';
@@ -34,19 +35,17 @@ import type {
   InvestmentSnapshotResult,
   SpendingActivityResult,
 } from '../../utils/dashboardPhase5Model';
+import type { OpportunityItem } from '../../utils/opportunitiesModel';
+import type { ResolvedWatchlistEntry, WatchlistPickerOption } from '../../utils/watchlistModel';
 import type { PriorityItem, QuickActionId } from '../../utils/priorityCenter';
 import type { SafeToSpend } from '../../utils/safeToSpend';
 import type { Insight } from '../../utils/insightsModel';
 import type { HorizonTile } from '../../utils/forecastModel';
 import AskCrystalWidget from './AskCrystalWidget';
-import CalendarPreviewWidget from './CalendarPreviewWidget';
 import CashFlowSnapshotWidget from './CashFlowSnapshotWidget';
-import FinancialHealthWidget from './FinancialHealthWidget';
 import FinancialSnapshotWidget from './FinancialSnapshotWidget';
 import FinancialTimelineWidget from './FinancialTimelineWidget';
 import GoalsOverviewWidget from './GoalsOverviewWidget';
-import InvestmentSnapshotWidget from './InvestmentSnapshotWidget';
-import SpendingActivityWidget from './SpendingActivityWidget';
 import UpcomingEventsWidget from './UpcomingEventsWidget';
 import WelcomePriorityCenter from './WelcomePriorityCenter';
 import QuickActionsBar from './QuickActionsBar';
@@ -90,6 +89,12 @@ import { lazyWithRetry } from '../../utils/lazyWithRetry';
 
 const TransactionMapWidget = lazyWithRetry(() => import('../TransactionMapWidget'));
 const CashflowSankey = lazyWithRetry(() => import('../CashflowSankey'));
+const FinancialHealthWidget = lazyWithRetry(() => import('./FinancialHealthWidget'));
+const CalendarPreviewWidget = lazyWithRetry(() => import('./CalendarPreviewWidget'));
+const InvestmentSnapshotWidget = lazyWithRetry(() => import('./InvestmentSnapshotWidget'));
+const SpendingActivityWidget = lazyWithRetry(() => import('./SpendingActivityWidget'));
+const OpportunitiesWidget = lazyWithRetry(() => import('./OpportunitiesWidget'));
+const WatchlistWidget = lazyWithRetry(() => import('./WatchlistWidget'));
 
 export const CreditCardStatementsWidget: React.FC<{
   statements: any[];
@@ -221,6 +226,13 @@ export interface BuildDashboardWidgetsParams {
   investmentSnapshot: InvestmentSnapshotResult;
   spendingActivity: SpendingActivityResult;
   goalsOverview: GoalsOverviewResult;
+  opportunities: OpportunityItem[];
+  watchlistEntries: ResolvedWatchlistEntry[];
+  watchlistOptions: WatchlistPickerOption[];
+  onAddWatchlist: (kind: WatchlistItemKind, refId: string) => void;
+  onRemoveWatchlist: (id: string) => void;
+  onMoveWatchlist: (id: string, step: number) => void;
+  onPinDefaultWatchlist: () => void;
 }
 
 export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] => [
@@ -738,6 +750,40 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       currency: p.preferredCurrency,
       eurToDisplay: p.eurToDisplay,
       onOpenGoals: () => p.setCurrentPage('Goals'),
+    },
+  },
+  {
+    id: 'opportunities',
+    name: 'Opportunities',
+    icon: 'lightbulb',
+    description: 'Actionable savings & cash moves',
+    defaultW: 6,
+    defaultH: 3,
+    component: OpportunitiesWidget,
+    props: {
+      items: p.opportunities,
+      onNavigate: p.setCurrentPage,
+    },
+  },
+  {
+    id: 'watchlist',
+    name: 'Watchlist',
+    icon: 'pin',
+    description: 'Pinned metrics, accounts & goals',
+    defaultW: 3,
+    defaultH: 4,
+    component: WatchlistWidget,
+    props: {
+      entries: p.watchlistEntries,
+      options: p.watchlistOptions,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onAdd: p.onAddWatchlist,
+      onRemove: p.onRemoveWatchlist,
+      onMove: p.onMoveWatchlist,
+      onPinDefaults: p.onPinDefaultWatchlist,
+      onNavigate: p.setCurrentPage,
+      onOpenAccount: p.onOpenAccount,
     },
   },
 ];

@@ -45,6 +45,7 @@ export interface InvestmentSnapshotResult {
   bestPerformer: InvestmentPerformer | null;
   worstPerformer: InvestmentPerformer | null;
   holdingsCount: number;
+  topHoldings?: { symbol: string; name: string; currentValue: number }[];
 }
 
 const ALLOCATION_COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)'];
@@ -218,6 +219,11 @@ export function computeInvestmentSnapshot(input: {
     bestPerformer,
     worstPerformer,
     holdingsCount: activeHoldings.length,
+    topHoldings: sortedByValue.slice(0, 10).map(h => ({
+      symbol: h.symbol,
+      name: h.name,
+      currentValue: safeRound(h.currentValue, 2),
+    })),
   };
 }
 

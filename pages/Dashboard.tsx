@@ -1,7 +1,7 @@
 import { useLocalDay } from '../hooks/useLocalDay';
 import { actualAnalyticsTransactions, economicLoanTransactions } from '../utils/balanceEngine';
 import React, { useMemo, useState, useCallback, useEffect, Suspense } from 'react';
-import { Page, User, Transaction, Account, Category, CategorySpending, Widget, WidgetConfig, DashboardCustomTemplate, DisplayTransaction, FinancialGoal, RecurringTransaction, BillPayment, RecurringTransactionOverride, LoanPaymentOverrides, Task, ForecastDuration, Currency, LifeEvent, InvestmentTransaction, PriceHistoryEntry } from '../types';
+import { Page, User, Transaction, Account, Category, CategorySpending, Widget, WidgetConfig, DashboardCustomTemplate, DisplayTransaction, FinancialGoal, RecurringTransaction, BillPayment, RecurringTransactionOverride, LoanPaymentOverrides, Task, ForecastDuration, Currency, LifeEvent, InvestmentTransaction, PriceHistoryEntry, WatchlistItemKind } from '../types';
 import PageHeader from '../components/PageHeader';
 import { liveSeries } from '../utils/scheduleModel';
 import { formatCurrency, convertCurrency, convertToMain, generateSyntheticLoanPayments, generateSyntheticCreditCardPayments, parseLocalDate, generateSyntheticPropertyTransactions, toLocalISOString, calculateAccountTotals, safeRound, getMainCurrency } from '../utils';
@@ -45,6 +45,12 @@ import {
   type InvestmentSnapshotResult,
   type SpendingActivityResult,
 } from '../utils/dashboardPhase5Model';
+import { generateOpportunities } from '../utils/opportunitiesModel';
+import {
+  DEFAULT_WATCHLIST_ITEMS,
+  buildWatchlistPickerOptions,
+  resolveWatchlistEntries,
+} from '../utils/watchlistModel';
 import { fetchAssistantSettings } from '../utils/assistantApi';
 import { OVERVIEW_TABS, OVERVIEW_WIDGETS, applyTemplateLayouts, createCustomTemplate, isOverviewTab, layoutNeeds, overviewTabKey, resolveTabLayout, restoreTabDefaultLayout, sortPinnedFirst, toConfig, type DashboardTemplate } from '../utils/overviewLayout';
 import { setUrlTab, useUrlTab } from '../hooks/useUrlTab';
@@ -516,7 +522,9 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   }, [activeWidgetIds, analyticsTransactions, forecastEvents, referenceDay]);
 
   const investmentSnapshot = useMemo(() => {
-    if (!activeWidgetIds.has('investmentSnapshot')) return EMPTY_INV_SNAPSHOT;
+    if (!activeWidgetIds.has('investmentSnapshot') && !activeWidgetIds.has('opportunities') && !activeWidgetIds.has('watchlist')) {
+      return EMPTY_INV_SNAPSHOT;
+    }
     return computeInvestmentSnapshot({
       accounts,
       transactions,
@@ -537,9 +545,76 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   }, [activeWidgetIds, analyticsTransactions, analyticsSelectedAccountIds, referenceDay]);
 
   const goalsOverview = useMemo(() => {
-    if (!activeWidgetIds.has('goalsOverview')) return EMPTY_GOALS_OVERVIEW;
+    if (!activeWidgetIds.has('goalsOverview') && !activeWidgetIds.has('watchlist')) return EMPTY_GOALS_OVERVIEW;
     return computeGoalsOverview(goalProgress, (amount, currency) => convertToMain(amount, currency, conversionRates), parseLocalDate(referenceDay));
   }, [activeWidgetIds, goalProgress, conversionRates, referenceDay]);
+
+  const opportunities = useMemo(() => {
+    if (!activeWidgetIds.has('opportunities')) return [];
+    return generateOpportunities({
+      accounts: analyticsAccounts,
+      transactions: analyticsTransactions,
+      recurringTransactions: everySeries,
+      liquidityRatio,
+      cushion: preferences.safeToSpendCushion ?? 0,
+      investmentSnapshot,
+      formatMoney: eur => formatCurrency(eurToDisplay(eur), preferredCurrency),
+      isPrivate,
+      referenceDate: parseLocalDate(referenceDay),
+    });
+  }, [activeWidgetIds, analyticsAccounts, analyticsTransactions, everySeries, liquidityRatio, preferences.safeToSpendCushion, investmentSnapshot, eurToDisplay, preferredCurrency, isPrivate, referenceDay]);
+
+  const watchlistItems = preferences.dashboardWatchlist ?? DEFAULT_WATCHLIST_ITEMS;
+  const { watchlistEntries, watchlistOptions } = useMemo(() => {
+    if (!activeWidgetIds.has('watchlist')) return { watchlistEntries: [], watchlistOptions: [] };
+    const data = {
+      accounts: analyticsAccounts,
+      transactions,
+      loanPaymentOverrides,
+      holdings: investmentSnapshot.topHoldings,
+      outflowsByCategory,
+      goalsOverview,
+      netWorthEur: netWorth,
+      safeToSpendEur: safeToSpend.amount,
+      savingsRate,
+      liquidityRatio,
+    };
+    return {
+      watchlistEntries: resolveWatchlistEntries(watchlistItems, data),
+      watchlistOptions: buildWatchlistPickerOptions(data),
+    };
+  }, [activeWidgetIds, watchlistItems, analyticsAccounts, transactions, loanPaymentOverrides, investmentSnapshot.topHoldings, outflowsByCategory, goalsOverview, netWorth, safeToSpend.amount, savingsRate, liquidityRatio]);
+
+  const addWatchlistItem = useCallback((kind: WatchlistItemKind, refId: string) => {
+    setPreferences(prev => {
+      const current = prev.dashboardWatchlist ?? DEFAULT_WATCHLIST_ITEMS;
+      if (current.some(item => item.kind === kind && item.refId === refId)) return prev;
+      const id = `wl-${kind}-${refId}-${Date.now().toString(36)}`;
+      return { ...prev, dashboardWatchlist: [...current, { id, kind, refId }] };
+    });
+  }, [setPreferences]);
+
+  const removeWatchlistItem = useCallback((id: string) => {
+    setPreferences(prev => ({
+      ...prev,
+      dashboardWatchlist: (prev.dashboardWatchlist ?? DEFAULT_WATCHLIST_ITEMS).filter(item => item.id !== id),
+    }));
+  }, [setPreferences]);
+
+  const moveWatchlistItem = useCallback((id: string, step: number) => {
+    setPreferences(prev => {
+      const current = [...(prev.dashboardWatchlist ?? DEFAULT_WATCHLIST_ITEMS)];
+      const idx = current.findIndex(item => item.id === id);
+      const target = idx + step;
+      if (idx < 0 || target < 0 || target >= current.length) return prev;
+      current.splice(target, 0, current.splice(idx, 1)[0]);
+      return { ...prev, dashboardWatchlist: current };
+    });
+  }, [setPreferences]);
+
+  const pinDefaultWatchlist = useCallback(() => {
+    setPreferences(prev => ({ ...prev, dashboardWatchlist: [...DEFAULT_WATCHLIST_ITEMS] }));
+  }, [setPreferences]);
 
   const allWidgets: Widget[] = useMemo(() => {
     return buildDashboardWidgets({
@@ -547,8 +622,13 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       netWorth, cashAvailable, totalAssets, totalDebt, investmentsTotal, savingsRate, netWorthChange, periodLabel, incomeDeltaBadge: incomeChange, expenseDeltaBadge: expenseChange, savingsDeltaBadge: monthDeltas.saved.badge, financialHealth,
       cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview,
       investmentSnapshot, spendingActivity, goalsOverview,
+      opportunities, watchlistEntries, watchlistOptions,
+      onAddWatchlist: addWatchlistItem,
+      onRemoveWatchlist: removeWatchlistItem,
+      onMoveWatchlist: moveWatchlistItem,
+      onPinDefaultWatchlist: pinDefaultWatchlist,
     });
-  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview, investmentSnapshot, spendingActivity, goalsOverview, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
+  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview, investmentSnapshot, spendingActivity, goalsOverview, opportunities, watchlistEntries, watchlistOptions, addWatchlistItem, removeWatchlistItem, moveWatchlistItem, pinDefaultWatchlist, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
 
   const saveLayout = useCallback((next: WidgetConfig[]) => {
     setPreferences(prev => ({ ...prev, dashboardLayouts: { ...(prev.dashboardLayouts || {}), [layoutKey]: sortPinnedFirst(next) } }));

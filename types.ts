@@ -810,6 +810,14 @@ export interface WidgetConfig {
   collapsed?: boolean;
 }
 
+export type WatchlistItemKind = 'account' | 'holding' | 'category' | 'goal' | 'metric';
+
+export interface DashboardWatchlistItem {
+  id: string;
+  kind: WatchlistItemKind;
+  refId: string;
+}
+
 export interface DashboardCustomTemplate {
   id: string;
   name: string;
@@ -1221,6 +1229,7 @@ export interface AppPreferences {
   dashboardCustomTemplates?: DashboardCustomTemplate[];
   dashboardQuickActionIds?: string[];
   dashboardShowQuickActions?: boolean;
+  dashboardWatchlist?: DashboardWatchlistItem[];
   /** Held back from Safe to spend, in EUR. */
   safeToSpendCushion?: number;
   /** Financial Action Center (P7-01) user dismissals: issueKey -> ISO timestamp when dismissed. */
