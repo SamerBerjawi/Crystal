@@ -806,6 +806,24 @@ export interface WidgetConfig {
   y: number;
   w: number;
   h: number;
+  pinned?: boolean;
+  collapsed?: boolean;
+}
+
+export type WatchlistItemKind = 'account' | 'holding' | 'category' | 'goal' | 'metric';
+
+export interface DashboardWatchlistItem {
+  id: string;
+  kind: WatchlistItemKind;
+  refId: string;
+}
+
+export interface DashboardCustomTemplate {
+  id: string;
+  name: string;
+  icon?: string;
+  tabs: Record<string, WidgetConfig[]>;
+  createdAt: string;
 }
 
 export type GoalType = 'one-time' | 'recurring';
@@ -1207,6 +1225,11 @@ export interface AppPreferences {
   dashboardLayouts?: Record<string, WidgetConfig[]>;
   /** Widget ids the user removed, per layout key; they are not re-added automatically. */
   dashboardHiddenWidgets?: Record<string, string[]>;
+  dashboardActiveTemplateId?: string;
+  dashboardCustomTemplates?: DashboardCustomTemplate[];
+  dashboardQuickActionIds?: string[];
+  dashboardShowQuickActions?: boolean;
+  dashboardWatchlist?: DashboardWatchlistItem[];
   /** Held back from Safe to spend, in EUR. */
   safeToSpendCushion?: number;
   /** Financial Action Center (P7-01) user dismissals: issueKey -> ISO timestamp when dismissed. */

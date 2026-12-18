@@ -100,10 +100,13 @@ interface AskCrystalPanelProps {
   currentPage?: Page;
   /** Navigates directly to the Tidy-ups queue tab when a proposal was queued. */
   onOpenTidyUps?: () => void;
+  /** Optional prompt pre-submitted from the Dashboard when the panel opens. */
+  initialPrompt?: string | null;
+  onConsumeInitialPrompt?: () => void;
 }
 
 /** Plain-language questions about your own money. The answers are worked out in your browser from your data. */
-const AskCrystalPanel: React.FC<AskCrystalPanelProps> = ({ isOpen, onClose, onOpenSettings, currentPage, onOpenTidyUps }) => {
+const AskCrystalPanel: React.FC<AskCrystalPanelProps> = ({ isOpen, onClose, onOpenSettings, currentPage, onOpenTidyUps, initialPrompt, onConsumeInitialPrompt }) => {
   const isPrivate = useContext(PrivacyContext);
   const { transactions, setCleanupProposals } = useTransactionsContext();
   const { accounts } = useAccountsContext();
@@ -262,6 +265,12 @@ const AskCrystalPanel: React.FC<AskCrystalPanelProps> = ({ isOpen, onClose, onOp
 
   const stop = () => controller.current?.abort();
   const clear = () => { controller.current?.abort(); history.current = []; setMessages([]); };
+
+  useEffect(() => {
+    if (!isOpen || readiness !== 'ready' || !initialPrompt || isBusy) return;
+    onConsumeInitialPrompt?.();
+    void ask(initialPrompt);
+  }, [isOpen, readiness, initialPrompt, isBusy, ask, onConsumeInitialPrompt]);
 
   const submit = (event: React.FormEvent) => { event.preventDefault(); void ask(draft); };
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {

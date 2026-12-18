@@ -1,9 +1,9 @@
 import React from 'react';
 import type { Page } from '../types';
 import type { Insight, InsightKind } from '../utils/insightsModel';
-import { Button, IconButton } from './ui/Actions';
+import { IconButton } from './ui/Actions';
 import { Badge } from './ui/Display';
-import Icon from './ui/Icon';
+import { Popover } from './ui/Overlays';
 import { EmptyState } from './ui/States';
 import { fitRows, useWidgetBox } from './ui/WidgetGrid';
 
@@ -13,6 +13,9 @@ const KIND_META: Record<InsightKind, { label: string; icon: string }> = {
   spendingAnomaly: { label: 'Spending', icon: 'trending_up' },
   savingsRate: { label: 'Savings rate', icon: 'savings' },
   subscriptions: { label: 'Subscriptions', icon: 'repeat' },
+  recordMonth: { label: 'Record', icon: 'target' },
+  incomeIncrease: { label: 'Income', icon: 'arrow_downward' },
+  largePurchase: { label: 'Large spend', icon: 'shopping_bag' },
 };
 
 export interface InsightsWidgetProps {
@@ -23,9 +26,7 @@ export interface InsightsWidgetProps {
 
 const InsightsWidget: React.FC<InsightsWidgetProps> = ({ insights, onDismiss, onNavigate }) => {
   const box = useWidgetBox();
-  // Each insight with its action is about 112px; in a short widget the action goes and a row is 76px.
-  const compact = box.height > 0 && box.height < 220;
-  const fit = fitRows(box, compact ? 76 : 112, 4);
+  const fit = fitRows(box, 58, 5);
   const count = box.height === 0 || fit >= insights.length - 1 ? insights.length : Math.max(1, fit - 1);
   const hidden = insights.length - count;
 
@@ -33,8 +34,8 @@ const InsightsWidget: React.FC<InsightsWidgetProps> = ({ insights, onDismiss, on
     return (
       <EmptyState
         icon="lightbulb"
-        title="Nothing calling for attention"
-        description="When your cash flow dips, a category runs high, or idle cash builds up, it shows here."
+        title="All quiet"
+        description="Cash alerts and anomalies appear here."
         className="h-full py-4"
       />
     );
@@ -42,36 +43,52 @@ const InsightsWidget: React.FC<InsightsWidgetProps> = ({ insights, onDismiss, on
 
   return (
     <div className="flex h-full flex-col">
-    <ul className="min-h-0 flex-1 divide-y divide-line overflow-hidden">
-      {insights.slice(0, count).map(insight => {
-        const meta = KIND_META[insight.kind];
-        return (
-          <li key={insight.id} className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge tone={insight.tone} icon={meta.icon}>{meta.label}</Badge>
-                <span className="type-body-strong text-ink">{insight.title}</span>
+      <ul className="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
+        {insights.slice(0, count).map(insight => {
+          const meta = KIND_META[insight.kind];
+          return (
+            <li key={insight.id} className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Badge tone={insight.tone} icon={meta.icon} className="shrink-0">{meta.label}</Badge>
+                <span className="type-body-strong truncate text-ink">{insight.title}</span>
               </div>
-              <p className={`type-caption mt-1 text-muted ${compact ? 'line-clamp-1' : ''}`}>{insight.body}</p>
-              {!compact && insight.page && onNavigate && (
-                <div className="mt-2">
-                  <Button size="sm" variant="ghost" icon="arrow_forward" onPress={() => onNavigate(insight.page!)}>
-                    Open {insight.page}
-                  </Button>
-                </div>
-              )}
-            </div>
-            <IconButton
-              icon="close"
-              label={`Dismiss ${insight.title}`}
-              iconSize={16}
-              onPress={() => onDismiss(insight.id)}
-            />
-          </li>
-        );
-      })}
-    </ul>
-    {hidden > 0 && <p className="type-caption mt-2 shrink-0 text-muted">+{hidden} more {hidden === 1 ? 'insight' : 'insights'}</p>}
+
+              <div className="flex shrink-0 items-center gap-1">
+                {insight.metric && (
+                  <span className="rounded-full bg-inset px-2 py-0.5 type-caption font-bold text-ink tabular-nums">
+                    {insight.metric}
+                  </span>
+                )}
+                <Popover
+                  title={meta.label}
+                  placement="bottom end"
+                  trigger={<IconButton icon="info" label={`Details for ${insight.title}`} iconSize={15} />}
+                >
+                  <div className="w-60 space-y-2">
+                    <p className="type-body-strong text-ink">{insight.title}</p>
+                    <p className="type-caption text-muted">{insight.body}</p>
+                  </div>
+                </Popover>
+                {insight.page && onNavigate && (
+                  <IconButton
+                    icon="arrow_forward"
+                    label={`Open ${insight.page}`}
+                    iconSize={15}
+                    onPress={() => onNavigate(insight.page!)}
+                  />
+                )}
+                <IconButton
+                  icon="close"
+                  label={`Dismiss ${insight.title}`}
+                  iconSize={15}
+                  onPress={() => onDismiss(insight.id)}
+                />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {hidden > 0 && <p className="type-caption mt-2 shrink-0 text-muted">+{hidden} more</p>}
     </div>
   );
 };

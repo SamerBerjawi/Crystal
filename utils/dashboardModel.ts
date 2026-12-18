@@ -310,6 +310,8 @@ export const computeDashboardForecast = (params: {
     forecastChartData: chartData,
     lowestBalanceForecasts: coverage ? [] : horizonTiles(projection.days, today),
     next30Raw,
+    forecastDays: projection.days,
+    forecastEvents: projection.events,
   };
 };
 
