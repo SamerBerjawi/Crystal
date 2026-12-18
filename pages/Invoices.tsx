@@ -16,6 +16,11 @@ import {
   STATUS_LABELS,
   visibleDocuments,
 } from '../utils/invoicesModel';
+import {
+  convertQuoteToLinkedDraftInvoice,
+  exportInvoicesAgingCsv,
+  summarizeReceivablesAndPayables,
+} from '../utils/invoiceSettlement';
 import { useAccountSelector, useInvoicesContext, usePreferencesSelector, useTransactionsContext } from '../contexts/DomainProviders';
 import { useIsMobile } from '../hooks/useIsMobile';
 import InvoiceModal from '../components/InvoiceModal';
@@ -203,15 +208,47 @@ const InvoicesPage: React.FC = () => {
   useEffect(() => setShown(PAGE_SIZE), [type, status, search]);
 
   const summary = useMemo(() => invoiceSummary(invoices, today, (amount: number, currency: Currency) => convertToMain(amount, currency, rates)), [invoices, today, rates]);
+  const actualTxIds = useMemo(() => new Set(actualAnalyticsTransactions(transactions, today).map(tx => tx.id)), [transactions, today]);
+  const rpSummary = useMemo(
+    () =>
+      summarizeReceivablesAndPayables({
+        invoices,
+        transactions,
+        actualIds: actualTxIds,
+        today,
+        toEur: (amount: number, currency: Currency) => convertToMain(amount, currency, rates),
+        reportingCurrency: getMainCurrency(),
+      }),
+    [invoices, transactions, actualTxIds, today, rates]
+  );
   const documents = useMemo(() => visibleDocuments(invoices, type, status, search, today), [invoices, type, status, search, today]);
   const openTotal = summary.aging.reduce((sum, bucket) => sum + bucket.total, 0);
 
   const convert = (quote: Invoice) => {
-    saveInvoice(invoiceFromQuote(quote, today, Date.now()));
+    const conv = convertQuoteToLinkedDraftInvoice(quote, invoices, today, Date.now());
+    if (conv.duplicateDetected) {
+      toast.info('A linked invoice already exists for this quote.');
+      return;
+    }
+    saveInvoice(conv.invoice);
     saveInvoice({ ...quote, status: 'accepted' });
     setType('invoice');
     setStatus('all');
     toast.success('Draft invoice created');
+  };
+
+  const handleExportAgingCsv = () => {
+    const csv = exportInvoicesAgingCsv(invoices, [], transactions, actualTxIds, today);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `crystal-invoices-aging-${today}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast.success('Invoices aging exported');
   };
 
   const save = (doc: Omit<Invoice, 'id'> & { id?: string }) => {
@@ -301,7 +338,8 @@ const InvoicesPage: React.FC = () => {
         title="Invoices"
         stats={stats}
         actions={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            {invoices.length > 0 && <Button variant="secondary" icon="download" onPress={handleExportAgingCsv}>Export CSV</Button>}
             <Button variant="secondary" onPress={() => setEditor({ type: 'quote' })}>New quote</Button>
             <Button icon="add-01" onPress={() => setEditor({ type: 'invoice' })}>New invoice</Button>
           </div>
@@ -316,7 +354,7 @@ const InvoicesPage: React.FC = () => {
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
               <h2 className="type-card-title text-ink">Money owed to you</h2>
               <p className="type-caption text-muted">
-                <Amount value={summary.openQuotes} currency={getMainCurrency()} /> in open quotes, and you owe <Amount value={summary.youOwe} currency={getMainCurrency()} />
+                Receivable settled <Amount value={rpSummary.receivablesSettled} currency={rpSummary.reportingCurrency} /> · Open quotes <Amount value={summary.openQuotes} currency={getMainCurrency()} /> · Payables outstanding <Amount value={rpSummary.payablesOutstanding} currency={rpSummary.reportingCurrency} />
               </p>
             </div>
             <div className="mt-3 flex h-2 gap-0.5 overflow-hidden rounded-full bg-inset" aria-hidden>

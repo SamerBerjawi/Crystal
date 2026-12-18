@@ -35,6 +35,12 @@ export interface BenchmarkResult {
   startsBeforeData: boolean;
   /** Your sales were larger than the replay held, so it ran out of units. */
   shortfall: boolean;
+  /** Return methodology labels & comparability notice (IR-403, AT-046, AT-047). */
+  benchmarkReturnType?: 'price_return' | 'total_return';
+  portfolioReturnType?: 'total_return' | 'price_return';
+  comparabilityWarning?: string;
+  commonCoverageStart?: string;
+  coverageMode?: 'common_window' | 'disclosed_pre_history';
 }
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -94,5 +100,66 @@ export const buildBenchmark = ({ flows, series, yourValue, yourXirr }: { flows: 
     lead: yourValue > 0 ? round2(yourValue - indexValue) : null,
     leadPerYear: yourXirr !== null && indexRate !== null ? yourXirr - indexRate : null,
     points, startsBeforeData, shortfall,
+    benchmarkReturnType: 'price_return',
+    portfolioReturnType: 'total_return',
+    comparabilityWarning: 'Benchmark series reflects price-return closes unless an adjusted total-return series is selected; Crystal portfolio includes dividends/distributions.',
+    commonCoverageStart: startsBeforeData ? prices[0].date : dated[0].date,
+    coverageMode: startsBeforeData ? 'disclosed_pre_history' : 'common_window',
+  };
+};
+
+/**
+ * Aligned benchmark replay supporting explicit common-window restriction (never fabricating pre-history quotes, AT-046)
+ * and explicit price-return vs total-return methodology disclosure (AT-047).
+ */
+export const buildAlignedBenchmarkComparison = ({
+  flows,
+  series,
+  yourValue,
+  yourXirr,
+  benchmarkReturnType = 'price_return',
+  portfolioReturnType = 'total_return',
+  restrictToCommonCoverage = true,
+}: {
+  flows: Flow[];
+  series: PricePoint[];
+  yourValue: number;
+  yourXirr: number | null;
+  benchmarkReturnType?: 'price_return' | 'total_return';
+  portfolioReturnType?: 'total_return' | 'price_return';
+  restrictToCommonCoverage?: boolean;
+}): BenchmarkResult | null => {
+  const prices = series.filter(p => Number.isFinite(p.close) && p.close > 0).sort((a, b) => a.date.localeCompare(b.date));
+  const sortedFlows = flows.filter(f => f.amount !== 0 && Number.isFinite(f.amount)).sort((a, b) => a.date.localeCompare(b.date));
+  if (prices.length === 0 || sortedFlows.length === 0) return null;
+
+  const firstPriceDate = prices[0].date;
+  const hadPreHistoryFlows = sortedFlows[0].date < firstPriceDate;
+  const scopedFlows = restrictToCommonCoverage
+    ? sortedFlows.filter(f => f.date >= firstPriceDate)
+    : sortedFlows;
+
+  if (scopedFlows.length === 0) return null;
+
+  const base = buildBenchmark({
+    flows: scopedFlows,
+    series: prices,
+    yourValue,
+    yourXirr,
+  });
+  if (!base) return null;
+
+  const comparabilityWarning = benchmarkReturnType !== portfolioReturnType
+    ? `Methodology mismatch: portfolio measures ${portfolioReturnType.replace('_', ' ')} while benchmark series is ${benchmarkReturnType.replace('_', ' ')}.`
+    : undefined;
+
+  return {
+    ...base,
+    startsBeforeData: hadPreHistoryFlows,
+    benchmarkReturnType,
+    portfolioReturnType,
+    comparabilityWarning,
+    commonCoverageStart: firstPriceDate,
+    coverageMode: restrictToCommonCoverage ? 'common_window' : 'disclosed_pre_history',
   };
 };

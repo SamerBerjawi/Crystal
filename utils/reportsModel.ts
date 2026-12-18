@@ -18,6 +18,13 @@ export interface SavedReportView extends ReportFilters {
   id: string;
   name: string;
   groupBy: GroupBy;
+  /** Stable category ID so renaming a category preserves saved report filters (AT-059). */
+  categoryId?: string;
+  /** Relative date preset ID resolved at view time against local today (AT-061). */
+  relativePreset?: 'mtd' | 'last_month' | 'last_3_months' | 'ytd' | 'last_12_months' | 'this_quarter' | 'last_year';
+  dimension2?: 'category' | 'merchant' | 'account' | 'month' | 'tag';
+  ownerScope?: 'all' | 'personal' | 'joint';
+  proratePartialMonthBudget?: boolean;
 }
 
 export type ReportId = 'summary' | 'spending' | 'categories' | 'usual' | 'needs' | 'breakdown' | 'cashflow' | 'budget' | 'recurring' | 'unusual' | 'forecast' | 'categoryMonths' | 'income' | 'bridge';

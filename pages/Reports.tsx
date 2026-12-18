@@ -9,6 +9,7 @@ import { toLocalISOString, getMainCurrency, formatCurrency, parseLocalDate } fro
 import { formatShortDate } from '../utils/dateFormat';
 import { sortAccountsByType } from '../utils/accountsModel';
 import { automaticReports, buildReport, reportCashFlow, dailySpend, expensesIn, exportReportCsv, inScope, MAX_SAVED_VIEWS, NO_FILTERS, reportTiles, type GroupBy, type ReportFilters, type ReportId, type SavedReportView } from '../utils/reportsModel';
+import { buildElapsedComparisonWindow, resolveSavedReportView } from '../utils/reportsAnalytics';
 import { warnIgnored } from '../utils/logging';
 import { useAccountSelector, usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext } from '../contexts/FinancialDataContext';
@@ -239,9 +240,17 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
   const showAdjustments = preferences.showBalanceAdjustments ?? true;
   const today = useLocalDay();
   const automatic = useMemo(() => automaticReports(today, preferences.financialYearStartMonth), [today, preferences.financialYearStartMonth]);
-  const savedViews: SavedReportView[] = preferences.savedReportViews ?? [];
+  const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
+  const savedViews: SavedReportView[] = useMemo(
+    () => (preferences.savedReportViews ?? []).map(v => resolveSavedReportView(v, allCategories, today, preferences.financialYearStartMonth)),
+    [preferences.savedReportViews, allCategories, today, preferences.financialYearStartMonth]
+  );
 
   const [filters, setFilters] = useState<ReportFilters>({ startDate: automatic[1].startDate, endDate: automatic[1].endDate, ...NO_FILTERS });
+  const elapsedComparison = useMemo(
+    () => buildElapsedComparisonWindow(filters.startDate, filters.endDate, today),
+    [filters.startDate, filters.endDate, today]
+  );
   const [groupBy, setGroupBy] = useState<GroupBy>('merchant');
   const [activeId, setActiveId] = useState<ReportId>('summary');
   const [isPhoneReportOpen, setPhoneReportOpen] = useState(false);
@@ -263,7 +272,6 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
     }
   }, [setPreferences]);
 
-  const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
   const analyticsAccountIds = useMemo(
     () => accountIdsIn(accounts, 'reports'),
     [accounts]
@@ -360,7 +368,32 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
       toast.error('Name this view');
       return;
     }
-    setPreferences(prev => ({ ...prev, savedReportViews: [{ id: `${Date.now()}`, name, groupBy, ...filters }, ...(prev.savedReportViews ?? [])].slice(0, MAX_SAVED_VIEWS) }));
+    const matchedCat = allCategories.find(c => c.name === filters.category);
+    const presetMatch = (['mtd', 'lastMonth', '3m', 'ytd', '12m'] as const).find(p => {
+      const r = getPresetRange(p, today, preferences.financialYearStartMonth);
+      return r && r.startDate === filters.startDate && r.endDate === filters.endDate;
+    });
+    const presetMap: Record<string, SavedReportView['relativePreset']> = {
+      mtd: 'mtd',
+      lastMonth: 'last_month',
+      '3m': 'last_3_months',
+      ytd: 'ytd',
+      '12m': 'last_12_months',
+    };
+    setPreferences(prev => ({
+      ...prev,
+      savedReportViews: [
+        {
+          id: `${Date.now()}`,
+          name,
+          groupBy,
+          ...filters,
+          ...(matchedCat ? { categoryId: matchedCat.id } : {}),
+          ...(presetMatch ? { relativePreset: presetMap[presetMatch] } : {}),
+        },
+        ...(prev.savedReportViews ?? []),
+      ].slice(0, MAX_SAVED_VIEWS),
+    }));
     setViewName('');
     setSaving(false);
     toast.success('View saved');
@@ -421,7 +454,12 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
         title="Reports"
         stats={stats}
         actions={
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {elapsedComparison.isPartialPeriod && (
+              <span className="type-caption text-muted">
+                Matched elapsed window ({elapsedComparison.elapsedDays}d vs {elapsedComparison.priorStart}–{elapsedComparison.priorEnd})
+              </span>
+            )}
             <Button variant="secondary" icon="sliders-horizontal" onPress={() => setFilterOpen(true)}>
               <span className="flex items-center gap-1.5">Filters{activeFilters > 0 && <CountPill count={activeFilters} />}</span>
             </Button>

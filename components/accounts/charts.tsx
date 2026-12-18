@@ -146,7 +146,7 @@ export const Bars: React.FC<{
             lineCap="round"
           />
         ))}
-        <YAxis yAxisId="left" tickFormatter={formatValue ?? compactTick} />
+        <YAxis yAxisId="left" numTicks={4} tickFormatter={formatValue ?? compactTick} />
         {bars[0] && <TrendLine dataKey={bars[0].key} stroke="var(--chart-1)" />}
         <BarXAxis />
         <ChartTooltip valueFormatter={(value: number) => (formatValue ? formatValue(value) : formatCurrency(value, currency))} />

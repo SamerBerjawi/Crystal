@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { toast } from 'sonner';
-import type { Account, Currency, HoldingSummary, InvestmentSubType, InvestmentTransaction, PaymentTerm, Transaction, Warrant } from '../types';
+import type { Account, Currency, HoldingSummary, InvestmentEventType, InvestmentSubType, InvestmentTransaction, PaymentTerm, Transaction, Warrant } from '../types';
 import { CURRENCY_OPTIONS } from '../constants';
 import { convertCurrency, formatCurrency, toLocalISOString, getMainCurrency } from '../utils';
 import { isArchivedPaymentTermStatus, warrantTaxScheduleTotals, warrantTaxTermsForSave } from '../utils/forecastModel';
 import { parseAmountInput } from '../utils/scheduleModel';
+import { effectiveEventType } from '../utils/investmentEngine';
+import { isCashOnlyInvestmentEvent, previewInvestmentEventImpact } from '../utils/investmentEventEditor';
 import { usePreferencesContext } from '../contexts/DomainProviders';
 import { useDebounce } from '../hooks/useDebounce';
 import { fetchSymbolMetadata, searchSymbols, type SymbolMetadata } from '../src/services/twelveDataService';
@@ -36,6 +38,21 @@ const MODES: SwipeTabItem[] = [{ id: 'trade', title: 'Trade' }, { id: 'grant', t
 const SIDES: SwipeTabItem[] = [
   { id: 'buy', title: 'Buy', activeColor: 'bg-money-in', activeTextColor: 'text-on-primary' },
   { id: 'sell', title: 'Sell', activeColor: 'bg-money-out', activeTextColor: 'text-on-danger' },
+];
+const EVENT_TYPE_OPTIONS: PickerOption[] = [
+  { id: 'buy', label: 'Buy' },
+  { id: 'sell', label: 'Sell' },
+  { id: 'dividend', label: 'Dividend' },
+  { id: 'interest', label: 'Interest' },
+  { id: 'reinvestment', label: 'Dividend reinvestment (DRIP)' },
+  { id: 'fee', label: 'Broker / custody fee' },
+  { id: 'withholding', label: 'Withholding tax' },
+  { id: 'deposit', label: 'Cash deposit' },
+  { id: 'withdrawal', label: 'Cash withdrawal' },
+  { id: 'split', label: 'Stock split' },
+  { id: 'transfer_in', label: 'Transfer in' },
+  { id: 'transfer_out', label: 'Transfer out' },
+  { id: 'opening_position', label: 'Opening position' },
 ];
 const TAX_TYPES: SwipeTabItem[] = [{ id: 'percentage', title: 'Percentage' }, { id: 'amount', title: 'Fixed amount' }];
 const SUB_TYPES: InvestmentSubType[] = ['Stock', 'ETF', 'Crypto', 'Pension Fund', 'Spare Change', 'Other'];
@@ -70,13 +87,19 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
   const initial = useRef({
     mode: (warrantToEdit ? 'grant' : transactionToEdit ? 'trade' : initialMode ?? 'trade') as 'trade' | 'grant',
     side: transactionToEdit?.type ?? ('buy' as 'buy' | 'sell'),
+    eventType: (transactionToEdit ? effectiveEventType(transactionToEdit) : 'buy') as InvestmentEventType,
     symbol: startSymbol,
     name: transactionToEdit?.name ?? holdings.find(holding => holding.symbol === startSymbol)?.name ?? '',
     quantity: transactionToEdit ? String(transactionToEdit.quantity) : '',
     price: transactionToEdit ? String(transactionToEdit.price) : '',
+    fee: transactionToEdit?.fee !== undefined ? String(transactionToEdit.fee) : '',
+    withholding: transactionToEdit?.withholding !== undefined ? String(transactionToEdit.withholding) : '',
     date: transactionToEdit?.date ?? today,
+    settlementDate: transactionToEdit?.settlementDate ?? '',
+    accountId: transactionToEdit?.accountId ?? '',
     currency: (transactionToEdit ? transactionToEdit.currency ?? 'EUR' : configs[startSymbol]?.currency ?? 'EUR') as Currency,
     exchange: configs[startSymbol]?.exchange ?? '',
+    notes: transactionToEdit?.notes ?? '',
     createCash: !isEditingTrade,
     cashAccountId: openCashAccounts[0]?.id ?? cashAccounts[0]?.id ?? '',
     subType: 'Stock' as InvestmentSubType,
@@ -142,7 +165,19 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
   }, [existingAccount?.id]);
 
   const num = (v: string) => { const n = parseAmountInput(v); return Number.isFinite(n) ? n : 0; };
-  const total = num(draft.quantity) * num(draft.price);
+  const cashOnlyEvent = isCashOnlyInvestmentEvent(draft.eventType);
+  const selectedCashAccount = cashAccounts.find(account => account.id === draft.cashAccountId);
+  const impact = previewInvestmentEventImpact({
+    eventType: draft.eventType,
+    quantity: cashOnlyEvent ? (num(draft.quantity) || 1) : num(draft.quantity),
+    price: num(draft.price),
+    fee: num(draft.fee),
+    withholding: num(draft.withholding),
+    currency: draft.currency,
+    targetCashCurrency: selectedCashAccount?.currency,
+    conversionRates: preferences.conversionRates,
+  });
+  const total = impact.grossAmountNative;
   const grantCurrency = warrantToEdit?.grantCurrency ?? (warrantToEdit ? configs[warrantToEdit.isin]?.currency ?? 'EUR' : getMainCurrency());
   const grantTotal = num(draft.grantQuantity) * num(draft.grantPrice);
   const taxInputsChanged = draft.taxType !== initial.current.taxType || draft.taxValue !== initial.current.taxValue
@@ -171,8 +206,10 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
   };
 
   const saveTrade = () => {
-    const quantity = num(draft.quantity);
+    const quantity = cashOnlyEvent ? (num(draft.quantity) || 1) : num(draft.quantity);
     const price = num(draft.price);
+    const fee = num(draft.fee);
+    const withholding = num(draft.withholding);
     const name = draft.name.trim() || upperSymbol;
     const saved = configs[upperSymbol];
     // Only a new holding takes the trade's currency: changing an existing one would misread its whole price log.
@@ -181,19 +218,50 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
       setPreferences(prev => ({ ...prev, investmentPriceConfigs: { ...(prev.investmentPriceConfigs || {}), [upperSymbol]: { ...(prev.investmentPriceConfigs?.[upperSymbol] || {}), currency: priceCurrency, exchange: draft.exchange.trim() || undefined } } }));
     }
     const cashAccount = cashAccounts.find(account => account.id === draft.cashAccountId);
-    const value = quantity * price;
-    const cashAmount = cashAccount ? convertCurrency(value, draft.currency, cashAccount.currency, preferences.conversionRates) : value;
-    const cashTx: Omit<Transaction, 'id'> | undefined = draft.createCash && !isEditingTrade && cashAccount ? {
-      date: draft.date,
-      amount: draft.side === 'buy' ? -cashAmount : cashAmount,
+    const legacySide: 'buy' | 'sell' = (draft.eventType === 'sell' || draft.eventType === 'transfer_out') ? 'sell' : 'buy';
+    const netCashSigned = impact.netCashDeltaAccount;
+    const cashTx: Omit<Transaction, 'id'> | undefined = draft.createCash && !isEditingTrade && cashAccount && impact.cashDirection !== 'none' ? {
+      date: draft.settlementDate || draft.date,
+      amount: netCashSigned,
       currency: cashAccount.currency,
-      description: `${draft.side === 'buy' ? 'Buy' : 'Sell'} ${quantity} ${upperSymbol}`,
+      description: `${EVENT_TYPE_OPTIONS.find(o => o.id === draft.eventType)?.label ?? legacySide} ${cashOnlyEvent ? '' : `${quantity} `}${upperSymbol}`.trim(),
       category: 'Investments',
       accountId: cashAccount.id,
-      type: draft.side === 'buy' ? 'expense' : 'income',
+      type: netCashSigned < 0 ? 'expense' : 'income',
     } : undefined;
+    const resolvedAccountId = draft.accountId || existingAccount?.id;
     const newAccount: Omit<Account, 'id'> | undefined = isNewSymbol ? { name, type: 'Investment', subType: draft.subType, balance: 0, currency: draft.currency, symbol: upperSymbol } : undefined;
-    save({ id: transactionToEdit?.id, symbol: upperSymbol, name, quantity, price, date: draft.date, type: draft.side, currency: draft.currency }, cashTx, newAccount);
+    const locks = new Set(transactionToEdit?.lockedFields ?? []);
+    if (isEditingTrade) {
+      if (draft.quantity !== initial.current.quantity) locks.add('quantity');
+      if (draft.price !== initial.current.price) locks.add('price');
+      if (draft.fee !== initial.current.fee) locks.add('fee');
+      if (draft.withholding !== initial.current.withholding) locks.add('withholding');
+      if (draft.date !== initial.current.date) locks.add('date');
+      if (draft.settlementDate !== initial.current.settlementDate) locks.add('settlementDate');
+      if (draft.notes !== initial.current.notes) locks.add('notes');
+    }
+    save({
+      ...(transactionToEdit ?? {}),
+      id: transactionToEdit?.id,
+      accountId: resolvedAccountId || undefined,
+      symbol: upperSymbol,
+      name,
+      quantity,
+      price,
+      fee: fee > 0 ? fee : undefined,
+      withholding: withholding > 0 ? withholding : undefined,
+      grossAmount: impact.grossAmountNative,
+      netAmount: impact.netCashDeltaNative,
+      date: draft.date,
+      settlementDate: draft.settlementDate || undefined,
+      type: legacySide,
+      eventType: draft.eventType,
+      status: transactionToEdit?.status ?? 'booked',
+      currency: draft.currency,
+      notes: draft.notes.trim() || undefined,
+      lockedFields: locks.size > 0 ? Array.from(locks) : undefined,
+    }, cashTx, newAccount);
   };
 
   const handleSave = () => {
@@ -202,11 +270,16 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
         toast.error('Add a ticker');
         return;
       }
-      if (!(num(draft.quantity) > 0) || !(num(draft.price) > 0)) {
+      if (cashOnlyEvent) {
+        if (!(num(draft.price) > 0)) {
+          toast.error('Enter an amount');
+          return;
+        }
+      } else if (!(num(draft.quantity) > 0) || !(num(draft.price) > 0)) {
         toast.error('Enter a quantity and a price');
         return;
       }
-      if (draft.side === 'sell' && holding && num(draft.quantity) > held) {
+      if ((draft.eventType === 'sell' || draft.eventType === 'transfer_out') && holding && num(draft.quantity) > held) {
         setCheckingSale(true);
         return;
       }
@@ -272,7 +345,28 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
 
           {draft.mode === 'trade' ? (
             <>
-              <SmoothTab fullWidth className="w-full" items={SIDES} value={draft.side} onChange={side => update({ side: side as 'buy' | 'sell' })} label="Order side" />
+              {(draft.eventType === 'buy' || draft.eventType === 'sell') && (
+                <SmoothTab
+                  fullWidth
+                  className="w-full"
+                  items={SIDES}
+                  value={draft.side}
+                  onChange={side => update({ side: side as 'buy' | 'sell', eventType: side as InvestmentEventType })}
+                  label="Order side"
+                />
+              )}
+              <Select
+                label="Event type"
+                options={EVENT_TYPE_OPTIONS}
+                value={draft.eventType}
+                onChange={id => {
+                  const eventType = id as InvestmentEventType;
+                  update({
+                    eventType,
+                    side: (eventType === 'sell' || eventType === 'transfer_out') ? 'sell' : 'buy',
+                  });
+                }}
+              />
               <div>
                 <TextInput label="Ticker" value={draft.symbol} onChange={symbol => update({ symbol })} isDisabled={isEditingTrade} autoFocus={!startSymbol} />
                 {(suggestions.length > 0 || remoteSuggestions.length > 0) && (
@@ -320,14 +414,43 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
               </div>
               <TextInput label="Name" value={draft.name} onChange={name => update({ name })} />
               <div className="grid grid-cols-2 gap-3">
-                <TextInput label="Quantity" inputMode="decimal" value={draft.quantity} onChange={quantity => update({ quantity })} help={holding ? `You hold ${held.toLocaleString(undefined, { maximumFractionDigits: 20 })}.` : undefined} />
-                <AmountInput label="Price each" value={draft.price} onChange={price => update({ price })} />
+                {!cashOnlyEvent && (
+                  <TextInput label="Quantity" inputMode="decimal" value={draft.quantity} onChange={quantity => update({ quantity })} help={holding ? `You hold ${held.toLocaleString(undefined, { maximumFractionDigits: 20 })}.` : undefined} />
+                )}
+                <AmountInput
+                  label={cashOnlyEvent ? 'Gross amount' : 'Price each'}
+                  currency={draft.currency}
+                  value={draft.price}
+                  onChange={price => update({ price })}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <AmountInput label="Broker fee" currency={draft.currency} value={draft.fee} onChange={fee => update({ fee })} />
+                <AmountInput label="Withholding tax" currency={draft.currency} value={draft.withholding} onChange={withholding => update({ withholding })} />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <Select label="Currency" options={CURRENCIES} value={draft.currency} onChange={id => update({ currency: id as Currency })} />
                 <TextInput label="Exchange" value={draft.exchange} onChange={exchange => update({ exchange })} help="Optional, for tickers listed in several places." />
               </div>
-              <DateInput label="Date" value={draft.date} onChange={date => update({ date })} />
+              <div className="grid grid-cols-2 gap-3">
+                <DateInput label="Trade date" value={draft.date} onChange={date => update({ date })} />
+                <DateInput label="Settlement date" value={draft.settlementDate} onChange={settlementDate => update({ settlementDate })} />
+              </div>
+              {investmentAccounts.length > 0 && (
+                <Select
+                  label="Investment account"
+                  options={[
+                    { id: '', label: 'Auto-match by ticker' },
+                    ...investmentAccounts.map(account => ({
+                      id: account.id,
+                      label: `${account.name}${account.symbol ? ` (${account.symbol})` : ''}`,
+                    })),
+                  ]}
+                  value={draft.accountId}
+                  onChange={accountId => update({ accountId })}
+                />
+              )}
+              <TextInput label="Notes" value={draft.notes} onChange={notes => update({ notes })} />
               {isNewSymbol && <Select label="Kind of asset" options={SUB_TYPES.map(item => ({ id: item, label: item }))} value={draft.subType} onChange={id => update({ subType: id as InvestmentSubType })} />}
               {!isEditingTrade && cashAccounts.length > 0 && (
                 <div className="space-y-3 rounded-[var(--radius-lg)] border border-line/60 bg-surface/30 p-3.5">
@@ -348,19 +471,30 @@ const InvestmentModal: React.FC<InvestmentModalProps> = ({ onClose, onSaveTrade,
                       />
                       {(() => {
                         const selAccount = cashAccounts.find(account => account.id === draft.cashAccountId);
-                        const tradeValue = total;
-                        if (!selAccount || tradeValue <= 0) return null;
-                        const cashAmount = convertCurrency(tradeValue, draft.currency, selAccount.currency, preferences.conversionRates);
+                        if (!selAccount || impact.cashDirection === 'none') return null;
+                        const cashAmount = Math.abs(impact.netCashDeltaAccount);
                         const isDiffCurrency = selAccount.currency !== draft.currency;
                         return (
-                          <div className="rounded-[var(--radius-md)] border border-line/40 bg-inset/40 p-2.5 type-caption">
+                          <div className="rounded-[var(--radius-md)] border border-line/40 bg-inset/40 p-2.5 type-caption space-y-1">
                             <div className="flex justify-between items-center text-ink font-medium">
-                              <span>{draft.side === 'buy' ? 'Account deduction' : 'Account deposit'}:</span>
+                              <span>{impact.cashDirection === 'outflow' ? 'Account deduction' : 'Account deposit'} (incl. fees & withholding):</span>
                               <strong className="text-sm font-semibold">{formatCurrency(cashAmount, selAccount.currency)}</strong>
                             </div>
+                            {impact.feeNative > 0 && (
+                              <div className="flex justify-between text-muted">
+                                <span>Fee included:</span>
+                                <span>{formatCurrency(impact.feeNative, draft.currency)}</span>
+                              </div>
+                            )}
+                            {impact.withholdingNative > 0 && (
+                              <div className="flex justify-between text-muted">
+                                <span>Withholding deducted:</span>
+                                <span>{formatCurrency(impact.withholdingNative, draft.currency)}</span>
+                              </div>
+                            )}
                             {isDiffCurrency && (
                               <p className="mt-1 text-muted text-xs">
-                                Converted from {formatCurrency(tradeValue, draft.currency)} using your current exchange rates.
+                                Converted from {formatCurrency(Math.abs(impact.netCashDeltaNative), draft.currency)} using your current exchange rates.
                               </p>
                             )}
                           </div>

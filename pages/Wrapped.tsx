@@ -2,6 +2,7 @@ import React, { useContext, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { formatCurrency, getMainCurrency } from '../utils';
 import { buildWrapped, wrappedDate, wrappedYears, type Wrapped as WrappedData } from '../utils/wrappedModel';
+import { buildYearbookExportPayload } from '../utils/wrappedYearbook';
 import { useAccountSelector, useTransactionSelector } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext } from '../contexts/FinancialDataContext';
 import { lifeEventKind } from '../utils/lifeEvents';
@@ -199,6 +200,30 @@ const Wrapped: React.FC = () => {
     }
   };
 
+  const exportPrivateYearbook = () => {
+    const payload = buildYearbookExportPayload({
+      wrapped,
+      privacy: {
+        hideAmounts: isPrivate,
+        hideMerchants: isPrivate,
+        hideNames: isPrivate,
+        hideAccounts: isPrivate,
+      },
+      reportingCurrency: currency,
+      generatedAtIso: new Date().toISOString(),
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `crystal-yearbook-${year}${isPrivate ? '-redacted' : ''}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast.success(isPrivate ? 'Redacted yearbook exported' : 'Private yearbook exported');
+  };
+
   const openStory = () => {
     setStoryOpen(true);
   };
@@ -212,12 +237,17 @@ const Wrapped: React.FC = () => {
       <PageHeader
         title="Annual Wrapped"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {picker}
             {wrapped.hasData && (
-              <Button icon="copy-01" variant="ghost" onPress={share}>
-                Copy summary
-              </Button>
+              <>
+                <Button icon="download" variant="secondary" onPress={exportPrivateYearbook}>
+                  {isPrivate ? 'Export redacted' : 'Export private'}
+                </Button>
+                <Button icon="copy-01" variant="ghost" onPress={share}>
+                  Copy summary
+                </Button>
+              </>
             )}
           </div>
         }
