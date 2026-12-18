@@ -12,6 +12,7 @@ import { Badge } from './ui/Display';
 import Icon from './ui/Icon';
 import { Amount } from './ui/Money';
 import { cn } from '../lib/utils';
+import { countsIn } from '../utils/accountScope';
 
 const STEP_ICON: Record<BridgeKind, string> = {
   income: 'arrow-down-02',
@@ -44,7 +45,7 @@ const NetWorthBridgeWidget: React.FC<NetWorthBridgeWidgetProps> = ({ duration, a
 
   const scoped = useMemo(() => {
     const chosen = new Set(accountIds);
-    return accounts.filter(a => (chosen.size === 0 || chosen.has(a.id)) && (a.includeInAnalytics ?? true));
+    return accounts.filter(a => (chosen.size === 0 || chosen.has(a.id)) && countsIn(a, 'netWorth'));
   }, [accounts, accountIds]);
 
   const range = useMemo(
@@ -52,27 +53,34 @@ const NetWorthBridgeWidget: React.FC<NetWorthBridgeWidgetProps> = ({ duration, a
     [customRange, duration, transactions],
   );
 
+  const nonParentTransactions = useMemo(
+    () => transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent),
+    [transactions],
+  );
   const scopedTransactions = useMemo(() => {
     const ids = new Set(scoped.map(a => a.id));
-    return transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent && ids.has(tx.accountId));
-  }, [transactions, scoped]);
+    return nonParentTransactions.filter(tx => ids.has(tx.accountId));
+  }, [nonParentTransactions, scoped]);
 
   const netWorth = useMemo(
-    () => calculateAccountTotals(scoped, scopedTransactions, loanPaymentOverrides).netWorth,
-    [scoped, scopedTransactions, loanPaymentOverrides],
+    () => calculateAccountTotals(scoped, scopedTransactions, loanPaymentOverrides, { referenceDate: today }).netWorth,
+    [scoped, scopedTransactions, loanPaymentOverrides, today],
   );
   const names = useMemo(() => new Map(accounts.map(a => [a.id, a.name])), [accounts]);
+  const accountTypes = useMemo(() => new Map(accounts.map(a => [a.id, a.type])), [accounts]);
   const accountByName = useMemo(() => new Map(accounts.map(a => [a.name, a])), [accounts]);
 
   const bridge = useMemo(() => buildNetWorthBridge({
-    transactions: scopedTransactions,
+    transactions: nonParentTransactions,
     selectedAccountIds: scoped.map(a => a.id),
     netWorth,
+    netWorthIsAsOfToday: true,
     start: range.start,
     end: range.end,
     today,
     accountNames: names,
-  }), [scopedTransactions, scoped, netWorth, range, today, names]);
+    accountTypes,
+  }), [nonParentTransactions, scoped, netWorth, range, today, names, accountTypes]);
 
   const { bars, min, max, truncated } = useMemo(() => bridgeBars(bridge), [bridge]);
   const headline = bridgeHeadline(bridge);

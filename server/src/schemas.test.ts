@@ -139,4 +139,51 @@ try {
     process.exitCode = 1; console.error('✕ Test 7 Failed:', e.message);
 }
 
+// Test 8: DATA-003 hardening: reject non-finite numbers, invalid ISO tails, string partial wrappers, and non-delta slices
+try {
+    for (const badAmount of [Infinity, -Infinity, NaN, 'Infinity', '1e309', 'abc', '']) {
+        const r = validateFinancialDataPayload({
+            transactions: [{ id: 't1', accountId: 'a1', amount: badAmount, date: '2026-12-01', description: 'x' }],
+        });
+        assert(r.success === false, `Amount ${String(badAmount)} must be rejected`);
+    }
+    assert(
+        validateFinancialDataPayload({
+            transactions: [{ id: 't1', accountId: 'a1', amount: 10, date: '2026-12-01Tgarbage', description: 'x' }],
+        }).success === false,
+        'Trailing garbage on date string must be rejected'
+    );
+    assert(
+        validateFinancialDataPayload({ partial: true, data: 'corrupted-string' }).success === false,
+        'Non-object partial.data must be rejected'
+    );
+    assert(
+        validateFinancialDataPayload({
+            partial: true,
+            data: {},
+            deltas: { recurringTransactionOverrides: { upserts: [{ originalDate: '2026-01-01' }] } },
+        }).success === false,
+        'Id-less non-delta slice deltas must be rejected'
+    );
+    const invDelta = validateFinancialDataPayload({
+        partial: true,
+        data: {},
+        deltas: {
+            investmentTransactions: {
+                upserts: [{ id: 'inv-1', quantity: '12.5', price: '100.25' }],
+            },
+        },
+    });
+    assert(invDelta.success === true, 'Valid investmentTransactions delta accepted');
+    assert((invDelta.data?.deltas?.investmentTransactions?.upserts?.[0] as any)?.quantity === 12.5, 'Delta coercion preserved');
+
+    assert(
+        validateJsonPatchPayload({ patch: [{ op: 'move', path: '/tasks/0', value: {} }] }).success === false,
+        'Unsupported move patch op rejected'
+    );
+    console.log('✓ Test 8 Passed: Non-finite numbers, bad dates, partial wrappers, deltas, and PATCH ops validated');
+} catch (e: any) {
+    process.exitCode = 1; console.error('✕ Test 8 Failed:', e.message);
+}
+
 console.log('--- All Zod Schema Unit Tests Executed Successfully ---');

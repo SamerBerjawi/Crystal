@@ -19,6 +19,13 @@
     "utils/transactionsModel.ts",
     "utils/scheduleModel.ts",
     "utils/forecastModel.ts",
-    "utils/goalsModel.ts"
+    "utils/forecastCommandModel.ts",
+    "utils/annualPlanner.ts",
+    "utils/debtCashFlow.ts",
+    "utils/firePlanning3.ts",
+    "utils/goalsModel.ts",
+    "utils/goalOptimizer.ts",
+    "utils/spendingIntelligence.ts",
+    "utils/financialActionCenter.ts"
   ]
 }

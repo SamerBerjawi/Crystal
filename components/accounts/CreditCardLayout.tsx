@@ -1,20 +1,28 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useLocalDate } from '../../hooks/useLocalDay';
 import type { Account, Category, Transaction } from '../../types';
-import { flattenCategories, getCreditCardStatementDetails, safeAdd, safeRound } from '../../utils';
+import { convertCurrency, flattenCategories, getCreditCardStatementDetails, safeAdd, safeRound } from '../../utils';
+import { reconcileCreditCardStatements } from '../../utils/creditCardModel';
 import { computeCreditCardAccountMetrics } from '../../utils/accountDetailModel';
 import { cumulativeSpend, isoDay, monthLabel, recentStatementPeriods, splitByLabel, statementPeriodFor, toDatedAmounts, type StatementPeriod } from '../../utils/accountPagesModel';
 import { recurringForAccount } from '../../utils/accountLinks';
 import { useScheduleContext } from '../../contexts/FinancialDataContext';
 import CardFace from '../CardFace';
+import EventDetailSheet from '../EventDetailSheet';
+import RecurringOverrideModal from '../RecurringOverrideModal';
+import { Button } from '../ui/Actions';
+import { nextCardRecurringEvents } from '../../utils/eventDetail';
+import { buildOccurrences, type Occurrence } from '../../utils/scheduleModel';
 import { StatGauge } from '../ui/StatGauge';
 import { Badge, Row } from '../ui/Display';
 import { Amount } from '../ui/Money';
 import AccountShell from './AccountShell';
 import { Bars, Board, Donut, Figures, Section, TimeSeries } from './charts';
 import { useLiveBalance } from './ConnectionsStrip';
-import { addAction, commonActions, day, daysUntil, detailsTab, Grid2, money, pct, shortDay, type AccountPanelProps } from './pageKit';
+import { addAction, bankObservationDetails, commonActions, day, daysUntil, detailsTab, Grid2, money, pct, shortDay, type AccountPanelProps } from './pageKit';
 import { activityTab } from './ActivityView';
 import { useAccountPage, useAccountProjection } from './useAccountPage';
+import { isCorrection } from '../../utils/balanceEngine';
 
 /** A card statement as the page shows it: what was charged, what was paid, and whether it was paid in time. */
 interface StatementRow extends StatementPeriod {
@@ -23,15 +31,24 @@ interface StatementRow extends StatementPeriod {
   onTime: boolean | null;
 }
 
-const statementRows = (card: Account, periods: StatementPeriod[], transactions: Transaction[], today: Date): StatementRow[] =>
-  periods.map(period => {
-    const { statementBalance } = getCreditCardStatementDetails(card, period.start, period.end, transactions);
+const statementRows = (card: Account, periods: StatementPeriod[], transactions: Transaction[], today: Date): StatementRow[] => {
+  const reconciled = reconcileCreditCardStatements(card, transactions, today, convertCurrency);
+  return periods.map(period => {
+    const startIso = isoDay(period.start);
+    const endIso = isoDay(period.end);
+    const matched = reconciled?.statements.find(s => s.startIso === startIso && s.endIso === endIso);
+    if (matched) {
+      const charged = matched.statementDebt;
+      const paid = safeRound(safeAdd(matched.amountPaid, matched.creditApplied), 2);
+      const isPast = period.due < today;
+      return { ...period, charged: safeRound(charged, 2), paid, onTime: isPast ? matched.remainingDue <= 0.005 : null };
+    }
+    const { statementBalance, amountPaid } = getCreditCardStatementDetails(card, period.start, period.end, transactions, today);
     const charged = Math.max(0, -statementBalance);
-    // Payments for a statement land between its close and its due date.
-    const paid = getCreditCardStatementDetails(card, new Date(period.end.getFullYear(), period.end.getMonth(), period.end.getDate() + 1), period.due, transactions).amountPaid;
     const isPast = period.due < today;
-    return { ...period, charged: safeRound(charged, 2), paid: safeRound(paid, 2), onTime: isPast ? paid + 0.005 >= charged : null };
+    return { ...period, charged: safeRound(charged, 2), paid: safeRound(amountPaid, 2), onTime: isPast ? amountPaid + 0.005 >= charged : null };
   });
+};
 
 /** The pay-from account on the due date: does it hold enough? */
 const PayFrom: React.FC<{ card: Account; settlement?: Account; due: Date; amount: number; onOpenAccount: (id: string) => void }> = ({ card, settlement, due, amount, onOpenAccount }) => {
@@ -70,13 +87,18 @@ const categoryName = (categories: Category[]) => {
 export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
   const { account } = props;
   const page = useAccountPage(account, props);
-  const { recurringTransactions } = useScheduleContext();
+  const { recurringTransactions, recurringTransactionOverrides, saveRecurringOverride, deleteRecurringOverride } = useScheduleContext();
+  const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
+  const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
+  const [adjusting, setAdjusting] = useState<Occurrence | null>(null);
+  const cardProjection = useAccountProjection(account, page.todayBalance, 366);
+  const nextRecurring = useMemo(() => nextCardRecurringEvents(cardProjection.events, account.id), [cardProjection.events, account.id]);
   const metrics = useMemo(
     () => computeCreditCardAccountMetrics(account, props.accountTransactions.map(item => item.tx), { conversionRates: page.conversionRates, showBalanceAdjustments: props.showBalanceAdjustments }),
     [account, props.accountTransactions, page.conversionRates, props.showBalanceAdjustments]
   );
   const settlement = account.settlementAccountId ? page.accounts.find(item => item.id === account.settlementAccountId) : undefined;
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const hasCycle = !!(account.statementStartDate && account.paymentDate);
   const startDay = account.statementStartDate || 1;
   const dueDay = account.paymentDate || 25;
@@ -90,7 +112,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
   const nextDue = toPay ? toPay.due : current.due;
   const nextAmount = toPay ? Math.max(0, toPay.charged - toPay.paid) : metrics.balanceOwed;
 
-  const spend = useMemo(() => toDatedAmounts(page.own.filter(tx => !tx.transferId && !tx.isBalanceAdjustment), page.convert), [page.own, page.convert]);
+  const spend = useMemo(() => toDatedAmounts(page.own.filter(tx => !tx.transferId && !isCorrection(tx)), page.convert), [page.own, page.convert]);
   const pace = useMemo(() => {
     const now = cumulativeSpend(spend, current, today);
     const previous = periods[1] ? cumulativeSpend(spend, periods[1]) : [];
@@ -112,7 +134,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
     const lookup = categoryName(props.categories);
     const colours = new Map<string, string | undefined>();
     const items = page.own
-      .filter(tx => !tx.transferId && !tx.isBalanceAdjustment && tx.date >= isoDay(current.start) && page.convert(tx) < 0)
+      .filter(tx => !tx.transferId && !isCorrection(tx) && tx.date >= isoDay(current.start) && page.convert(tx) < 0)
       .map(tx => {
         const { label, color } = lookup(tx.category);
         colours.set(label, color);
@@ -134,6 +156,18 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
     return next;
   }, [account.annualFee, account.annualFeeDate, account.openingDate, today]);
 
+  // AT-503: the next expected card payment as Planning sees it (Schedule shows card payments read-only and sends you
+  // here); changing it writes the same forecast-only override, never the statement or the Ledger.
+  const planned = useMemo(() => {
+    const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 31);
+    const to = new Date(today.getFullYear(), today.getMonth() + 2, today.getDate());
+    return buildOccurrences({ recurring: [], overrides: recurringTransactionOverrides, bills: [], accounts: page.accounts, transactions: page.transactions, from, to, today, includeSynthetic: true })
+      .filter(o => o.sourceId.startsWith('cc-pmt-') && o.toAccountId === account.id)
+      .sort((a, b) => a.date.localeCompare(b.date))[0] ?? null;
+  }, [recurringTransactionOverrides, page.accounts, page.transactions, today, account.id]);
+  // AT-501 / A76: holds the bank hasn't booked yet: not owed until booked, shown apart.
+  const pendingHolds = props.accountTransactions.filter(item => item.tx.isPending && item.tx.amount < 0).reduce((sum, item) => safeAdd(sum, -page.convert(item.tx)), 0);
+
   const utilization = account.creditLimit ? metrics.utilization : 0;
   const tone = utilization > 70 ? 'loss' : utilization > 30 ? 'amber' : 'pine';
   const dueIn = daysUntil(nextDue, today);
@@ -141,6 +175,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
   const judged = rows.filter(row => row.onTime !== null && row.charged > 0).length;
 
   return (
+    <>
     <AccountShell
       account={account}
       context={`${account.cardNetwork || 'Credit card'}${account.last4 ? ` ending ${account.last4}` : ''}${account.financialInstitution ? `, ${account.financialInstitution}` : ''}`}
@@ -151,7 +186,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
       kpis={[
         { label: 'Available', value: account.creditLimit ? money(metrics.availableCredit, account) : '—', context: account.creditLimit ? <>of <Amount value={account.creditLimit} currency={account.currency} /></> : 'No limit set' },
         { label: 'Credit used', value: account.creditLimit ? pct(utilization, 1) : '—', context: utilization > 30 ? 'Above 30%' : 'Healthy' },
-        { label: 'This cycle', value: money(pace.at(-1)?.thisCycle ?? 0, account), context: `Since ${shortDay(current.start)}` },
+        { label: 'This cycle', value: money(pace.at(-1)?.thisCycle ?? 0, account), context: pendingHolds > 0 ? <>Plus <Amount value={pendingHolds} currency={account.currency} /> pending, not booked</> : `Since ${shortDay(current.start)}` },
         { label: 'Paid on time', value: judged ? `${onTimeCount} of ${judged}` : '—', context: 'Last 12 statements' },
       ]}
       links={page.links}
@@ -177,6 +212,16 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
                     ]} />
                   </div>
                   <div className="mt-4"><PayFrom card={account} settlement={settlement} due={nextDue} amount={nextAmount} onOpenAccount={props.onOpenAccount} /></div>
+                  {planned && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                      <p className="type-caption min-w-0 text-muted">
+                        {planned.suppressed ? 'Left out of your forecast' : <>Next payment in your forecast: <Amount value={planned.amount} currency={planned.currency} /> on {shortDay(new Date(`${planned.date}T00:00:00`))}</>}
+                        {planned.isOverride && !planned.suppressed && planned.sourceValues ? <>, changed from {shortDay(new Date(`${planned.sourceValues.date}T00:00:00`))}</> : null}
+                      </p>
+                      <Button size="sm" variant="secondary" onPress={() => setAdjusting(planned)}>Change expected payment</Button>
+                    </div>
+                  )}
+                  <p className="type-caption mt-3 text-muted">Purchases count as spending when you make them. Paying the card from {settlement?.name ?? 'your account'} is a move between your accounts, so it is never counted as spending again.</p>
                 </Section>
                 <Section span="wide" title="Cycle pace" subtitle="Spending so far this cycle, against the same days of the last cycle and the average of three">
                   <TimeSeries
@@ -200,10 +245,41 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
                   {recurring.length === 0 ? <p className="type-body text-muted">Nothing recurring is billed to this card.</p> : (
                     <>
                       <ul className="divide-y divide-line">
-                        {recurring.slice(0, 8).map(item => <li key={item.id}><Row title={item.merchant || item.description} context={`${item.frequency}, next ${shortDay(item.nextDueDate)}`} trailing={<Amount value={-item.amount} currency={item.currency} tone="flow" />} /></li>)}
+                        {recurring.slice(0, 8).map(item => {
+                          const occurrence = nextRecurring.get(item.id)?.occurrence;
+                          return (
+                            <li key={item.id}>
+                              <Row
+                                title={item.merchant || item.description}
+                                context={item.frequency + ', next ' + shortDay(item.nextDueDate)}
+                                trailing={<Amount value={-item.amount} currency={item.currency} tone="flow" />}
+                                onPress={occurrence ? () => setDetailItem(occurrence) : undefined}
+                              />
+                            </li>
+                          );
+                        })}
                       </ul>
                       <p className="type-caption mt-2 text-muted">About <Amount value={recurring.reduce((sum, item) => sum + (item.frequency === 'yearly' ? item.amount / 12 : item.frequency === 'weekly' ? (item.amount * 52) / 12 : item.amount), 0)} currency={account.currency} /> a month.</p>
                     </>
+                  )}
+                  {detailItem && (
+                    <EventDetailSheet
+                      occurrence={detailItem}
+                      accountName={id => page.accounts.find(item => item.id === id)?.name}
+                      transactionDate={id => page.transactions.find(item => item.id === id)?.date}
+                      onClose={() => setDetailItem(null)}
+                      onAdjust={occurrence => { setDetailItem(null); setOverrideItem(occurrence); }}
+                    />
+                  )}
+                  {overrideItem && (
+                    <RecurringOverrideModal
+                      occurrence={overrideItem}
+                      accounts={page.accounts}
+                      recurringTransactionOverrides={recurringTransactionOverrides}
+                      onClose={() => setOverrideItem(null)}
+                      onSave={saveRecurringOverride}
+                      onDelete={deleteRecurringOverride}
+                    />
                   )}
                 </Section>
                 <Section span="side" title="Cost of the card">
@@ -256,10 +332,22 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
           { label: 'Annual fee', value: account.annualFee ? money(account.annualFee, account) : undefined },
           { label: 'Minimum payment', value: account.minimumPayment ? money(account.minimumPayment, account) : undefined },
           { label: 'Bank', value: account.financialInstitution },
+          ...bankObservationDetails(account),
           { label: 'Opened', value: day(account.openingDate) },
         ]),
       ]}
     />
+    {adjusting && (
+      <RecurringOverrideModal
+        occurrence={adjusting}
+        accounts={page.accounts}
+        recurringTransactionOverrides={recurringTransactionOverrides}
+        onClose={() => setAdjusting(null)}
+        onSave={saveRecurringOverride}
+        onDelete={deleteRecurringOverride}
+      />
+    )}
+    </>
   );
 };
 

@@ -14,6 +14,7 @@ import { Checkbox } from './ui/Fields';
 import { Menu, PointerMenu, type MenuAction } from './ui/Menu';
 import { Amount } from './ui/Money';
 import { Popover, popoverStyles } from './ui/Overlays';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { cn } from '../lib/utils';
 
 export type LedgerItem =
@@ -54,6 +55,10 @@ interface LedgerTableProps {
   columnFilters?: Partial<Record<string, { count: number; title: string; content: React.ReactNode }>>;
   categories: Category[];
   tags: Tag[];
+  /** End-of-day balance when the Ledger shows one account (AT-307). */
+  closingBalanceOf?: (date: string) => { amount: number; currency: string } | undefined;
+  /** Optional columns you chose to hide (AT-301). */
+  hiddenColumns?: ReadonlySet<string>;
 }
 
 const LONG_PRESS_MS = 450;
@@ -184,7 +189,13 @@ const SortHeader: React.FC<{
 
 /** Day-grouped ledger: a table from tablets up, day rows on phones. */
 const LedgerTable: React.FC<LedgerTableProps> = props => {
-  const { items, isPhone, isCompact, selectedIds, isSelecting, sort, onSort, onToggle, onToggleGroup, onOpen, onCategorise, onExpand, onStartSelecting, amountOf, accountOf, locationOf, logoOf, menuFor, filtersFor, onFilterTo, columnFilters, categories, tags } = props;
+  const { items, isPhone, isCompact, selectedIds, isSelecting, sort, onSort, onToggle, onToggleGroup, onOpen, onCategorise, onExpand, onStartSelecting, amountOf, accountOf, locationOf, logoOf, menuFor, filtersFor, onFilterTo, columnFilters, categories, tags, closingBalanceOf, hiddenColumns } = props;
+  const hide = (column: string) => hiddenColumns?.has(column) ? 'hidden' : '';
+  // The day header spans the middle columns; count only those showing, or ghost columns push the amounts out of line.
+  const belowLg = useIsMobile(1024);
+  const belowXl = useIsMobile(1280);
+  const visible = (column: string) => !hiddenColumns?.has(column) && !(column === 'account' && belowLg) && !((column === 'location' || column === 'tags') && belowXl);
+  const middleColumns = ['account', 'category', 'location', 'tags'].filter(visible).length + 1;
   const isDark = useIsDark();
   const pressTimer = useRef<number>(0);
   const didLongPress = useRef(false);
@@ -270,7 +281,10 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
     return (
       <div className="space-y-3">
         {days.map(({ header, rows }) => (
-          <DayGroup key={header.id} label={header.formattedDate} total={<Amount value={header.totalEur} currency={getMainCurrency()} tone="flow" />}>
+          <DayGroup key={header.id} label={header.formattedDate} total={<>
+            <Amount value={header.totalEur} currency={getMainCurrency()} tone="flow" />
+            {closingBalanceOf?.(header.date) && <span className="text-muted"> · balance <Amount value={closingBalanceOf(header.date)!.amount} currency={closingBalanceOf(header.date)!.currency} /></span>}
+          </>}>
             <ul className="divide-y divide-line">
               {rows.map(tx => {
                 const isSelected = selectedIds.has(tx.id);
@@ -366,12 +380,14 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
           <caption className="sr-only">Transactions</caption>
           <colgroup>
             <col className="w-10" />
-            <col className="w-[300px]" />
-            <col className="w-[250px] max-lg:hidden" />
-            <col className="w-[200px]" />
-            <col className="w-[200px] max-xl:hidden" />
-            <col className="w-[180px] max-xl:hidden" />
-            <col />
+            {/* Below lg the details column takes what's left, so the amount keeps room for a full figure. */}
+            <col className={belowLg ? undefined : 'w-[300px]'} />
+            {/* A hidden cell doesn't free its column's width in a fixed table, so only showing columns get a col. */}
+            {visible('account') && <col className="w-[250px]" />}
+            {visible('category') && <col className="w-[200px]" />}
+            {visible('location') && <col className="w-[200px]" />}
+            {visible('tags') && <col className="w-[180px]" />}
+            <col className={belowLg ? 'w-[120px]' : undefined} />
             <col className="w-12" />
           </colgroup>
           <thead className="border-b border-line">
@@ -386,11 +402,11 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
                   {null}
                 </Checkbox>
               </th>
-              <SortHeader id="description" label="Transaction details" sort={sort} onSort={onSort} filter={columnFilters?.description} className="w-[300px] max-w-[300px]" />
-              <SortHeader id="account" label="Account" sort={sort} onSort={onSort} filter={columnFilters?.account} className="w-[250px] max-w-[250px] max-lg:hidden" />
-              <SortHeader id="category" label="Category" sort={sort} onSort={onSort} filter={columnFilters?.category} className="w-[200px] max-w-[200px]" />
-              <SortHeader id="location" label="Location" sort={sort} onSort={onSort} filter={columnFilters?.location} className="w-[200px] max-w-[200px] max-xl:hidden" />
-              <th scope="col" className="type-label h-10 px-3 text-left text-muted w-[180px] max-w-[180px] max-xl:hidden">
+              <SortHeader id="description" label="Transaction details" sort={sort} onSort={onSort} filter={columnFilters?.description} className="w-[300px] max-w-[300px] max-lg:w-auto max-lg:max-w-none" />
+              <SortHeader id="account" label="Account" sort={sort} onSort={onSort} filter={columnFilters?.account} className={cn("w-[250px] max-w-[250px] max-lg:hidden", hide("account"))} />
+              <SortHeader id="category" label="Category" sort={sort} onSort={onSort} filter={columnFilters?.category} className={cn("w-[200px] max-w-[200px]", hide("category"))} />
+              <SortHeader id="location" label="Location" sort={sort} onSort={onSort} filter={columnFilters?.location} className={cn("w-[200px] max-w-[200px] max-xl:hidden", hide("location"))} />
+              <th scope="col" className={cn("type-label h-10 px-3 text-left text-muted w-[180px] max-w-[180px] max-xl:hidden", hide("tags"))}>
                 <div className="flex items-center justify-between gap-1">
                   <span>Tags</span>
                   {columnFilters?.tags && (
@@ -441,10 +457,11 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
                         {null}
                       </Checkbox>
                     </td>
-                    <th scope="rowgroup" colSpan={5} className="border-t border-line px-3 text-left">
+                    <th scope="rowgroup" colSpan={middleColumns} className="border-t border-line px-3 text-left">
                       <span className="inline-flex items-center gap-2">
                         <span className="text-[13px] font-medium text-ink">{item.formattedDate}</span>
                         <span className="text-[13px] text-muted tabular-nums">{item.count} {item.count === 1 ? 'record' : 'records'}</span>
+                        {closingBalanceOf?.(item.date) && <span className="text-[13px] text-muted tabular-nums">· balance <Amount value={closingBalanceOf(item.date)!.amount} currency={closingBalanceOf(item.date)!.currency} /></span>}
                       </span>
                     </th>
                     <td className="type-figure-row border-t border-line px-3 text-right text-ink"><Amount value={item.totalEur} currency={getMainCurrency()} tone="flow" /></td>
@@ -475,7 +492,7 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
                     <div className={cn('flex min-w-0 max-w-[300px] items-center gap-2.5', tx.parentTransactionId && 'pl-6')}>
                       {(tx.isSplitParent || tx.isCombinedParent) && <IconButton icon={tx.isExpanded ? 'expand_more' : 'chevron_right'} label={tx.isExpanded ? 'Hide parts' : 'Show parts'} onPress={() => onExpand(tx.id)} className="size-8 shrink-0" iconSize={16} />}
                       {!isCompact && <Logo tx={tx} url={logoOf(tx)} icon={look.icon} account={account.account} />}
-                      <button type="button" onClick={() => onOpen(tx)} className="min-w-0 flex-1 cursor-pointer text-left overflow-hidden">
+                      <button type="button" data-ledger-row={tx.id} onClick={() => onOpen(tx)} className="min-w-0 flex-1 cursor-pointer text-left overflow-hidden">
                         <span className="flex min-w-0 items-center gap-1.5">
                           <span className="type-body-strong truncate text-ink">{tx.description}</span>
                           {marks(tx)}
@@ -492,7 +509,7 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
                       </button>
                     </div>
                   </td>
-                  <td className="w-[250px] max-w-[250px] border-t border-line px-3 max-lg:hidden overflow-hidden">
+                  <td className={cn("w-[250px] max-w-[250px] border-t border-line px-3 max-lg:hidden overflow-hidden", hide("account"))}>
                     <div className="flex min-w-0 items-center gap-2.5">
                       <AccountLogoTile url={account.logoUrl} isTransfer={tx.isTransfer} label={account.name} />
                       <div className="min-w-0 flex-1">
@@ -501,7 +518,7 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
                       </div>
                     </div>
                   </td>
-                  <td className="w-[200px] max-w-[200px] border-t border-line px-3 overflow-hidden">
+                  <td className={cn("w-[200px] max-w-[200px] border-t border-line px-3 overflow-hidden", hide("category"))}>
                     {tx.isTransfer ? (
                       tx.transferLabel ? (
                         <div className="flex max-w-full min-w-0 items-center gap-2 rounded-full text-ink">
@@ -540,8 +557,8 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
                       </button>
                     )}
                   </td>
-                  <td className="type-body truncate w-[200px] max-w-[200px] border-t border-line px-3 text-muted max-xl:hidden">{location ?? '—'}</td>
-                  <td className="w-[180px] max-w-[180px] border-t border-line px-3 max-xl:hidden overflow-hidden">
+                  <td className={cn("type-body truncate w-[200px] max-w-[200px] border-t border-line px-3 text-muted max-xl:hidden", hide("location"))}>{location ?? '—'}</td>
+                  <td className={cn("w-[180px] max-w-[180px] border-t border-line px-3 max-xl:hidden overflow-hidden", hide("tags"))}>
                     {firstTag ? (
                       <span className="type-caption inline-flex max-w-full min-w-0 items-center gap-1.5 text-ink">
                         <Icon name={firstTag.icon || 'tag'} size={14} style={{ color: adaptColorForTheme(firstTag.color, isDark) }} className="shrink-0" />

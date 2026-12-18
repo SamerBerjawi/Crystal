@@ -1,3 +1,6 @@
+import { goalsWithBookedProgress } from './goalContributions';
+import type { Invoice } from '../types';
+import { holdsMoney } from './accountScope';
 import {
   Account,
   AccountType,
@@ -35,6 +38,9 @@ import {
 } from '../utils';
 import {
   forecastFromData,
+  forecastRateGaps,
+  hasUnassignedForecastMovements,
+  isForecastCashAccount,
   horizonTiles,
   mergeWarrantTaxBills,
 } from './forecastModel';
@@ -101,11 +107,13 @@ export const mapHistoricalDurationToForecast = (duration: Duration): ForecastDur
   }
 };
 
-export const computeMonthFlow = (analyticsTransactions: Transaction[]) => {
-  const monthPrefix = toLocalISOString(new Date()).slice(0, 7);
+export const computeMonthFlow = (analyticsTransactions: Transaction[], referenceDate: Date = new Date()) => {
+  const todayIso = toLocalISOString(referenceDate);
+  const monthPrefix = todayIso.slice(0, 7);
   return analyticsTransactions.reduce(
     (flow, tx) => {
-      if (tx.transferId || !tx.date.startsWith(monthPrefix)) return flow;
+      const day = tx.date.slice(0, 10);
+      if (tx.transferId || !day.startsWith(monthPrefix) || day > todayIso) return flow;
       const eur = convertToMain(tx.amount, tx.currency);
       if (tx.type === 'income') flow.income += eur;
       else flow.spending += Math.abs(eur);
@@ -208,6 +216,8 @@ export const computeDashboardForecast = (params: {
   warrants: Warrant[];
   recurringTransactionOverrides: RecurringTransactionOverride[];
   forecastDuration: ForecastDuration;
+  invoices?: Invoice[];
+  conversionRates?: Record<string, number>;
 }) => {
   const {
     accounts,
@@ -221,6 +231,8 @@ export const computeDashboardForecast = (params: {
     warrants,
     recurringTransactionOverrides,
     forecastDuration,
+    invoices,
+    conversionRates,
   } = params;
 
   const projectionEndDate = new Date();
@@ -246,6 +258,7 @@ export const computeDashboardForecast = (params: {
     {
       recurring: recurringTransactions,
       overrides: recurringTransactionOverrides,
+      invoices,
       bills: mergeWarrantTaxBills(billsAndPayments, warrants, selectedAccounts, accounts),
       accounts,
       transactions,
@@ -256,7 +269,7 @@ export const computeDashboardForecast = (params: {
     activeGoalIds,
     today,
     projectionEndDate > aYearOut ? projectionEndDate : aYearOut,
-    convertToMain
+    (amount, currency) => convertToMain(amount, currency, conversionRates),
   );
 
   const chartEnd = toLocalISOString(projectionEndDate);
@@ -277,7 +290,14 @@ export const computeDashboardForecast = (params: {
     }
     if (!lowest || day.total < lowest.value) lowest = { value: day.total, date: day.date };
   }
+  const missingRates = forecastRateGaps(projection, selectedAccounts, conversionRates);
+  const hasMissingAccounts = !!projection.missingCommitmentAccountIds?.length;
+  const hasUnassigned = hasUnassignedForecastMovements(projection);
+  const hasNonCashAccounts = selectedAccounts.some(account => !isForecastCashAccount(account));
+  const coverage = missingRates.length || hasMissingAccounts || hasUnassigned || hasNonCashAccounts
+    ? { missingRates, hasMissingAccounts, hasUnassigned, hasNonCashAccounts } : undefined;
   const next30Raw = {
+    coverage,
     days: window30.map(day => ({ date: day.date, total: day.total })),
     expectedIn: safeRound(expectedIn, 2),
     goingOut: safeRound(goingOut, 2),
@@ -285,8 +305,10 @@ export const computeDashboardForecast = (params: {
   };
 
   return {
+    goalProgress: goalsWithBookedProgress(financialGoals, accounts, transactions,
+      [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices ?? [], todayIso, projection.goalReceiptClaims),
     forecastChartData: chartData,
-    lowestBalanceForecasts: horizonTiles(projection.days, today),
+    lowestBalanceForecasts: coverage ? [] : horizonTiles(projection.days, today),
     next30Raw,
   };
 };
@@ -760,7 +782,7 @@ export const computeGlobalAssetAndLiabilityGroups = (
   analyticsTransactions: Transaction[],
   loanPaymentOverrides: LoanPaymentOverrides
 ) => {
-  const openAccounts = analyticsAccounts.filter(acc => acc.status !== 'closed');
+  const openAccounts = analyticsAccounts.filter(holdsMoney);
   const { totalAssets, totalDebt } = calculateAccountTotals(
     openAccounts,
     analyticsTransactions,
@@ -1024,7 +1046,7 @@ export const computeCreditCardStatements = (
       accountId: account.id,
       accountName: account.name,
       currency: account.currency,
-      accountBalance: account.balance,
+      accountBalance: resolveAccountBalance(account, transactions),
       creditLimit: account.creditLimit,
       cardNetwork: account.cardNetwork,
       financialInstitution: account.financialInstitution,
@@ -1054,18 +1076,20 @@ export const computeCreditCardStatements = (
 export const computeLiquidityAndSavingsRate = (
   analyticsAccounts: Account[],
   analyticsTransactions: Transaction[],
-  duration: Duration
+  duration: Duration,
+  referenceDate: Date = new Date()
 ) => {
-  const openAccounts = analyticsAccounts.filter(acc => acc.status !== 'closed');
+  const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
+  const openAccounts = analyticsAccounts.filter(holdsMoney);
   const liquidCash = openAccounts
     .filter(acc => LIQUID_ACCOUNT_TYPES.includes(acc.type))
-    .reduce((sum, acc) => sum + convertToMain(acc.balance, acc.currency), 0);
+    .reduce((sum, acc) => sum + convertToMain(resolveAccountBalance(acc, analyticsTransactions, undefined, { referenceDate: today }), acc.currency), 0);
 
-  const threeMonthsAgo = new Date();
+  const threeMonthsAgo = new Date(today);
   threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
   const expenseTxs = analyticsTransactions.filter(t => {
     const d = parseLocalDate(t.date);
-    return d >= threeMonthsAgo && t.type === 'expense' && !t.transferId;
+    return d >= threeMonthsAgo && d <= today && t.type === 'expense' && !t.transferId;
   });
   const totalSpend = expenseTxs.reduce(
     (sum, tx) => sum + Math.abs(convertToMain(tx.amount, tx.currency)),

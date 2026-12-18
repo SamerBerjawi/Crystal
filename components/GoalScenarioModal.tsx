@@ -1,12 +1,12 @@
 import { getMainCurrency } from '../utils';
 import React, { useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import type { Account, FinancialGoal, GoalCategory, RecurrenceFrequency } from '../types';
+import type { Account, BillPayment, FinancialGoal, GoalCategory, GoalMilestone, GoalSourceLink, Invoice, RecurrenceFrequency, RecurringTransaction } from '../types';
 import { FREQUENCIES } from '../constants';
 import { draftFromGoal, emptyGoalDraft, goalAccounts, planGoal, type GoalDraft } from '../utils/goalsModel';
 import { sortAccountsByType } from '../utils/accountsModel';
 import { Button } from './ui/Actions';
-import { AmountInput, DateInput, TextInput } from './ui/Fields';
+import { AmountInput, Checkbox, DateInput, TextInput } from './ui/Fields';
 import { SidePanel } from './ui/Overlays';
 import { Select, type PickerOption } from './ui/Pickers';
 import { SmoothTab, type SwipeTabItem } from './ui/smooth-tab';
@@ -18,6 +18,9 @@ interface GoalScenarioModalProps {
   financialGoals: FinancialGoal[];
   parentId?: string;
   accounts: Account[];
+  bills?: BillPayment[];
+  recurringTransactions?: RecurringTransaction[];
+  invoices?: Invoice[];
 }
 
 type Shape = 'by-date' | 'ongoing' | 'bucket';
@@ -32,12 +35,15 @@ const AMOUNT_LABELS = {
 const NONE = 'none';
 
 /** The goal form (GOL-01, GOL-02): short by default, and what a bucket doesn't need goes away. */
-const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({ onClose, onSave, goalToEdit, financialGoals, parentId, accounts }) => {
+const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({
+  onClose, onSave, goalToEdit, financialGoals, parentId, accounts, bills = [], recurringTransactions = [], invoices = [],
+}) => {
   const isEditing = !!goalToEdit;
   const isSubGoal = !!parentId;
   const initial = useRef<GoalDraft>(goalToEdit ? draftFromGoal(goalToEdit) : emptyGoalDraft(getMainCurrency(), new Date(), parentId));
   const [draft, setDraft] = useState<GoalDraft>(initial.current);
   const update = (patch: Partial<GoalDraft>) => setDraft(prev => ({ ...prev, ...patch }));
+  const [selectedSourceLinkKey, setSelectedSourceLinkKey] = useState<string>('');
 
   const isBucket = draft.category === 'bucket';
   const isOngoing = draft.timing === 'ongoing';
@@ -60,6 +66,23 @@ const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({ onClose, onSave, 
     { id: NONE, label: 'None' },
     ...financialGoals.filter(goal => goal.isBucket && goal.id !== goalToEdit?.id).map(goal => ({ id: goal.id, label: goal.name })),
   ], [financialGoals, goalToEdit]);
+
+  const obligationOptions = useMemo<(PickerOption & { link: GoalSourceLink })[]>(() => {
+    const out: (PickerOption & { link: GoalSourceLink })[] = [];
+    for (const b of bills) {
+      if (b.status === 'paid' || b.status === 'cancelled' || b.status === 'expired' || b.status === 'waived') continue;
+      out.push({ id: `bill:${b.id}`, label: `Bill · ${b.description} (${b.dueDate})`, link: { kind: 'bill', id: b.id, label: b.description } });
+    }
+    for (const r of recurringTransactions) {
+      if (r.isSynthetic || r.pausedAt) continue;
+      out.push({ id: `recurring:${r.id}`, label: `Series · ${r.merchant || r.description}`, link: { kind: 'recurring', id: r.id, label: r.merchant || r.description } });
+    }
+    for (const inv of invoices) {
+      if (inv.direction !== 'sent' || (inv.status !== 'sent' && inv.status !== 'overdue')) continue;
+      out.push({ id: `invoice:${inv.id}`, label: `Invoice · ${inv.number || inv.entityName}`, link: { kind: 'invoice', id: inv.id, label: inv.number || inv.entityName } });
+    }
+    return out;
+  }, [bills, recurringTransactions, invoices]);
 
   const setShape = (next: string) => {
     if (next === 'bucket') update({ category: 'bucket' });
@@ -102,7 +125,7 @@ const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({ onClose, onSave, 
             <Select label="Goal type" options={CATEGORIES} value={category} onChange={id => update({ category: id as GoalCategory })} />
             <div className="grid grid-cols-2 gap-3">
               <AmountInput label={labels.target} currency={getMainCurrency()} value={draft.amount} onChange={amount => update({ amount })} />
-              <AmountInput label={labels.current} currency={getMainCurrency()} value={draft.saved} onChange={saved => update({ saved })} />
+              <AmountInput label={goalToEdit?.bookedContributions?.length ? 'Manual progress before booked contributions' : labels.current} currency={draft.currency} value={draft.saved} onChange={saved => update({ saved })} />
             </div>
 
             {isOngoing ? (
@@ -128,6 +151,165 @@ const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({ onClose, onSave, 
             {category === 'savings' && (
               <Select label="Saving into" options={accountOptions} value={draft.destinationAccountId || NONE} onChange={id => update({ destinationAccountId: id === NONE ? '' : id })} help="Optional. Contributions then show as a transfer in the forecast." />
             )}
+            {!isOngoing && (
+              <section aria-label="Project milestones" className="space-y-2.5 rounded-[var(--radius-md)] border border-line p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="type-label text-ink">Project milestones</span>
+                    <p className="type-caption text-muted">Split deposits, installments, and final payments across exact dates.</p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="add-01"
+                    onPress={() => {
+                      const nextMilestone: GoalMilestone = {
+                        id: `ms-${Date.now()}-${draft.milestones.length + 1}`,
+                        name: draft.milestones.length === 0 ? 'Deposit' : 'Installment',
+                        kind: draft.milestones.length === 0 ? 'deposit' : 'installment',
+                        amount: 0,
+                        date: draft.date || new Date().toISOString().slice(0, 10),
+                        accountId: draft.paymentAccountId || undefined,
+                      };
+                      update({ milestones: [...draft.milestones, nextMilestone] });
+                    }}
+                  >
+                    Add milestone
+                  </Button>
+                </div>
+                {draft.milestones.map((ms, idx) => (
+                  <div key={ms.id} className="space-y-2 rounded-[var(--radius-sm)] bg-inset/50 p-2.5">
+                    <div className="grid grid-cols-[1fr_115px] gap-2 max-sm:grid-cols-1">
+                      <TextInput
+                        label={`Milestone ${idx + 1}`}
+                        value={ms.name}
+                        onChange={name => {
+                          const next = [...draft.milestones];
+                          next[idx] = { ...ms, name };
+                          update({ milestones: next });
+                        }}
+                      />
+                      <Select
+                        label="Stage"
+                        options={[
+                          { id: 'deposit', label: 'Deposit' },
+                          { id: 'installment', label: 'Installment' },
+                          { id: 'final-payment', label: 'Final payment' },
+                          { id: 'income', label: 'Expected inflow' },
+                        ]}
+                        value={ms.kind}
+                        onChange={k => {
+                          const next = [...draft.milestones];
+                          next[idx] = { ...ms, kind: k as GoalMilestone['kind'] };
+                          update({ milestones: next });
+                        }}
+                      />
+                    </div>
+                    <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2 max-sm:grid-cols-1">
+                      <TextInput
+                        label="Amount"
+                        inputMode="decimal"
+                        value={ms.amount ? String(ms.amount) : ''}
+                        onChange={val => {
+                          const next = [...draft.milestones];
+                          next[idx] = { ...ms, amount: Number(val) || 0 };
+                          update({ milestones: next });
+                        }}
+                      />
+                      <DateInput
+                        label="Date"
+                        value={ms.date}
+                        onChange={date => {
+                          const next = [...draft.milestones];
+                          next[idx] = { ...ms, date };
+                          update({ milestones: next });
+                        }}
+                      />
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onPress={() => update({ milestones: draft.milestones.filter((_, i) => i !== idx) })}
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                    <Checkbox
+                      isSelected={!!ms.paid}
+                      onChange={paid => {
+                        const next = [...draft.milestones];
+                        next[idx] = { ...ms, paid };
+                        update({ milestones: next });
+                      }}
+                    >
+                      Milestone already paid / settled
+                    </Checkbox>
+                  </div>
+                ))}
+                {draft.milestones.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      const total = draft.milestones.reduce((s, m) => s + (m.kind === 'income' ? 0 : m.amount), 0);
+                      if (total > 0) update({ amount: String(total) });
+                    }}
+                  >
+                    Match target to milestone expenses ({draft.milestones.reduce((s, m) => s + (m.kind === 'income' ? 0 : m.amount), 0)})
+                  </Button>
+                )}
+              </section>
+            )}
+
+            {obligationOptions.length > 0 && (
+              <div className="space-y-2 rounded-[var(--radius-md)] border border-line p-3">
+                <span className="type-label text-ink">Link existing scheduled obligation (no double count)</span>
+                <p className="type-caption text-muted">When linked, Schedule &amp; Bills stays authoritative so Forecast never projects it twice.</p>
+                <div className="flex items-end gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Select
+                      label="Scheduled obligation"
+                      placeholder="Choose a bill, series, or invoice"
+                      options={obligationOptions}
+                      value={selectedSourceLinkKey || null}
+                      onChange={setSelectedSourceLinkKey}
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={!selectedSourceLinkKey}
+                    onPress={() => {
+                      const opt = obligationOptions.find(o => o.id === selectedSourceLinkKey);
+                      if (!opt) return;
+                      if (!draft.sourceLinks.some(l => l.kind === opt.link.kind && l.id === opt.link.id)) {
+                        update({ sourceLinks: [...draft.sourceLinks, opt.link] });
+                      }
+                      setSelectedSourceLinkKey('');
+                    }}
+                  >
+                    Link
+                  </Button>
+                </div>
+                {draft.sourceLinks.length > 0 && (
+                  <ul className="space-y-1 pt-1">
+                    {draft.sourceLinks.map(link => (
+                      <li key={`${link.kind}:${link.id}`} className="flex items-center justify-between gap-2 text-xs text-muted">
+                        <span className="truncate">{link.kind}: {link.label || link.id}</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => update({ sourceLinks: draft.sourceLinks.filter(l => !(l.kind === link.kind && l.id === link.id)) })}
+                        >
+                          Unlink
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            <TextInput label="Notes" placeholder="Optional notes or milestone details" value={draft.notes} onChange={notes => update({ notes })} />
             {!isSubGoal && parentOptions.length > 1 && <Select label="Bucket" options={parentOptions} value={draft.parentId || NONE} onChange={id => update({ parentId: id === NONE ? '' : id })} />}
           </>
         )}

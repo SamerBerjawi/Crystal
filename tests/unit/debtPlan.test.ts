@@ -56,10 +56,10 @@ test('a payment that does not cover the interest never finishes and is named', (
   assert.deepEqual(r.stuck, ['a']);
 });
 
-test('debts with no payment or no balance are left out', () => {
+test('only debts with no balance are left out', () => {
   const r = simulatePlan([{ id: 'a', name: 'A', balance: 500, rate: 0, minimum: 0 }, { id: 'b', name: 'B', balance: 0, rate: 5, minimum: 10 }], 50, 'avalanche', today);
-  assert.equal(r.months, 0);
-  assert.equal(r.balances[0], 0);
+  assert.equal(r.months, 10);
+  assert.equal(r.balances[0], 500);
 });
 
 test('a one-time lump sum accelerates payoff and records per-debt interest', () => {
@@ -69,4 +69,23 @@ test('a one-time lump sum accelerates payoff and records per-debt interest', () 
   assert.equal(boosted.avalanche.order[0].month, 0);
   assert.ok(boosted.avalanche.months! < base.avalanche.months!);
   assert.ok(boosted.saved.avalanche > base.saved.avalanche);
+});
+
+test('PLAN-001 zero minimum can be cleared by extra or lump without changing actual debt', () => {
+  const d = Object.freeze({...card,balance:1000,minimum:0,rate:0});
+  const c = comparePlans([d],100,today);
+  assert.equal(c.minimums.months,null);
+  assert.equal(c.avalanche.months,10);
+  assert.equal(c.avalanche.interest,0);
+  assert.deepEqual(simulatePlan([d],300,'snowball',today).balances,[1000,700,400,100,0]);
+  assert.equal(comparePlans([d],0,today,1000).snowball.months,0);
+  assert.equal(comparePlans([{...d,rate:12}],100,today).avalanche.balances[1],910);
+});
+
+test('two rates conserve monthly budget while strategies prioritize different debts', () => {
+  const debts = [{...card,balance:1000,rate:12,minimum:10},{...loan,balance:100,rate:0,minimum:10}];
+  const c = comparePlans(debts,90,today);
+  // Month one ends with 910 + 90 or 1000 + 0. Month two charges 9.10 or 10.
+  assert.deepEqual(c.avalanche.balances.slice(0,3),[1100,1000,899.1]);
+  assert.deepEqual(c.snowball.balances.slice(0,3),[1100,1000,900]);
 });

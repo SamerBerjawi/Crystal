@@ -52,14 +52,13 @@ const MerchantDetailModal: React.FC<MerchantDetailModalProps> = ({ isOpen, onClo
   const [draft, setDraft] = useState(saved);
   const [tab, setTab] = useState('details');
   const [refreshedAt, setRefreshedAt] = useState<number>();
-  // A merchant's first branch goes onto its transactions. After that, a transaction may be at a different branch, so it's a choice.
-  const [stampTransactions, setStampTransactions] = useState(saved.branches.length === 0);
+  const [stampTransactions, setStampTransactions] = useState(false);
 
   useEffect(() => {
     const next = draftFrom(initialRule, logoKey, merchantName);
     setSaved(next);
     setDraft(next);
-    setStampTransactions(next.branches.length === 0);
+    setStampTransactions(false);
     // Only a different merchant restarts the draft: a keyword saved here also changes the rule's filing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [logoKey]);
@@ -137,7 +136,7 @@ const MerchantDetailModal: React.FC<MerchantDetailModalProps> = ({ isOpen, onClo
             <MerchantBranches branches={draft.branches} onChange={branches => update({ branches })} />
             {draft.branches.length > 0 && transactionCount > 0 && (
               <Switch isSelected={stampTransactions} onChange={setStampTransactions}>
-                Put the primary branch on {transactionCount === 1 ? 'its transaction' : `all ${transactionCount} transactions`}
+                Fill missing locations on {transactionCount} {transactionCount === 1 ? 'transaction' : 'transactions'}
               </Switch>
             )}
           </>

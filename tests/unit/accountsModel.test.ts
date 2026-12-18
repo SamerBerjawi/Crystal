@@ -129,9 +129,12 @@ test('BUG-04: reconstructs 90-day portfolio net worth respecting Property priceH
 
 test('BUG-05: computes Cash segment net flow over 30 days (not 90 days) and excludes internal transfers', () => {
   const cashAccounts: Account[] = [
+    { id: 's1', name: 'Savings', type: 'Savings', balance: 200, currency: 'EUR' },
     { id: 'c1', name: 'Checking', type: 'Checking', balance: 2000, currency: 'EUR' },
   ];
   const txs: Transaction[] = [
+    { id: 'tx-transfer-in', accountId: 's1', date: '2026-06-06', description: 'From checking', amount: 200,
+      category: 'Transfer', type: 'income', transferId: 'tr-1', currency: 'EUR' },
     {
       id: 'tx-10d',
       accountId: 'c1',

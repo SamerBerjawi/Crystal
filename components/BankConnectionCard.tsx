@@ -6,7 +6,7 @@ import { Badge } from './ui/Display';
 import { Menu } from './ui/Menu';
 import { Amount } from './ui/Money';
 import { Banner } from './ui/States';
-import { accountKindLabel, getBankCoverageNote } from '../utils/bankCoverage';
+import { accountKindLabel, accountSyncLine, getBankCoverageNote } from '../utils/bankCoverage';
 import { parseApiError } from '../utils/apiError';
 import { countDeleted } from '../utils/deletedSync';
 import { describeConsentExpiry, getConsentExpiry } from '../utils/consentExpiry';
@@ -97,11 +97,14 @@ const BankConnectionCard: React.FC<BankConnectionCardProps> = ({ connection, acc
                       ? <p className="type-caption truncate text-muted">Linked to {linked.name}</p>
                       : <Badge tone="attention">Not linked</Badge>}
                   </div>
+                  {linked && <p className={`type-caption mt-0.5 ${account.lastResult?.error || account.lastResult?.balanceError ? 'text-money-out' : 'text-muted'}`}>{accountSyncLine(account)}</p>}
                 </div>
                 <Amount value={account.balance} currency={account.currency} className="type-figure-row text-ink" />
                 <div className="flex items-center gap-1">
                   <Button size="sm" variant={linked ? 'ghost' : 'primary'} onPress={() => onLink(account)}>{linked ? 'Edit link' : 'Link'}</Button>
-                  <IconButton icon="sync" label={`Sync ${account.name}`} onPress={() => onSync(account)} />
+                  {account.lastResult?.error
+                    ? <Button size="sm" variant="secondary" icon="sync" onPress={() => onSync(account)}>Retry</Button>
+                    : <IconButton icon="sync" label={`Sync ${account.name}`} onPress={() => onSync(account)} />}
                 </div>
               </li>
             );

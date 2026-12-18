@@ -42,7 +42,7 @@ const McpServersPanel: React.FC = () => {
     <div className="space-y-4">
       <div>
         <h4 className="type-body-strong text-ink">Connected tools</h4>
-        <p className="type-caption text-muted">Add an outside MCP server so Ask Crystal can look things up there too. Crystal only uses tools that declare themselves read-only, and treats what comes back as information, never as instructions. Questions you ask may be sent to it.</p>
+        <p className="type-caption text-muted">Add an outside MCP server so Ask Crystal can look things up there too. Crystal only lists tools whose metadata declares <code>readOnlyHint</code> (not independently enforced on the remote server) and instructs the model to treat outputs as data. Questions and conversation tool arguments may be sent to connected servers—only add servers you trust.</p>
       </div>
       {error && <Banner tone="error">{error}</Banner>}
       {notice && <Banner tone="info">{notice}</Banner>}

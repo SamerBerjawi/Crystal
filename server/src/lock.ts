@@ -20,10 +20,11 @@ const pinChangeRateLimiter = createRateLimiter({
 const pinUnlockRateLimiter = createRateLimiter({
     namespace: 'pin-unlock',
     windowMs: 15 * 60 * 1000,
-    maxAttempts: 15,
+    maxAttempts: 10,
     blockMs: 15 * 60 * 1000,
     message: 'Too many unlock attempts. Please wait 15 minutes and try again.',
-    key: req => `${req.ip}:${(req as AuthRequest).user?.id || 'anonymous'}`,
+    // Key by user + session so rotating X-Forwarded-For cannot bypass the attempt ceiling.
+    key: req => `${(req as AuthRequest).user?.id || 'anonymous'}:${(req as AuthRequest).user?.sessionId || req.ip}`,
 });
 
 const passwordMatches = async (userId: number | undefined, password: unknown) => {
@@ -49,7 +50,7 @@ router.get('/status', authenticateToken, async (req: AuthRequest, res) => {
 
 // Setting a PIN needs the password, so someone at an open screen can't take over the lock.
 router.put('/pin', authenticateToken, pinChangeRateLimiter, async (req: AuthRequest, res) => {
-    const { password, pin } = req.body;
+    const { password, pin } = req.body || {};
     if (typeof pin !== 'string' || !PIN_PATTERN.test(pin)) {
         return res.status(400).json({ message: 'A PIN is four digits.' });
     }
@@ -83,12 +84,22 @@ router.delete('/pin', authenticateToken, pinChangeRateLimiter, async (req: AuthR
 
 router.post('/lock', authenticateToken, async (req: AuthRequest, res) => {
     try {
-        const result = await db.query(
-            `UPDATE user_sessions SET locked_at = NOW(), pin_failures = 0
-             WHERE id = $1 AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND pin_hash IS NOT NULL)`,
-            [req.user?.sessionId, req.user?.id]
+        const statusRes = await db.query(
+            `SELECT u.pin_hash IS NOT NULL AS "hasPin", s.locked_at IS NOT NULL AS "alreadyLocked"
+             FROM users u JOIN user_sessions s ON s.user_id = u.id
+             WHERE u.id = $1 AND s.id = $2`,
+            [req.user?.id, req.user?.sessionId]
         );
-        if (result.rowCount === 0) return res.status(409).json({ message: 'Set a PIN first.' });
+        const row = statusRes.rows[0];
+        if (!row?.hasPin) return res.status(409).json({ message: 'Set a PIN first.' });
+        // Re-locking an already locked session must be a no-op so failed PIN attempts (`pin_failures`) cannot be reset.
+        if (!row.alreadyLocked) {
+            await db.query(
+                `UPDATE user_sessions SET locked_at = NOW(), pin_failures = 0
+                 WHERE id = $1 AND user_id = $2 AND locked_at IS NULL`,
+                [req.user?.sessionId, req.user?.id]
+            );
+        }
         res.json({ isLocked: true });
     } catch (err) {
         console.error(err);

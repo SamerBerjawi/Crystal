@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { Budget, Category, Transaction } from '../types';
 import { convertToMain } from '../utils';
 import { averageMonthlySpend, autofillPlan, monthOf } from '../utils/budgetModel';
@@ -46,7 +47,8 @@ const QuickBudgetPreviewModal: React.FC<QuickBudgetPreviewModalProps> = ({
   currency,
   onApply,
 }) => {
-  const todayMonth = useMemo(() => monthOf(new Date()), []);
+  const today = useLocalDate();
+  const todayMonth = useMemo(() => monthOf(today), [today]);
 
   const items = useMemo<DiffItem[]>(() => {
     const avgMap = averageMonthlySpend(transactions, todayMonth, periodInMonths, {
@@ -188,6 +190,9 @@ const QuickBudgetPreviewModal: React.FC<QuickBudgetPreviewModalProps> = ({
               {items.length} proposed
             </span>
           </div>
+          <p className="type-caption text-muted">
+            Applying caps updates Budget limits only and never adds or changes Forecast movements.
+          </p>
 
           <div className="max-h-[380px] overflow-y-auto divide-y divide-line pr-1">
             {items.map(item => {

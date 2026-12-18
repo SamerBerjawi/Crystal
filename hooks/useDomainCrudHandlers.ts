@@ -1,3 +1,4 @@
+import { rememberDeletedRecurringReceipts, rememberReducedRecurringReceipts } from '../utils/recurringEvidence';
 import { useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
@@ -6,7 +7,6 @@ import type {
   AppPreferences,
   AssetClosureDetails,
   BillPayment,
-  BillPaymentStatus,
   Budget,
   Category,
   EnableBankingConnection,
@@ -36,10 +36,17 @@ import { applySavedRules, spareChangeFor } from '../utils/rules';
 import { applyAssetLoanChoice, normalizeLoanAssetLinks } from '../utils/accountLinks';
 import { upsertEntity, removeEntityById } from '../utils/collection';
 import { withEditLocks } from '../utils/lockedFields';
+import { importUndo, markImportEdit } from '../utils/importReview';
+import { withRevision } from '../utils/transactionHistory';
+import { transactionsAfterAccountDelete, unlinkFromAccounts, unlinkFromBanks, snapshotForDelete, restoreDeletedAccount, goalLinksTo, bankLinksTo, unlinkFromGoals } from '../utils/accountDeletion';
 import { forgetDeleted, rememberDeleted } from '../utils/deletedSync';
-import { applyBalanceChanges, applyTransactionChanges, planTransactionChanges } from '../utils/transactionChanges';
+import { linkIssuesIntroduced } from '../utils/transactionLinks';
+import { applyBalanceChanges, applyTransactionChanges, expandDeletion, planTransactionChanges } from '../utils/transactionChanges';
 import { collectCategorySubtreeNames, reassignDeletedCategoryAcrossEntities, renameCategoryAcrossEntities } from '../utils/categoryRefactor';
 import { updateActivityStreak } from '../utils/challengesModel';
+import { applyWarrantTaxBillUpdate, isOpenPaymentTermStatus, reconcileLinkedObligationsOnTxChange } from '../utils/forecastModel';
+import { billLinkIds } from '../utils/scheduleModel';
+import { planQuickBillPayment } from '../utils/manualMatch';
 
 interface UseDomainCrudHandlersParams {
   accounts: Account[];
@@ -51,6 +58,7 @@ interface UseDomainCrudHandlersParams {
   recurringTransactions: RecurringTransaction[];
   setRecurringTransactions: React.Dispatch<React.SetStateAction<RecurringTransaction[]>>;
   setRecurringTransactionOverrides: React.Dispatch<React.SetStateAction<RecurringTransactionOverride[]>>;
+  loanPaymentOverrides: LoanPaymentOverrides;
   setLoanPaymentOverrides: React.Dispatch<React.SetStateAction<LoanPaymentOverrides>>;
   setFinancialGoals: React.Dispatch<React.SetStateAction<FinancialGoal[]>>;
   setGoalOrderState: React.Dispatch<React.SetStateAction<string[]>>;
@@ -85,7 +93,7 @@ interface UseDomainCrudHandlersParams {
   viewingHoldingSymbol: string | null;
   setViewingHoldingSymbol: React.Dispatch<React.SetStateAction<string | null>>;
   setCurrentPage: (page: Page, tab?: string | null) => void;
-  transactionsViewFilters: React.MutableRefObject<{ accountName?: string | null; tagId?: string | null }>;
+  transactionsViewFilters: React.MutableRefObject<{ accountId?: string | null; accountName?: string | null; tagId?: string | null }>;
   markSliceDirty: (slice?: keyof FinancialData) => void;
 }
 
@@ -99,6 +107,7 @@ export function useDomainCrudHandlers({
   recurringTransactions,
   setRecurringTransactions,
   setRecurringTransactionOverrides,
+  loanPaymentOverrides,
   setLoanPaymentOverrides,
   setFinancialGoals,
   setGoalOrderState,
@@ -182,6 +191,8 @@ export function useDomainCrudHandlers({
     const accountWithDefaults = { ...accountData, includeInAnalytics: accountData.includeInAnalytics ?? true } as Omit<Account, 'id'> & { id?: string };
     const finalAccountId = accountData.id || `acc-${uuidv4()}`;
     const savedAccount = { ...accountWithDefaults, id: finalAccountId } as Account;
+    // Rows saved in the same step (an import that creates the account) must see it before React re-renders.
+    if (!accountsRef.current.some(acc => acc.id === finalAccountId)) accountsRef.current = [...accountsRef.current, { ...savedAccount, status: 'open' }];
 
     setAccounts(prev => {
       const isNew = !prev.some(acc => acc.id === finalAccountId);
@@ -212,8 +223,11 @@ export function useDomainCrudHandlers({
     });
   }, [setAccounts]);
 
-  const handleToggleAccountStatus = useCallback((accountId: string) => {
-    setAccounts(prev => prev.map(acc => acc.id === accountId ? { ...acc, status: acc.status === 'closed' ? 'open' : 'closed', closureDetails: undefined } : acc));
+  // AT-406: closing records the day it took effect (today unless given); reopening clears it.
+  const handleToggleAccountStatus = useCallback((accountId: string, closedOn?: string) => {
+    setAccounts(prev => prev.map(acc => acc.id !== accountId ? acc : acc.status === 'closed'
+      ? { ...acc, status: 'open', closureDetails: undefined, closedOn: undefined, archivedOn: undefined }
+      : { ...acc, status: 'closed', closureDetails: undefined, closedOn: closedOn || toLocalISOString(new Date()) }));
   }, [setAccounts]);
 
   const handleCloseAsset = useCallback((accountId: string, details: AssetClosureDetails) => {
@@ -242,7 +256,8 @@ export function useDomainCrudHandlers({
           return {
             ...acc,
             status: 'closed' as const,
-            closureDetails: incomeTx ? { ...details, transactionId: incomeTx.id } : details,
+            closureDetails: { ...details, valueBefore: acc.balance, ...(incomeTx ? { transactionId: incomeTx.id } : {}) },
+            closedOn: details.date,
             balance: 0
           };
         }
@@ -281,7 +296,10 @@ export function useDomainCrudHandlers({
             ...acc,
             status: 'open' as const,
             closureDetails: undefined,
-            balance: details.value
+            closedOn: undefined,
+            archivedOn: undefined,
+            // AT-605: back to what it was worth before, not the sale price (older closures kept only the sale price).
+            balance: details.valueBefore ?? details.value
           };
         }
         if (details.closureType === 'Sold' && details.incomeAccountId && acc.id === details.incomeAccountId) {
@@ -302,20 +320,50 @@ export function useDomainCrudHandlers({
     const accountToDelete = accountsRef.current.find(acc => acc.id === accountId);
     if (!accountToDelete) return;
     const impactedRecurringIds = new Set(recurringTransactionsRef.current.filter(rt => rt.accountId === accountId || rt.toAccountId === accountId).map(rt => rt.id));
-    setAccounts(prev => prev.filter(acc => acc.id !== accountId).map(acc => {
-      if (acc.linkedAssetId === accountId) return { ...acc, linkedAssetId: undefined };
-      return acc;
-    }));
-    setTransactions(prev => prev.filter(tx => tx.accountId !== accountId));
-    setInvestmentTransactions(prev => prev.filter(tx => tx.symbol !== accountToDelete.symbol));
-    setWarrants(prev => prev.filter(w => w.isin !== accountToDelete.symbol));
-    setManualWarrantPrices(prev => { const { [accountToDelete.symbol || '']: _, ...rest } = prev; return rest; });
+    // AT-406 recovery: what this removes, for Undo. Goals and bank links are read inside their updaters (only setters reach here).
+    const snapshot = snapshotForDelete(accountId, { accounts: accountsRef.current, transactions: transactionsRef.current, recurringTransactions: recurringTransactionsRef.current, billsAndPayments: billsAndPaymentsRef.current, financialGoals: [], connections: [] })!;
+    // AT-406: every link is handled on purpose (utils/accountDeletion.ts); the dialog listed them before you confirmed.
+    setAccounts(prev => unlinkFromAccounts(prev.filter(acc => acc.id !== accountId), accountId));
+    setTransactions(prev => transactionsAfterAccountDelete(accountId, prev));
+    setFinancialGoals(prev => { snapshot.goalLinks = goalLinksTo(prev, accountId); return unlinkFromGoals(prev, accountId); });
+    setEnableBankingConnections(prev => { snapshot.bankLinks = bankLinksTo(prev, accountId); return unlinkFromBanks(prev, accountId); });
+    // Only an account with a symbol owns investment rows and warrants (an empty symbol used to match unrelated rows).
+    const symbol = accountToDelete.symbol;
+    if (symbol) {
+      snapshot.investmentTransactions = investmentTransactionsRef.current.filter(tx => tx.symbol === symbol);
+      snapshot.warrants = warrantsRef.current.filter(w => w.isin === symbol);
+      setInvestmentTransactions(prev => prev.filter(tx => tx.symbol !== symbol));
+      setWarrants(prev => prev.filter(w => w.isin !== symbol));
+      setManualWarrantPrices(prev => { snapshot.manualPrice = prev[symbol]; const { [symbol]: _, ...rest } = prev; return rest; });
+    }
     setRecurringTransactions(prev => prev.filter(rt => rt.accountId !== accountId && rt.toAccountId !== accountId));
-    if (impactedRecurringIds.size > 0) { setRecurringTransactionOverrides(prev => prev.filter(override => !impactedRecurringIds.has(override.recurringTransactionId))); }
+    if (impactedRecurringIds.size > 0) { setRecurringTransactionOverrides(prev => { snapshot.overrides = prev.filter(override => impactedRecurringIds.has(override.recurringTransactionId)); return prev.filter(override => !impactedRecurringIds.has(override.recurringTransactionId)); }); }
     setBillsAndPayments(prev => prev.filter(bill => bill.accountId !== accountId));
     if (viewingAccountIdRef.current === accountId) { setViewingAccountId(null); setCurrentPage('Accounts'); }
     if (viewingHoldingSymbolRef.current === accountToDelete.symbol) { setViewingHoldingSymbol(null); setCurrentPage('Investments'); }
-  }, [setCurrentPage, setAccounts, setBillsAndPayments, setInvestmentTransactions, setManualWarrantPrices, setRecurringTransactionOverrides, setRecurringTransactions, setTransactions, setViewingAccountId, setViewingHoldingSymbol, setWarrants]);
+    toast.success(`Deleted ${accountToDelete.name}`, {
+      duration: 15000,
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          const restore = restoreDeletedAccount(snapshot);
+          setAccounts(restore.accounts);
+          setTransactions(restore.transactions);
+          setRecurringTransactions(restore.recurringTransactions);
+          setRecurringTransactionOverrides(restore.overrides);
+          setBillsAndPayments(restore.billsAndPayments);
+          setFinancialGoals(restore.financialGoals);
+          setEnableBankingConnections(restore.connections);
+          if (symbol) {
+            setInvestmentTransactions(restore.investmentTransactions);
+            setWarrants(restore.warrants);
+            if (snapshot.manualPrice !== undefined) setManualWarrantPrices(prev => (symbol in prev ? prev : { ...prev, [symbol]: snapshot.manualPrice! }));
+          }
+          toast.success(`${accountToDelete.name} is back`);
+        },
+      },
+    });
+  }, [setCurrentPage, setAccounts, setBillsAndPayments, setInvestmentTransactions, setManualWarrantPrices, setRecurringTransactionOverrides, setRecurringTransactions, setTransactions, setViewingAccountId, setViewingHoldingSymbol, setWarrants, setFinancialGoals, setEnableBankingConnections]);
 
   const handleSaveTransaction = useCallback((
     transactionDataArray: (Omit<Transaction, 'id'> & { id?: string })[],
@@ -337,7 +385,7 @@ export function useDomainCrudHandlers({
       finalTxArray.slice().forEach(tx => {
         if (!isNewRecord(tx)) return;
         if (tx.transferId?.startsWith('spare-')) return;
-        if (tx.type !== 'expense') return;
+        if (tx.type !== 'expense' || tx.isPending) return;
 
         const linkedSpareChangeAccount = currentAccounts.find(a =>
           a.type === 'Investment' &&
@@ -383,9 +431,11 @@ export function useDomainCrudHandlers({
     }
 
     if (!options?.fromSync && !options?.isNew) {
+      const at = new Date().toISOString();
       finalTxArray.forEach((tx, index) => {
         if (!tx.id) return;
-        finalTxArray[index] = withEditLocks(transactionsRef.current.find(existing => existing.id === tx.id), tx);
+        const previous = transactionsRef.current.find(existing => existing.id === tx.id);
+        finalTxArray[index] = withRevision(previous, markImportEdit(previous, withEditLocks(previous, tx)), at);
       });
     }
 
@@ -398,16 +448,55 @@ export function useDomainCrudHandlers({
       }
     }
 
+    if (transactionIdsToDelete.length) {
+      const removedIds = new Set(transactionIdsToDelete);
+      const deleted = transactionsRef.current.filter(tx => removedIds.has(tx.id));
+      const today = toLocalISOString(new Date());
+      setRecurringTransactions(previous => rememberDeletedRecurringReceipts(previous, deleted, today));
+    }
+
     const changes = planTransactionChanges(transactionsRef.current, finalTxArray, transactionIdsToDelete, currentAccounts);
-    transactionsRef.current = applyTransactionChanges(transactionsRef.current, changes);
+    if (changes.updated.some(tx => tx.recurringSourceId && tx.recurringOccurrenceDate)) {
+      const prior = transactionsRef.current;
+      const today = toLocalISOString(new Date());
+      setRecurringTransactions(previous => rememberReducedRecurringReceipts(previous, prior, changes.updated, today));
+    }
+    const nextTransactions = applyTransactionChanges(transactionsRef.current, changes);
+    // AT-102: refuse a change that would break a transfer, split or combined link. Problems that already existed don't block.
+    const broken = linkIssuesIntroduced(transactionsRef.current, nextTransactions, currentAccounts);
+    if (broken.length > 0) {
+      toast.error('Not saved: this would break a linked transaction', { description: broken.map(issue => issue.detail).slice(0, 2).join('. ') });
+      return false;
+    }
+    transactionsRef.current = nextTransactions;
     setTransactions(prev => applyTransactionChanges(prev, changes));
     if (Object.keys(changes.balanceChanges).length > 0) setAccounts(prev => applyBalanceChanges(prev, changes.balanceChanges));
-  }, [setAccounts, setEnableBankingConnections, setTransactions]);
+
+    // Reconcile transaction-backed Bills and Warrant Tax Payments when linked transactions are edited or deleted (REVIEW-004).
+    const linkedReconciled = reconcileLinkedObligationsOnTxChange(
+      billsAndPaymentsRef.current,
+      warrantsRef.current,
+      nextTransactions,
+      transactionIdsToDelete,
+      currentAccounts, new Date(), loanPaymentOverrides,
+    );
+    if (linkedReconciled.billsChanged) {
+      billsAndPaymentsRef.current = linkedReconciled.bills;
+      setBillsAndPayments(linkedReconciled.bills);
+    }
+    if (linkedReconciled.warrantsChanged) {
+      warrantsRef.current = linkedReconciled.warrants;
+      setWarrants(linkedReconciled.warrants);
+    }
+    return true;
+  }, [loanPaymentOverrides, setAccounts, setBillsAndPayments, setEnableBankingConnections, setRecurringTransactions, setTransactions, setWarrants]);
 
   const handleDeleteTransactions = useCallback((transactionIds: string[], options?: { resyncable?: boolean }) => {
     if (transactionIds.length === 0) return;
+    // A split purchase takes its parts and a transfer both sides, as the Ledger does, so no page leaves half a link (AT-304).
+    transactionIds = expandDeletion(transactionsRef.current, transactionIds);
     const deletedTxs = transactionsRef.current.filter(t => transactionIds.includes(t.id));
-    handleSaveTransaction([], transactionIds, { resyncable: options?.resyncable });
+    if (handleSaveTransaction([], transactionIds, { resyncable: options?.resyncable }) === false) return;
     toast.success(
       deletedTxs.length === 1 
         ? `Deleted "${deletedTxs[0].description}"`
@@ -601,38 +690,25 @@ export function useDomainCrudHandlers({
   }, [setTasks]);
 
   const handleSaveWarrant = useCallback((warrantData: Omit<Warrant, 'id'> & { id?: string }) => {
-    let warrantId = warrantData.id;
     if (warrantData.id) {
       setWarrants(prev => prev.map(w => w.id === warrantData.id ? { ...w, ...warrantData } as Warrant : w));
     } else {
-      warrantId = `warr-${uuidv4()}`;
+      const warrantId = `warr-${uuidv4()}`;
       setWarrants(prev => [...prev, { ...warrantData, id: warrantId } as Warrant]);
       if (warrantData.isin && !accountsRef.current.some(acc => acc.type === 'Investment' && acc.symbol?.toUpperCase() === warrantData.isin.toUpperCase())) {
         handleSaveAccount({ name: warrantData.name || 'Warrant', type: 'Investment', subType: 'Warrant', symbol: warrantData.isin.toUpperCase(), balance: 0, currency: 'EUR' });
       }
     }
 
-    if (warrantId) {
-      setBillsAndPayments(prev =>
-        prev.filter(
-          b => b.warrantId !== warrantId && !b.id.startsWith(`bill-tax-${warrantId}-`) && !b.id.startsWith(`warrant-tax-${warrantId}-`)
-        )
-      );
-    }
-  }, [handleSaveAccount, setBillsAndPayments, setWarrants]);
+  }, [handleSaveAccount, setWarrants]);
 
   const handleDeleteWarrant = useCallback((warrantId: string) => {
     const warrantToDelete = warrantsRef.current.find(w => w.id === warrantId);
     setWarrants(prev => prev.filter(w => w.id !== warrantId));
-    setBillsAndPayments(prev =>
-      prev.filter(
-        b => b.warrantId !== warrantId && !b.id.startsWith(`bill-tax-${warrantId}-`) && !b.id.startsWith(`warrant-tax-${warrantId}-`)
-      )
-    );
     if (warrantToDelete) {
       setManualWarrantPrices(prev => { const updated = { ...prev }; delete updated[warrantToDelete.isin]; return updated; });
     }
-  }, [setBillsAndPayments, setManualWarrantPrices, setWarrants]);
+  }, [setManualWarrantPrices, setWarrants]);
 
   const handleManualWarrantPrice = useCallback((isin: string, priceOrEntries: number | null | { date: string, price: number }[], date?: string) => {
     if (Array.isArray(priceOrEntries)) {
@@ -676,26 +752,10 @@ export function useDomainCrudHandlers({
   }, [setTags, setTransactions, transactionsViewFilters]);
 
   const handleSaveBillPayment = useCallback((billData: Omit<BillPayment, 'id'> & { id?: string }) => {
-    if (billData.id?.startsWith('warrant-tax-')) {
+    if (billData.id?.startsWith('warrant-tax-') && !billsAndPaymentsRef.current.some(b => b.id === billData.id)) {
       const billId = billData.id;
-      setWarrants(prev =>
-        prev.map(w => {
-          if (!billId.startsWith(`warrant-tax-${w.id}-`)) return w;
-          const termId = billId.slice(`warrant-tax-${w.id}-`.length);
-          const nextTaxPayments = (w.taxPayments || []).map(tp =>
-            tp.id === termId
-              ? {
-                  ...tp,
-                  accountId: billData.accountId || tp.accountId,
-                  dueDate: billData.dueDate,
-                  amount: Math.abs(billData.amount),
-                  status: (billData.status === 'paid' ? 'paid' : 'pending') as 'paid' | 'pending',
-                }
-              : tp
-          );
-          return { ...w, taxPayments: nextTaxPayments };
-        })
-      );
+      const todayIso = toLocalISOString(new Date());
+      setWarrants(prev => applyWarrantTaxBillUpdate(prev, { ...billData, id: billId }, todayIso));
       setBillsAndPayments(prev => prev.filter(b => b.id !== billId));
       return;
     }
@@ -703,7 +763,7 @@ export function useDomainCrudHandlers({
   }, [setBillsAndPayments, setWarrants]);
 
   const handleDeleteBillPayment = useCallback((billId: string) => {
-    if (billId.startsWith('warrant-tax-')) {
+    if (billId.startsWith('warrant-tax-') && !billsAndPaymentsRef.current.some(b => b.id === billId)) {
       setWarrants(prev =>
         prev.map(w => {
           if (!billId.startsWith(`warrant-tax-${w.id}-`)) return w;
@@ -718,12 +778,62 @@ export function useDomainCrudHandlers({
   }, [setBillsAndPayments, setWarrants]);
 
   const handleMarkBillAsPaid = useCallback((billId: string, paymentAccountId: string, paymentDate: string) => {
+    if (billId.startsWith('warrant-tax-') && !billsAndPaymentsRef.current.some(b => b.id === billId)) {
+      const matchedWarrant = warrantsRef.current.find(w => billId.startsWith(`warrant-tax-${w.id}-`));
+      if (!matchedWarrant) return false;
+      const termId = billId.slice(`warrant-tax-${matchedWarrant.id}-`.length);
+      const term = (matchedWarrant.taxPayments || []).find(tp => tp.id === termId);
+      if (!term || !isOpenPaymentTermStatus(term.status)) return false;
+      const remaining = term.status === 'partial'
+        ? safeRound(Math.max(0, term.amount - (term.paidAmount ?? 0)), 2)
+        : safeRound(Math.abs(term.amount), 2);
+      if (remaining <= 0.005) return false;
+      const txId = `txn-${uuidv4()}`;
+      const paymentAccount = accountsRef.current.find(a => a.id === paymentAccountId);
+      if (paymentAccount) {
+        handleSaveTransaction([{
+          id: txId,
+          accountId: paymentAccountId,
+          date: paymentDate,
+          description: `${matchedWarrant.name || matchedWarrant.isin} tax instalment`,
+          amount: -remaining,
+          category: 'Taxes',
+          type: 'expense',
+          currency: paymentAccount.currency,
+        }]);
+      }
+      setWarrants(prev => applyWarrantTaxBillUpdate(prev, {
+        id: billId,
+        description: `${matchedWarrant.name || matchedWarrant.isin} tax instalment`,
+        amount: -term.amount,
+        type: 'payment',
+        currency: paymentAccount?.currency || 'EUR',
+        dueDate: term.dueDate,
+        status: 'paid',
+        accountId: paymentAccountId,
+        resolvedDate: paymentDate,
+        linkedTransactionId: term.linkedTransactionId || (paymentAccount ? txId : undefined),
+        linkedTransactionIds: paymentAccount && term.linkedTransactionId ? [...billLinkIds(term).slice(1), txId] : term.linkedTransactionIds,
+      }, paymentDate));
+      setBillsAndPayments(prev => prev.filter(b => b.id !== billId));
+      return true;
+    }
+
     const bill = billsAndPaymentsRef.current.find(b => b.id === billId);
-    if (!bill) return;
-    setBillsAndPayments(prev => prev.map(b => b.id === billId ? { ...b, status: 'paid' as BillPaymentStatus, accountId: paymentAccountId, dueDate: paymentDate } : b));
-    const paymentAccount = accountsRef.current.find(a => a.id === paymentAccountId);
-    if (paymentAccount) { handleSaveTransaction([{ accountId: paymentAccountId, date: paymentDate, description: bill.description, amount: bill.amount, category: bill.amount >= 0 ? 'Income' : 'Bills & Utilities', type: bill.amount >= 0 ? 'income' : 'expense', currency: paymentAccount.currency, }]); }
-  }, [handleSaveTransaction, setBillsAndPayments]);
+    if (!bill) return false;
+    const accounts = accountsRef.current;
+    const plan = planQuickBillPayment(bill, accounts.find(a => a.id === paymentAccountId),
+      transactionsRef.current, accounts, `txn-${uuidv4()}`, paymentDate);
+    if (plan.ok === false) {
+      toast.error(plan.error);
+      return false;
+    }
+    handleSaveTransaction([plan.transaction]);
+    const next = billsAndPaymentsRef.current.map(item => item.id === billId ? plan.bill : item);
+    billsAndPaymentsRef.current = next;
+    setBillsAndPayments(next);
+    return true;
+  }, [handleSaveTransaction, setBillsAndPayments, setWarrants]);
 
   const handleSaveMembership = useCallback((membershipData: Omit<Membership, 'id'> & { id?: string }) => {
     setMemberships(prev => upsertEntity(prev, membershipData, () => `mem-${uuidv4()}`));
@@ -801,6 +911,7 @@ export function useDomainCrudHandlers({
 
   const handlePublishImport = useCallback(async (items: any[], dataType: ImportDataType, fileName: string, originalData: Record<string, any>[], errors: Record<number, Record<string, string>>, newAccountsArg?: Account[]) => {
     const importId = `imp-${uuidv4()}`;
+    let refused = false;
     if (newAccountsArg && newAccountsArg.length > 0) {
       newAccountsArg.forEach(acc => {
         const netForAccount = dataType === 'transactions'
@@ -839,11 +950,13 @@ export function useDomainCrudHandlers({
       if (newExpenseCats.length > 0) setExpenseCategories(prev => [...prev, ...newExpenseCats]);
 
       const txsWithImportId = items.map(t => ({ ...t, importId }));
-      handleSaveTransaction(txsWithImportId, [], { autoSpareChange: true });
+      if (handleSaveTransaction(txsWithImportId, [], { autoSpareChange: true }) === false) refused = true;
     }
     setUserStats(prev => updateActivityStreak(prev, toLocalISOString(new Date())));
 
-    const details = `Imported ${items.length} ${dataType}${newAccountsArg?.length ? ` and created ${newAccountsArg.length} new accounts` : ''}.`;
+    const details = refused
+      ? `Not imported: the ${dataType} would have broken a linked transaction.`
+      : `Imported ${items.length} ${dataType}${newAccountsArg?.length ? ` and created ${newAccountsArg.length} new accounts` : ''}.`;
 
     setImportExportHistory(prev => [{
       id: importId,
@@ -851,8 +964,8 @@ export function useDomainCrudHandlers({
       dataType,
       fileName,
       date: toLocalDateTimeString(new Date()),
-      status: Object.keys(errors).length > 0 ? 'Failed' : 'Complete',
-      itemCount: items.length,
+      status: refused || Object.keys(errors).length > 0 ? 'Failed' : 'Complete',
+      itemCount: refused ? 0 : items.length,
       details,
       importedData: originalData,
       errors,
@@ -878,8 +991,9 @@ export function useDomainCrudHandlers({
   }, [setImportExportHistory]);
 
   const handleDeleteImportedTransactions = useCallback((importId: string) => {
-    const idsToDelete = transactionsRef.current.filter(t => t.importId === importId).map(t => t.id);
-    if (idsToDelete.length > 0) handleDeleteTransactions(idsToDelete, { resyncable: true });
+    const { remove, kept } = importUndo(importId, transactionsRef.current);
+    if (remove.length > 0) handleDeleteTransactions(remove, { resyncable: true });
+    if (kept > 0) toast.info(`${kept} ${kept === 1 ? 'transaction you edited was' : 'transactions you edited were'} kept`, { description: 'Delete them yourself if they should go too.' });
   }, [handleDeleteTransactions]);
 
   return {

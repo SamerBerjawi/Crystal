@@ -1,5 +1,7 @@
+import { actualAnalyticsTransactions } from './balanceEngine';
+import { replayInvestmentPositions, type CostBasisMethod } from './investmentEngine';
 import type { Currency, InvestmentTransaction, Transaction, Warrant } from '../types';
-import { safeAdd, safeMultiply, round2 } from '../utils';
+import { safeAdd, round2, toLocalISOString } from '../utils';
 import { taxYearRange, type ChecklistItem, type TaxCountry } from './taxCountries';
 
 /*
@@ -24,9 +26,19 @@ export interface TaxLine {
   items?: TaxLineItem[];
 }
 
-export interface TaxSale { date: string; symbol: string; name: string; quantity: number; proceeds: number; costBasis: number; gain: number }
+export interface TaxSale { date: string; symbol: string; name: string; quantity: number; proceeds: number; costBasis: number; gain: number; basisComplete?: boolean }
 
-export type CostBasisMethod = 'average' | 'fifo';
+export type { CostBasisMethod };
+
+export interface WarrantTaxRecord {
+  warrantId: string;
+  warrantName: string;
+  termId: string;
+  label: string;
+  date: string;
+  amount: number;
+  status: 'paid' | 'withheld' | 'partial';
+}
 
 export interface TaxSummary {
   year: number;
@@ -43,6 +55,9 @@ export interface TaxSummary {
   sales: TaxSale[];
   salesProceeds: number;
   salesGain: number;
+  warrantTaxes: WarrantTaxRecord[];
+  warrantTaxPaidTotal: number;
+  warrantTaxWithheldTotal: number;
   transactionCount: number;
 }
 
@@ -97,80 +112,33 @@ export const salesInRange = (
   method: CostBasisMethod = 'average',
   warrants: Warrant[] = [],
 ): TaxSale[] => {
-  const events: InvestmentTransaction[] = [
-    ...warrants.map(w => ({
-      id: `warrant:${w.id}`,
-      symbol: w.isin,
-      name: w.name,
-      quantity: Number(w.quantity) || 0,
-      price: Number(w.grantPrice) || 0,
-      date: w.grantDate,
-      type: 'buy' as const,
-      currency: 'EUR' as Currency,
-    })),
-    ...trades,
-  ];
+  const replay = replayInvestmentPositions({
+    trades,
+    warrants,
+    today: end,
+    method,
+    toEur: toMain,
+    positionGrouping: 'symbol',
+    includeFeesInBasis: false,
+  });
 
-  const ordered = [...events]
-    .filter(t => t.date <= end)
-    .sort((a, b) => a.date.localeCompare(b.date) || (a.type === 'buy' ? -1 : 1));
-
-  if (method === 'fifo') {
-    const lotsBySymbol = new Map<string, { quantity: number; unitCost: number }[]>();
-    const sales: TaxSale[] = [];
-    for (const trade of ordered) {
-      const value = toMain(safeMultiply(trade.quantity, trade.price), trade.currency ?? 'EUR');
-      const lots = lotsBySymbol.get(trade.symbol) ?? [];
-      if (trade.type === 'buy') {
-        const unitCost = trade.quantity > 0 ? value / trade.quantity : 0;
-        lots.push({ quantity: trade.quantity, unitCost });
-      } else {
-        let remaining = trade.quantity;
-        let costBasis = 0;
-        while (remaining > 1e-9 && lots.length > 0) {
-          const head = lots[0];
-          const take = Math.min(remaining, head.quantity);
-          costBasis = safeAdd(costBasis, take * head.unitCost);
-          head.quantity -= take;
-          remaining -= take;
-          if (head.quantity <= 1e-9) lots.shift();
-        }
-        const roundedCost = round2(costBasis);
-        if (trade.date >= start) {
-          sales.push({
-            date: trade.date,
-            symbol: trade.symbol,
-            name: trade.name,
-            quantity: trade.quantity,
-            proceeds: round2(value),
-            costBasis: roundedCost,
-            gain: round2(value - roundedCost),
-          });
-        }
-      }
-      lotsBySymbol.set(trade.symbol, lots);
-    }
-    return sales;
-  }
-
-  const book = new Map<string, { quantity: number; cost: number }>();
-  const sales: TaxSale[] = [];
-  for (const trade of ordered) {
-    const value = toMain(safeMultiply(trade.quantity, trade.price), trade.currency ?? 'EUR');
-    const held = book.get(trade.symbol) ?? { quantity: 0, cost: 0 };
-    if (trade.type === 'buy') {
-      held.quantity = safeAdd(held.quantity, trade.quantity);
-      held.cost = safeAdd(held.cost, value);
-    } else {
-      const average = held.quantity > 0 ? held.cost / held.quantity : 0;
-      const costBasis = round2(Math.min(trade.quantity, held.quantity) * average);
-      held.quantity = Math.max(0, held.quantity - trade.quantity);
-      held.cost = Math.max(0, held.cost - costBasis);
-      if (trade.date >= start) sales.push({ date: trade.date, symbol: trade.symbol, name: trade.name, quantity: trade.quantity, proceeds: round2(value), costBasis, gain: round2(value - costBasis) });
-    }
-    book.set(trade.symbol, held);
-  }
-  return sales;
+  return replay.disposals
+    .filter(d => d.date >= start && d.date <= end)
+    .map(d => {
+      const proceeds = round2(d.proceedsReporting);
+      const costBasis = d.basisComplete && d.costBasisReporting !== null ? round2(d.costBasisReporting) : 0;
+      const gain = d.basisComplete ? round2(proceeds - costBasis) : 0;
+      return {
+        date: d.date,
+        symbol: d.symbol,
+        name: d.name,
+        quantity: d.quantity,
+        proceeds,
+        costBasis,
+        gain,
+        basisComplete: d.basisComplete,
+      };
+    });
 };
 
 export const buildTaxSummary = ({
@@ -186,6 +154,8 @@ export const buildTaxSummary = ({
   toMain,
 }: TaxSummaryInput): TaxSummary => {
   const { start, end, label } = taxYearRange(country, year);
+  const today = toLocalISOString(new Date());
+  const cutoff = end < today ? end : today;
   const income = new Map<string, TaxLine>();
   const investment = new Map<string, TaxLine>();
   const deductible = new Map<string, TaxLine>();
@@ -195,7 +165,7 @@ export const buildTaxSummary = ({
   const excludedSet = new Set(excludedDeductibleCategories.map(c => c.trim().toLowerCase()));
   const tagSet = new Set(deductibleTagIds);
 
-  for (const tx of transactions) {
+  for (const tx of actualAnalyticsTransactions(transactions, cutoff)) {
     const day = tx.date.slice(0, 10);
     if (day < start || day > end) continue;
     if (tx.isSplitParent || tx.isCombinedParent || tx.transferId || tx.isBalanceAdjustment || tx.isMarketAdjustment) continue;
@@ -215,7 +185,32 @@ export const buildTaxSummary = ({
     }
   }
 
-  const sales = salesInRange(investmentTransactions, start, end, toMain, costBasisMethod, warrants);
+  // Preserve historical warrant tax records (paid vs withheld from income, excluding expired/cancelled)
+  // without creating duplicate cash expenses.
+  const warrantTaxes: WarrantTaxRecord[] = [];
+  for (const w of warrants) {
+    for (const tp of w.taxPayments ?? []) {
+      if (tp.status !== 'paid' && tp.status !== 'withheld' && tp.status !== 'partial') continue;
+      const effectiveDate = (tp.resolvedDate || tp.dueDate || w.grantDate || '').slice(0, 10);
+      if (!effectiveDate || effectiveDate < start || effectiveDate > cutoff) continue;
+      const settledAmount = tp.status === 'partial' ? (tp.paidAmount ?? 0) : tp.amount;
+      if (settledAmount <= 0.005) continue;
+      warrantTaxes.push({
+        warrantId: w.id,
+        warrantName: w.name || w.isin,
+        termId: tp.id,
+        label: tp.label,
+        date: effectiveDate,
+        amount: round2(settledAmount),
+        status: tp.status,
+      });
+    }
+  }
+  warrantTaxes.sort((a, b) => a.date.localeCompare(b.date));
+  const warrantTaxPaidTotal = round2(warrantTaxes.filter(t => t.status === 'paid' || t.status === 'partial').reduce((acc, t) => safeAdd(acc, t.amount), 0));
+  const warrantTaxWithheldTotal = round2(warrantTaxes.filter(t => t.status === 'withheld').reduce((acc, t) => safeAdd(acc, t.amount), 0));
+
+  const sales = salesInRange(investmentTransactions, start, cutoff, toMain, costBasisMethod, warrants);
   const incomeLines = sorted(income);
   const investmentLines = sorted(investment);
   const deductibleLines = sorted(deductible);
@@ -225,6 +220,7 @@ export const buildTaxSummary = ({
     investmentIncome: investmentLines, investmentIncomeTotal: sum(investmentLines),
     deductible: deductibleLines, deductibleTotal: sum(deductibleLines),
     sales, salesProceeds: round2(sales.reduce((total, s) => safeAdd(total, s.proceeds), 0)), salesGain: round2(sales.reduce((total, s) => safeAdd(total, s.gain), 0)),
+    warrantTaxes, warrantTaxPaidTotal, warrantTaxWithheldTotal,
     transactionCount,
   };
 };
@@ -278,7 +274,7 @@ export const checklistCsv = (rows: ChecklistRow[]): string => toCsv([
 
 export const transactionsCsv = (transactions: Transaction[], summary: TaxSummary): string => toCsv([
   ['Date', 'Description', 'Category', 'Type', 'Amount', 'Currency'],
-  ...transactions
+  ...actualAnalyticsTransactions(transactions, toLocalISOString(new Date()))
     .filter(tx => tx.date.slice(0, 10) >= summary.start && tx.date.slice(0, 10) <= summary.end && !tx.isSplitParent && !tx.isCombinedParent && !tx.transferId && !tx.isBalanceAdjustment && !tx.isMarketAdjustment)
     .sort((a, b) => a.date.localeCompare(b.date))
     .map(tx => [tx.date.slice(0, 10), tx.description, tx.category, tx.type, Math.abs(tx.amount), tx.currency]),

@@ -1,6 +1,8 @@
+import { actualAnalyticsTransactions, economicLoanTransactions } from './balanceEngine';
 import type { Account, BillPayment, Budget, Category, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
 import { parseLocalDate, round2, safeAdd } from '../utils';
 import { budgetAccountIds, budgetLines, monthBounds, monthOf, monthPace, parentCategoryName, spendByCategory, type BudgetLine, type Convert } from './budgetModel';
+import { accountIdsIn } from './accountScope';
 import { buildOccurrences } from './scheduleModel';
 
 /*
@@ -92,12 +94,15 @@ export const buildRecap = ({
   const todayIso = isoOf(today);
   const inProgress = week.start <= todayIso && todayIso <= week.end;
   const prev = shiftWeek(week, -1);
+  if (inProgress) prev.end = addDays(todayIso, -7);
 
-  const analyticsIds = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
+  const analyticsIds = accountIdsIn(accounts, 'reports');
   const scopedTransactions = accounts.length > 0
     ? transactions.filter(tx => analyticsIds.has(tx.accountId))
     : transactions;
 
+  const actuals = economicLoanTransactions(actualAnalyticsTransactions(transactions, todayIso), accounts)
+    .filter(tx => !accounts.length || analyticsIds.has(tx.accountId));
   const inWeek = (tx: Transaction, range: WeekRange) => {
     const day = tx.date.slice(0, 10);
     return day >= range.start && day <= range.end;
@@ -105,9 +110,9 @@ export const buildRecap = ({
   const abs = (tx: Transaction) => Math.abs(convert(tx.amount, tx.currency));
 
   const total = (range: WeekRange, type: 'expense' | 'income') =>
-    round2(scopedTransactions.filter(tx => counted(tx) && tx.type === type && inWeek(tx, range)).reduce((sum, tx) => safeAdd(sum, abs(tx)), 0));
+    round2(actuals.filter(tx => counted(tx) && tx.type === type && inWeek(tx, range)).reduce((sum, tx) => safeAdd(sum, abs(tx)), 0));
 
-  const rows = scopedTransactions.filter(tx => counted(tx) && inWeek(tx, week));
+  const rows = actuals.filter(tx => counted(tx) && inWeek(tx, week));
   const expenses = rows.filter(tx => tx.type === 'expense');
   const spent = total(week, 'expense');
   const earned = total(week, 'income');
@@ -143,7 +148,7 @@ export const buildRecap = ({
   const reference = parseLocalDate(week.end > todayIso ? todayIso : week.end);
   const month = monthOf(reference);
   const bounds = monthBounds(month);
-  const spend = spendByCategory(scopedTransactions, { from: bounds.from, to: week.end > todayIso ? todayIso : week.end }, { accountIds: budgetAccountIds(accounts), categories, convert });
+  const spend = spendByCategory(actuals, { from: bounds.from, to: week.end > todayIso ? todayIso : week.end }, { accountIds: budgetAccountIds(accounts), categories, convert });
   const hot = budgetLines(budgets, spend, convert, monthPace(month, reference))
     .filter(line => line.limit > 0 && line.pct >= 80)
     .sort((a, b) => b.pct - a.pct)

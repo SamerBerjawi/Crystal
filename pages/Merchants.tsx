@@ -1,10 +1,10 @@
 
-import { setFiling, withFiling } from '../utils/rules';
+import { withFiling } from '../utils/rules';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Page, MerchantRule, Category } from '../types';
 import { useAccountsContext, usePreferencesContext, usePreferencesSelector, useTransactionsContext } from '../contexts/DomainProviders';
 import { getMerchantLogoUrl, normalizeMerchantKey, isBrandfetchLogoRefreshable } from '../utils/brandfetch';
-import { fuzzySearch, convertToMain, formatCurrency, parseLocalDate, getMainCurrency } from '../utils';
+import { fuzzySearch, convertToMain, formatCurrency, parseLocalDate, getMainCurrency, toLocalISOString } from '../utils';
 import { generateSmartRuleSuggestions, SmartRuleSuggestion, convertSuggestionToTransactionRule } from '../utils/ruleSuggestions';
 import MerchantDetailModal from '../components/MerchantDetailModal';
 import PlaceMap from '../components/PlaceMap';
@@ -22,10 +22,11 @@ import { Select } from '../components/ui/Pickers';
 import { Banner, EmptyState, SyncStatus } from '../components/ui/States';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { cn } from '../lib/utils';
-import { branchesOf, branchName, googleMapsUrl, hasCoordinates, keywordOf, keywordRulesFor } from '../utils/merchantModel';
+import { branchesOf, branchName, googleMapsUrl, hasCoordinates, keywordOf, keywordRulesFor, saveMerchant } from '../utils/merchantModel';
 import { computeSpendTrends } from '../utils/merchantTrends';
 import { guessBrandDomain } from '../utils/enableBankingMapper';
 import { NO_BRANCH_MERCHANTS } from '../utils/transactionForm';
+import { actualAnalyticsTransactions, isCorrection } from '../utils/balanceEngine';
 
 interface MerchantsProps {
   setCurrentPage: (page: Page) => void;
@@ -131,11 +132,13 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
   }, [hiddenMerchants, merchantRules, setPreferences]);
 
   const missingMerchantCount = useMemo(() => 
-    transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent && !tx.transferId && !tx.isBalanceAdjustment && (!tx.merchant || !tx.merchant.trim())).length,
+    transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent && !tx.transferId && !isCorrection(tx) && (!tx.merchant || !tx.merchant.trim())).length,
   [transactions]);
 
   const entities = useMemo(() => {
     const map = new Map<string, EntityItem>();
+    // A71: counts and totals use booked rows only; a merchant with only pending or future rows still shows, at zero.
+    const booked = new Set(actualAnalyticsTransactions(transactions, toLocalISOString(new Date())).map(tx => tx.id));
 
     // 1. Process Merchants from ALL Transactions
     transactions.forEach(tx => {
@@ -146,11 +149,12 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
       if (!key) return;
       const mapKey = `merchant:${key}`;
       
-      const val = convertToMain(tx.amount, tx.currency);
+      const isBooked = booked.has(tx.id);
+      const val = isBooked ? convertToMain(tx.amount, tx.currency) : 0;
       const existing = map.get(mapKey);
 
       if (existing) {
-        existing.count += 1;
+        existing.count += isBooked ? 1 : 0;
         existing.totalValue += val;
         if (tx.date > (existing.lastActivity || '')) {
             existing.lastActivity = tx.date;
@@ -165,7 +169,7 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
             logoKey: key,
             name: tx.merchant.trim(), 
             type: 'Merchant', 
-            count: 1, 
+            count: isBooked ? 1 : 0, 
             originalName: tx.merchant,
             totalValue: val,
             lastActivity: tx.date,
@@ -245,22 +249,12 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
   }, [entities, searchTerm, sortBy, showHidden]);
 
   // Category and description are an always file rule. Everything else stays on the merchant (D-105).
-  const handleSaveRule = (key: string, { category, defaultDescription, ...rule }: MerchantRule, oldKey?: string, newName?: string) => {
+  const handleSaveRule = (key: string, rule: MerchantRule, oldKey?: string, newName?: string) => {
       const name = newName || entities.find(entity => entity.logoKey === key)?.name || key;
-      setPreferences(prev => {
-          const nextMerchantRules = { ...prev.merchantRules, [key]: { ...(prev.merchantRules?.[key] || {}), ...rule } };
-          let nextTxRules = prev.transactionRules ?? [];
-          if (oldKey && oldKey !== key) {
-              delete nextMerchantRules[oldKey];
-              nextTxRules = nextTxRules.filter(r => r.id !== `always-${oldKey}`);
-          }
-          return {
-              ...prev,
-              merchantRules: nextMerchantRules,
-              transactionRules: setFiling(nextTxRules, key, name, { category, description: defaultDescription }),
-          };
-      });
+      const oldName = oldKey ? entities.find(entity => entity.logoKey === oldKey)?.name : undefined;
+      setPreferences(prev => ({ ...prev, ...saveMerchant(prev, key, name, rule, oldKey, oldName) }));
   };
+
 
   const handleRefreshLogos = async () => {
       const targetEntities = entities.filter(e => !e.rule?.logo);

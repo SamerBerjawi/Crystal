@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { Client } = require('../../../server/node_modules/pg');
 async function sql<T = any>(query: string, params: unknown[] = []): Promise<T[]> {
-  const c = new Client({ host: '127.0.0.1', port: 54329, user: 'crystal', password: 'crystal_qa_pw', database: 'crystal' });
+  const c = new Client({ host: '127.0.0.1', port: Number(process.env.QA_PG_PORT || 54329), user: 'crystal', password: 'crystal_qa_pw', database: 'crystal' });
   await c.connect();
   try { return (await c.query(query, params)).rows; } finally { await c.end(); }
 }

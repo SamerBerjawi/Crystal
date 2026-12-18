@@ -278,3 +278,16 @@ test('trips_summary detects foreign trips with categories and custom names', () 
   assert.equal(res.trips[0].name, 'Rome Weekend');
   assert.equal(res.trips[0].spend, 130);
 });
+
+test('Ask Crystal uses all open primary accounts from the default Forecast scope', () => {
+  const data = base({
+    accounts: [
+      account({ id: 'closed', name: 'Closed primary', status: 'closed' }),
+      account({ id: 'a', name: 'Open primary A' }),
+      account({ id: 'b', name: 'Open primary B' }),
+    ],
+    transactions: [],
+    recurringTransactions: [],
+  });
+  assert.deepEqual(run('forecast', { days: 7 }, data).accounts, ['Open primary A', 'Open primary B']);
+});

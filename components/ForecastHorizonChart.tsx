@@ -4,6 +4,9 @@ import { area as shapeArea } from 'd3-shape';
 import { formatCurrency, parseLocalDate, getMainCurrency, currencySign } from '../utils';
 import { addDays, iso } from '../utils/scheduleModel';
 import type { Bubble, BubbleLane, ForecastDay } from '../utils/forecastModel';
+import type { AggregatedForecastPoint, ChartGranularity } from '../utils/forecastCommandModel';
+import { Amount } from './ui/Money';
+import { Badge } from './ui/Display';
 import { ChartTooltip, Grid, Line, LineChart, XAxis, YAxis } from '../src/components/charts';
 import { useChartHover, useChartStable, useYScale } from '../src/components/charts/chart-context';
 import { SpotlightIndicator } from '../src/components/charts/spotlight-indicator';
@@ -48,6 +51,14 @@ interface ForecastHorizonChartProps {
   markers?: ChartMarker[];
   /** One line per account instead of the total. */
   lines?: ChartLine[];
+  /** Chart aggregation granularity (P5-02, A71). */
+  granularity?: ChartGranularity;
+  /** Pre-computed bucket series when granularity is weekly or monthly. */
+  buckets?: AggregatedForecastPoint[];
+  /** Plot pure operating cash instead of total incl. accrued valuation. */
+  showCashOnly?: boolean;
+  /** Optional Expected baseline comparison series (without fake uncertainty cones). */
+  baselineLine?: { label: string; values: number[] };
   onOpen: (bubble: Bubble) => void;
   onOpenDay: (date: string) => void;
   onMove: (bubble: Bubble, toDate: string) => void;
@@ -102,6 +113,7 @@ interface LayerProps {
   colour: string;
   laneHeight: number;
   fixedHeight: number;
+  riskBuckets?: AggregatedForecastPoint[];
   onOpen: ForecastHorizonChartProps['onOpen'];
   onMove: ForecastHorizonChartProps['onMove'];
 }
@@ -110,7 +122,7 @@ interface LayerProps {
  * Everything drawn on top of the lines: the Today marker, labelled goals, the lowest point, and the expected
  * transactions as bubbles with a dotted line down to the balance. Bubbles can be dragged, or moved with the arrow keys.
  */
-const HorizonLayer: React.FC<LayerProps> = ({ days, bubbles, lowest, today, markers, showBubbles, hasLines, colour, laneHeight, fixedHeight, onOpen, onMove }) => {
+const HorizonLayer: React.FC<LayerProps> = ({ days, bubbles, lowest, today, markers, showBubbles, hasLines, colour, laneHeight, fixedHeight, riskBuckets, onOpen, onMove }) => {
   const { xScale, innerWidth, innerHeight, margin, width } = useChartStable();
   const yScale = useYScale();
   const [hovered, setHovered] = useState<Bubble | null>(null);
@@ -256,6 +268,26 @@ const HorizonLayer: React.FC<LayerProps> = ({ days, bubbles, lowest, today, mark
         );
       })()}
 
+      {/* Intra-period minimum markers when aggregated weekly/monthly (P5-02, A71). */}
+      {riskBuckets && !hasLines && riskBuckets.filter(b => daySet.has(b.date) && (b.hidesLowerDip || b.hasIntraPeriodRisk)).map(bucket => {
+        const bx = xOf(bucket.date);
+        const by = yScale(bucket.minCash);
+        return (
+          <g key={`min-${bucket.key}`} pointerEvents="none">
+            <title>{`Intra-period low: ${formatCurrency(bucket.minCash, getMainCurrency())} on ${shortDay(bucket.minDate)}`}</title>
+            <line x1={bx} x2={bx} y1={yScale(bucket.closingCash)} y2={by} stroke="var(--attention-text)" strokeDasharray="2 2" strokeWidth={1.5} />
+            <circle
+              cx={bx}
+              cy={by}
+              r={4.5}
+              fill={bucket.minCash < 0 ? 'var(--money-out)' : 'var(--attention-text)'}
+              stroke="var(--solid)"
+              strokeWidth={1.5}
+            />
+          </g>
+        );
+      })}
+
       {showBubbles && placed.map(({ bubble, radius, position }) => {
         const shownDate = drag?.bubble.key === bubble.key ? drag.date : nudge?.key === bubble.key ? nudge.date : bubble.date;
         const x = xOf(shownDate);
@@ -326,64 +358,211 @@ const HorizonLayer: React.FC<LayerProps> = ({ days, bubbles, lowest, today, mark
 (HorizonLayer as unknown as { __isPostOverlay: boolean }).__isPostOverlay = true;
 
 /** The cash horizon (D-010): the balance, your buffer, and everything that moves it as bubbles to drag. */
-const ForecastHorizonChart: React.FC<ForecastHorizonChartProps> = ({ days, bubbles, cushion, lowest, today, plotHeight = DEFAULT_PLOT, revealKey, showBubbles, markers = [], lines, onOpen, onOpenDay, onMove }) => {
+const ForecastHorizonChart: React.FC<ForecastHorizonChartProps> = ({
+  days, bubbles, cushion, lowest, today, plotHeight = DEFAULT_PLOT, revealKey, showBubbles,
+  markers = [], lines, granularity = 'daily', buckets, showCashOnly = false, baselineLine,
+  onOpen, onOpenDay, onMove,
+}) => {
   const hovered = useRef<string | null>(null);
+  const mainCurrency = getMainCurrency();
+  const isAggregated = granularity !== 'daily' && !!buckets && buckets.length > 0;
+  const effectiveShowBubbles = showBubbles && !isAggregated;
 
-  const laneHeight = showBubbles ? LANE : 0;
-  const fixedHeight = showBubbles ? FIXED : 0;
-  const margin = { top: showBubbles ? laneHeight + 8 : 12, right: PAD.right, bottom: AXIS + (showBubbles ? laneHeight + fixedHeight + 8 : 0), left: PAD.left };
+  const laneHeight = effectiveShowBubbles ? LANE : 0;
+  const fixedHeight = effectiveShowBubbles ? FIXED : 0;
+  const margin = { top: effectiveShowBubbles ? laneHeight + 8 : 12, right: PAD.right, bottom: AXIS + (effectiveShowBubbles ? laneHeight + fixedHeight + 8 : 0), left: PAD.left };
   const height = margin.top + plotHeight + margin.bottom;
 
-  const data = useMemo(() => days.map((day, index) => {
-    const row: Record<string, unknown> = { date: parseLocalDate(day.date), total: day.total, buffer: cushion };
-    lines?.forEach(line => { row[line.id] = line.values[index]; });
+  const plottedDays: ForecastDay[] = useMemo(() => {
+    if (isAggregated && buckets) {
+      return buckets.map(b => ({
+        date: b.date,
+        total: showCashOnly ? b.closingCash : b.closingTotal,
+        cash: b.closingCash,
+        byAccount: b.byAccount,
+        net: b.netCash,
+        events: [],
+      }));
+    }
+    return showCashOnly
+      ? days.map(day => ({ ...day, total: day.cash ?? day.total }))
+      : days;
+  }, [isAggregated, buckets, days, showCashOnly]);
+
+  const bucketByDate = useMemo(
+    () => new Map((buckets ?? []).map(b => [b.date, b])),
+    [buckets],
+  );
+  const showMinEnvelope = isAggregated && !!buckets?.some(b => b.hidesLowerDip || b.hasIntraPeriodRisk);
+  const hasBaselineSeries = isAggregated
+    ? !!buckets?.some(b => b.baselineClosingCash !== undefined)
+    : (!!baselineLine && baselineLine.values.length === plottedDays.length);
+
+  const data = useMemo(() => plottedDays.map((day, index) => {
+    const bucket = bucketByDate.get(day.date);
+    const row: Record<string, unknown> = {
+      date: parseLocalDate(day.date),
+      dateIso: day.date,
+      total: day.total,
+      buffer: cushion,
+    };
+    if (showMinEnvelope && bucket) row.minCash = bucket.minCash;
+    if (hasBaselineSeries) {
+      if (isAggregated && bucket) {
+        row.baseline = showCashOnly ? (bucket.baselineClosingCash ?? day.total) : (bucket.baselineClosingTotal ?? day.total);
+      } else if (baselineLine) {
+        row.baseline = baselineLine.values[index];
+      }
+    }
+    if (!isAggregated) {
+      lines?.forEach(line => { row[line.id] = line.values[index]; });
+    } else if (lines && bucket) {
+      lines.forEach(line => { row[line.id] = bucket.byAccount[line.id] ?? 0; });
+    }
     return row;
-  }), [days, lines, cushion]);
+  }), [plottedDays, lines, cushion, bucketByDate, showMinEnvelope, hasBaselineSeries, isAggregated, showCashOnly, baselineLine]);
 
-  const startAt = Math.max(0, days.findIndex(day => day.date === (today ?? days[0]?.date)));
-  const colour = days.length > 1 && days[days.length - 1].total < days[startAt].total ? 'var(--money-out)' : 'var(--primary)';
+  const startAt = Math.max(0, plottedDays.findIndex(day => day.date === (today ?? plottedDays[0]?.date)));
+  const colour = plottedDays.length > 1 && plottedDays[plottedDays.length - 1].total < plottedDays[Math.max(0, startAt)].total ? 'var(--money-out)' : 'var(--primary)';
 
-  const summary = `Balance forecast. ${lowest ? `Lowest point ${formatCurrency(lowest.value, getMainCurrency())} on ${shortDay(lowest.date)}.` : ''} The list has the same figures.`;
+  const summary = `Balance forecast (${granularity}). ${lowest ? `Lowest point ${formatCurrency(lowest.value, mainCurrency)} on ${shortDay(lowest.date)}.` : ''} Expand data table below for exact figures.`;
+
+  const tableRows = useMemo(() => {
+    if (isAggregated && buckets) {
+      return buckets.map(b => ({
+        key: b.key,
+        label: b.label,
+        date: b.date,
+        opening: b.openingCash,
+        inflow: b.cashIn,
+        outflow: b.cashOut,
+        minCash: b.minCash,
+        minDate: b.minDate,
+        closingCash: b.closingCash,
+        valuation: b.valuation,
+        closingTotal: b.closingTotal,
+        risk: b.hasIntraPeriodRisk,
+      }));
+    }
+    const maxSample = days.slice(0, 62);
+    return maxSample.map((d, idx) => ({
+      key: d.date,
+      label: shortDay(d.date),
+      date: d.date,
+      opening: idx === 0 ? round2Fallback((d.cash ?? d.total) - d.net) : round2Fallback(maxSample[idx - 1].cash ?? maxSample[idx - 1].total),
+      inflow: d.events.reduce((s, e) => (e.amount > 0 ? s + e.amount : s), 0),
+      outflow: d.events.reduce((s, e) => (e.amount < 0 ? s + e.amount : s), 0),
+      minCash: d.cash ?? d.total,
+      minDate: d.date,
+      closingCash: d.cash ?? d.total,
+      valuation: d.valuation ?? 0,
+      closingTotal: d.total,
+      risk: (d.cash ?? d.total) < cushion || (d.cash ?? d.total) < 0,
+    }));
+  }, [isAggregated, buckets, days, cushion]);
 
   return (
-    <div className="relative w-full select-none" style={{ height }} role="img" aria-label={summary} onPointerLeave={() => { hovered.current = null; }} onClick={() => { if (hovered.current) onOpenDay(hovered.current); }}>
-      <LineChart data={data} margin={margin} animationDuration={1400} revealSignature={revealKey} style={{ height, width: '100%' }}>
-        <Grid horizontal numTicksRows={3} />
-        {!lines && <SpotlightIndicator seriesKey="total" color={colour} />}
-        {!lines && <HorizonArea seriesKey="total" color={colour} />}
-        {cushion > 0 && <Line dataKey="buffer" label="Buffer" stroke="var(--tomato)" strokeWidth={1.5} strokeDasharray="5,4" curve={curveNatural} fadeEdges={false} showHighlight={false} />}
-        {lines
-          ? lines.map(line => <Line key={line.id} dataKey={line.id} label={line.name} stroke={line.colour} strokeWidth={2} curve={curveNatural} fadeEdges={false} />)
-          : <Line dataKey="total" label="Balance" stroke={colour} strokeWidth={2} curve={curveNatural} fadeEdges={false} />}
-        <XAxis numTicks={5} />
-        <YAxis numTicks={3} tickFormatter={compact} />
-        <HoverSync target={hovered} />
-        <HorizonLayer
-          days={days}
-          bubbles={bubbles}
-          lowest={lowest}
-          today={today ?? days[0]?.date ?? ''}
-          markers={markers}
-          showBubbles={showBubbles}
-          hasLines={!!lines}
-          colour={colour}
-          laneHeight={laneHeight}
-          fixedHeight={fixedHeight}
-          onOpen={onOpen}
-          onMove={onMove}
-        />
-        <ChartTooltip
-          showCrosshair={false}
-          rows={point => [
-            ...(lines
-              ? lines.map(line => ({ color: line.colour, label: line.name, value: formatCurrency(Number(point[line.id]), getMainCurrency()) }))
-              : [{ color: colour, label: 'Balance', value: formatCurrency(Number(point.total), getMainCurrency()) }]),
-            ...(cushion > 0 ? [{ color: 'var(--tomato)', label: 'Buffer', value: formatCurrency(cushion, getMainCurrency()) }] : []),
-          ]}
-        />
-      </LineChart>
+    <div className="space-y-3">
+      <div className="relative w-full select-none" style={{ height }} role="img" aria-label={summary} onPointerLeave={() => { hovered.current = null; }} onClick={() => { if (hovered.current) onOpenDay(hovered.current); }}>
+        <LineChart data={data} margin={margin} animationDuration={1000} revealSignature={`${revealKey}-${granularity}-${showCashOnly}`} style={{ height, width: '100%' }}>
+          <Grid horizontal numTicksRows={3} />
+          {!lines && <SpotlightIndicator seriesKey="total" color={colour} />}
+          {!lines && <HorizonArea seriesKey="total" color={colour} />}
+          {cushion > 0 && <Line dataKey="buffer" label="Buffer" stroke="var(--tomato)" strokeWidth={1.5} strokeDasharray="5,4" curve={curveNatural} fadeEdges={false} showHighlight={false} />}
+          {hasBaselineSeries && (
+            <Line dataKey="baseline" label={baselineLine?.label ?? 'Expected baseline'} stroke="var(--muted)" strokeWidth={1.5} strokeDasharray="4,4" curve={curveNatural} fadeEdges={false} showHighlight={false} />
+          )}
+          {showMinEnvelope && !lines && (
+            <Line dataKey="minCash" label="Intra-period low" stroke="var(--attention-text)" strokeWidth={1.5} strokeDasharray="2,3" curve={curveNatural} fadeEdges={false} showHighlight={false} />
+          )}
+          {lines
+            ? lines.map(line => <Line key={line.id} dataKey={line.id} label={line.name} stroke={line.colour} strokeWidth={2} curve={curveNatural} fadeEdges={false} />)
+            : <Line dataKey="total" label={showCashOnly ? 'Cash' : 'Balance'} stroke={colour} strokeWidth={2} curve={curveNatural} fadeEdges={false} />}
+          <XAxis numTicks={5} />
+          <YAxis numTicks={3} tickFormatter={compact} />
+          <HoverSync target={hovered} />
+          <HorizonLayer
+            days={plottedDays}
+            bubbles={bubbles}
+            lowest={lowest}
+            today={today ?? plottedDays[0]?.date ?? ''}
+            markers={markers}
+            showBubbles={effectiveShowBubbles}
+            hasLines={!!lines}
+            colour={colour}
+            laneHeight={laneHeight}
+            fixedHeight={fixedHeight}
+            riskBuckets={isAggregated ? buckets : undefined}
+            onOpen={onOpen}
+            onMove={onMove}
+          />
+          <ChartTooltip
+            showCrosshair={false}
+            rows={point => {
+              const isoDate = String(point.dateIso ?? '');
+              const bucket = bucketByDate.get(isoDate);
+              return [
+                ...(lines
+                  ? lines.map(line => ({ color: line.colour, label: line.name, value: formatCurrency(Number(point[line.id]), mainCurrency) }))
+                  : [{ color: colour, label: showCashOnly ? 'Closing cash' : 'Balance', value: formatCurrency(Number(point.total), mainCurrency) }]),
+                ...(bucket && bucket.hidesLowerDip
+                  ? [{ color: 'var(--attention-text)', label: `Period low (${shortDay(bucket.minDate)})`, value: formatCurrency(bucket.minCash, mainCurrency) }]
+                  : []),
+                ...(hasBaselineSeries && point.baseline !== undefined
+                  ? [{ color: 'var(--muted)', label: baselineLine?.label ?? 'Expected baseline', value: formatCurrency(Number(point.baseline), mainCurrency) }]
+                  : []),
+                ...(cushion > 0 ? [{ color: 'var(--tomato)', label: 'Buffer', value: formatCurrency(cushion, mainCurrency) }] : []),
+              ];
+            }}
+          />
+        </LineChart>
+      </div>
+
+      {/* Accessible chart table (P5-02) */}
+      <details className="rounded-[var(--radius-md)] border border-line bg-inset/35 px-3 py-2">
+        <summary className="type-caption cursor-pointer font-medium text-ink">
+          Accessible chart table ({tableRows.length} {isAggregated ? (granularity === 'weekly' ? 'weeks' : 'months') : 'days shown'})
+        </summary>
+        <div className="mt-2 max-h-60 overflow-auto">
+          <table className="w-full min-w-[540px] border-collapse text-left">
+            <thead>
+              <tr className="type-label border-b border-line text-muted">
+                <th scope="col" className="py-1.5 pr-2 font-semibold">Period</th>
+                <th scope="col" className="px-2 py-1.5 text-right font-semibold">Cash in</th>
+                <th scope="col" className="px-2 py-1.5 text-right font-semibold">Cash out</th>
+                <th scope="col" className="px-2 py-1.5 text-right font-semibold">Period low</th>
+                <th scope="col" className="px-2 py-1.5 text-right font-semibold">Closing cash</th>
+                <th scope="col" className="px-2 py-1.5 text-right font-semibold">Valuation</th>
+                <th scope="col" className="px-2 py-1.5 text-right font-semibold">Closing total</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {tableRows.map(r => (
+                <tr key={r.key} className="hover:bg-inset/50">
+                  <td className="py-1.5 pr-2 type-caption text-ink">
+                    <button type="button" onClick={() => onOpenDay(r.date)} className="cursor-pointer font-medium hover:underline">
+                      {r.label}
+                    </button>
+                    {r.risk && <Badge tone="attention" className="ml-1.5">Low</Badge>}
+                  </td>
+                  <td className="type-caption px-2 py-1.5 text-right tabular-nums text-money-in"><Amount value={r.inflow} currency={mainCurrency} /></td>
+                  <td className="type-caption px-2 py-1.5 text-right tabular-nums text-ink"><Amount value={r.outflow} currency={mainCurrency} tone="flow" /></td>
+                  <td className={cn('type-caption px-2 py-1.5 text-right tabular-nums', r.minCash < 0 ? 'text-money-out font-semibold' : 'text-muted')}>
+                    <Amount value={r.minCash} currency={mainCurrency} /> ({shortDay(r.minDate)})
+                  </td>
+                  <td className="type-caption px-2 py-1.5 text-right tabular-nums text-ink"><Amount value={r.closingCash} currency={mainCurrency} /></td>
+                  <td className="type-caption px-2 py-1.5 text-right tabular-nums text-muted"><Amount value={r.valuation} currency={mainCurrency} /></td>
+                  <td className="type-caption px-2 py-1.5 text-right tabular-nums font-medium text-ink"><Amount value={r.closingTotal} currency={mainCurrency} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 };
+
+const round2Fallback = (n: number) => Math.round(n * 100) / 100;
 
 export default ForecastHorizonChart;

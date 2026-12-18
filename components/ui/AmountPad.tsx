@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { AnimatePresence, motion, useMotionValue, useReducedMotion, animate } from 'motion/react';
 import { cn } from '../../lib/utils';
 import { currencySign } from '../../utils';
+import { parseAmount } from '../../utils/parseAmount';
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 const MAX_WHOLE_DIGITS = 9;
@@ -125,12 +126,23 @@ export const AmountPad: React.FC<AmountPadProps> = ({
         placeholder="0.00"
         value={value}
         onChange={e => {
-          const val = e.target.value.replace(',', '.');
+          const raw = e.target.value;
+          const val = raw.replace(',', '.');
           if (val === '' || /^\d*\.?\d{0,2}$/.test(val)) {
             const point = val.indexOf('.');
             const whole = point === -1 ? val : val.slice(0, point);
             if (whole.length <= MAX_WHOLE_DIGITS) {
               onChange(val);
+            }
+          } else if (raw.length > 1) {
+            const parsed = parseAmount(raw);
+            if (Number.isFinite(parsed) && parsed >= 0) {
+              const formatted = parsed.toFixed(2).replace(/\.00$/, '');
+              const point = formatted.indexOf('.');
+              const whole = point === -1 ? formatted : formatted.slice(0, point);
+              if (whole.length <= MAX_WHOLE_DIGITS) {
+                onChange(formatted);
+              }
             }
           }
         }}

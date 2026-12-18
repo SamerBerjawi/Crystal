@@ -1,19 +1,21 @@
+import { actualAnalyticsTransactions, economicLoanTransactions, isCorrection } from './balanceEngine';
 import type { Account, Budget, Category, FinancialGoal, InvestmentTransaction, LoanPaymentOverrides, Membership, Prediction, RecurringTransaction, BillPayment, Transaction, UserStats } from '../types';
 import { LIQUID_ACCOUNT_TYPES, DEBT_TYPES } from '../constants';
 import { calculateAccountTotals, convertCurrency, convertToEur, formatCurrency, getMainCurrency, generateAmortizationSchedule, parseLocalDate, toLocalISOString } from '../utils';
+import { countsIn, holdsMoney } from './accountScope';
 import { categoryMatches } from './reportsModel';
 
 const eurOf = (amount: number, currency: Transaction['currency']) => convertToEur(amount, currency);
 const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
-const isSpend = (tx: Transaction) => tx.type === 'expense' && !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment;
-const openAccounts = (accounts: Account[]) => accounts.filter(account => account.status !== 'closed');
+const isSpend = (tx: Transaction) => tx.type === 'expense' && !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && !isCorrection(tx);
+const openAccounts = (accounts: Account[]) => accounts.filter(holdsMoney);
 
 export const analyticsOnly = (accounts: Account[], transactions: Transaction[]) => {
-  const included = accounts.filter(account => account.includeInAnalytics ?? true);
+  const included = accounts.filter(account => countsIn(account, 'reports'));
   const ids = new Set(included.map(account => account.id));
   return {
     accounts: included,
-    transactions: transactions.filter(tx => ids.has(tx.accountId) && !tx.isSplitParent && !tx.isCombinedParent && !tx.isBalanceAdjustment),
+    transactions: transactions.filter(tx => ids.has(tx.accountId) && !tx.isSplitParent && !tx.isCombinedParent && !isCorrection(tx)),
   };
 };
 
@@ -24,7 +26,7 @@ const parentName = (category: string, expenseCategories: Category[]) =>
   expenseCategories.find(parent => hasDescendant(parent, category))?.name ?? category;
 
 export const challengeMetrics = (accounts: Account[], transactions: Transaction[], budgets: Budget[], expenseCategories: Category[], now: Date) => {
-  const analytics = analyticsOnly(accounts, transactions);
+  const analytics = analyticsOnly(accounts, economicLoanTransactions(actualAnalyticsTransactions(transactions, toLocalISOString(now)), accounts));
   const totals = calculateAccountTotals(openAccounts(accounts));
   const totalDebt = eurOf(totals.totalDebt, getMainCurrency());
   const netWorth = eurOf(totals.netWorth, getMainCurrency());
@@ -138,8 +140,8 @@ export const debtsAndGoals = (accounts: Account[], transactions: Transaction[], 
     if (account.type === 'Loan' && account.principalAmount && account.duration) {
       const schedule = generateAmortizationSchedule(account, analytics.transactions, loanOverrides[account.id] || {});
       const totalCost = schedule.reduce((sum, row) => sum + row.principal + row.interest, 0);
-      paidPrincipal = schedule.reduce((sum, row) => (row.status === 'Paid' ? sum + row.principal : sum), 0);
-      paidInterest = schedule.reduce((sum, row) => (row.status === 'Paid' ? sum + row.interest : sum), 0);
+      paidPrincipal = schedule.reduce((sum, row) => sum + (row.status === 'Paid' ? row.principal : row.status === 'Partial' ? (row.actualPrincipal ?? 0) : 0), 0);
+      paidInterest = schedule.reduce((sum, row) => sum + (row.status === 'Paid' ? row.interest : row.status === 'Partial' ? (row.actualInterest ?? 0) : 0), 0);
       remaining = Math.max(0, totalCost - paidPrincipal - paidInterest);
       total = totalCost;
     } else if (remaining < 1) return;

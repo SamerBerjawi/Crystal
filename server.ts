@@ -149,6 +149,7 @@ async function startServer() {
   const mockLockedSessions = new Set<string>();
   const mockPins = new Map<number, string>();
   const mockPinFailures = new Map<string, number>();
+  const mockLastRequestIds = new Map<number, string>();
   const mockSessionId = (req: express.Request) => (req.headers.cookie || '').match(/crystal_session=([^;]+)/)?.[1] ?? '';
 
   async function handleMockApi(req: express.Request, res: express.Response) {
@@ -228,13 +229,24 @@ async function startServer() {
         return res.json(data);
       }
       if (req.method === 'POST') {
+        const rawReqId = req.body?.requestId ?? req.headers['x-idempotency-key'];
+        const requestId = typeof rawReqId === 'string' && rawReqId.trim() ? rawReqId.trim().slice(0, 128) : null;
+        if (requestId && mockLastRequestIds.get(uid) === requestId) {
+          const prev = mockFinancialData.get(uid) || {};
+          return res.json({ status: 'ok', message: 'Data saved successfully', lastUpdatedAt: prev.lastUpdatedAt, idempotent: true });
+        }
+        const stamp = typeof req.body?.lastUpdatedAt === 'string' ? req.body.lastUpdatedAt : new Date().toISOString();
         if (req.body?.partial && req.body?.data) {
           const prev = mockFinancialData.get(uid) || {};
-          mockFinancialData.set(uid, { ...prev, ...req.body.data });
+          mockFinancialData.set(uid, { ...prev, ...req.body.data, lastUpdatedAt: stamp });
         } else {
-          mockFinancialData.set(uid, req.body);
+          const next = { ...(req.body || {}) };
+          delete next.requestId;
+          next.lastUpdatedAt = stamp;
+          mockFinancialData.set(uid, next);
         }
-        return res.json({ status: 'ok', message: 'Data saved successfully' });
+        if (requestId) mockLastRequestIds.set(uid, requestId);
+        return res.json({ status: 'ok', message: 'Data saved successfully', lastUpdatedAt: stamp });
       }
     }
 
@@ -261,7 +273,7 @@ async function startServer() {
 
     if (subpath === '/smart-fetch') {
       if (!getSessionUser(req)) return res.status(401).json({ message: 'Authentication required.' });
-      const targetUrl = req.query.url;
+      const targetUrl = req.body?.url ?? req.query.url; // the app POSTs { url }, like the real backend
       if (typeof targetUrl !== 'string' || !targetUrl) return res.status(400).json({ error: 'URL query param required' });
       try {
         const result = await urlGuard.safeFetchText(targetUrl);

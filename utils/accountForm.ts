@@ -1,4 +1,6 @@
 import { getMainCurrency, toLocalISOString } from '../utils';
+import { withRateChange } from './accountDetailModel';
+import { countsIn } from './accountScope';
 import { parseAmountInput } from './scheduleModel';
 import { v4 as uuidv4 } from 'uuid';
 import { ACCOUNT_TYPE_STYLES, INVESTMENT_SUB_TYPE_STYLES, OTHER_ASSET_SUB_TYPE_STYLES, OTHER_LIABILITY_SUB_TYPE_STYLES } from '../constants';
@@ -15,7 +17,7 @@ const TEXT_FIELDS = [
 const NUMBER_FIELDS = [
   'balance', 'apy', 'expectedRetirementYear', 'totalAmount', 'principalAmount', 'interestAmount', 'downPayment', 'duration', 'interestRate', 'monthlyPayment',
   'paymentDayOfMonth', 'year', 'purchasePrice', 'annualMileageAllowance', 'leasePaymentAmount', 'leasePaymentDay', 'statementStartDate', 'paymentDate', 'creditLimit',
-  'apr', 'annualFee', 'minimumPayment',
+  'apr', 'annualFee', 'minimumPayment', 'noticeDays',
   'principalOwned', 'propertySize', 'yearBuilt', 'floors', 'bedrooms', 'bathrooms', 'indoorParkingSpaces', 'outdoorParkingSpaces', 'gardenSize', 'terraceSize',
   'propertyTaxAmount', 'insuranceAmount', 'hoaFeeAmount', 'rentalIncomeAmount',
 ] as const;
@@ -23,7 +25,7 @@ const NUMBER_FIELDS = [
 const SWITCH_FIELDS = ['isPrimary', 'rollsOver', 'hasBasement', 'hasAttic', 'hasGarden', 'hasTerrace', 'isRental'] as const;
 
 export type TextField = (typeof TEXT_FIELDS)[number] | (typeof NUMBER_FIELDS)[number] | 'currentMileage';
-export type SwitchField = (typeof SWITCH_FIELDS)[number] | 'includeInAnalytics' | 'hasCard';
+export type SwitchField = (typeof SWITCH_FIELDS)[number] | 'inNetWorth' | 'inReports' | 'inForecast' | 'hasCard' | 'keepMyBalance';
 
 export type AccountDraft = Record<TextField, string> & Record<SwitchField, boolean> & {
   type: AccountType;
@@ -34,6 +36,8 @@ export type AccountDraft = Record<TextField, string> & Record<SwitchField, boole
   otherLiabilitySubType: OtherLiabilitySubType;
   fuelType: FuelType;
   vehicleOwnership: VehicleOwnership;
+  /** AT-402: your share in percent; empty is all of it. */
+  ownershipShare: string;
   propertyType: PropertyType;
   insuranceFrequency: RecurrenceFrequency;
   hoaFeeFrequency: RecurrenceFrequency;
@@ -57,7 +61,11 @@ export const emptyDraft = (type: AccountType = 'Checking'): AccountDraft => {
     balance: '0',
     currentMileage: '',
     loanStartDate: toLocalISOString(new Date()),
-    includeInAnalytics: true,
+    inNetWorth: true,
+    inReports: true,
+    inForecast: true,
+    ownershipShare: '',
+    keepMyBalance: false,
     hasCard: type === 'Credit Card',
     type,
     currency: getMainCurrency(),
@@ -91,7 +99,11 @@ export const draftFromAccount = (account: Account): AccountDraft => {
     balance: String(account.balance),
     currency: account.currency,
     icon: account.icon || ACCOUNT_TYPE_STYLES[account.type]?.icon || 'wallet',
-    includeInAnalytics: account.includeInAnalytics ?? true,
+    inNetWorth: countsIn(account, 'netWorth'),
+    inReports: countsIn(account, 'reports'),
+    inForecast: countsIn(account, 'forecast'),
+    ownershipShare: account.ownershipShare ? String(account.ownershipShare) : '',
+    keepMyBalance: account.balancePolicy === 'manual',
     hasCard: !!(account.cardNetwork || account.last4 || account.expirationDate || account.cardholderName || account.type === 'Credit Card'),
     subType: isLegacyCrypto ? 'Crypto' : account.subType || 'Stock',
     otherAssetSubType: (account.otherSubType as OtherAssetSubType) || 'Other',
@@ -129,6 +141,11 @@ const num = (value: string) => {
 };
 const int = (value: string) => (value !== '' ? parseInt(value, 10) : undefined);
 const text = (value: string) => value.trim() || undefined;
+/** 1-99 is a share; empty, 100 or anything else is the whole account. */
+export const ownershipShareOf = (value: string) => {
+  const share = num(value);
+  return share !== undefined && share > 0 && share < 100 ? Math.round(share * 100) / 100 : undefined;
+};
 
 /** Adds today's odometer reading to the log when it differs from the latest one. */
 const withCurrentMileage = (draft: AccountDraft): MileageLog[] => {
@@ -168,10 +185,20 @@ export function buildAccount(draft: AccountDraft, { base, isComputed }: BuildOpt
     last4: hasCard && draft.last4 ? draft.last4 : undefined,
     financialInstitution: ['Checking', 'Savings', 'Credit Card'].includes(type) ? text(draft.financialInstitution) : undefined,
     isPrimary: draft.isPrimary,
-    includeInAnalytics: draft.includeInAnalytics,
+    inNetWorth: draft.inNetWorth,
+    inReports: draft.inReports,
+    inForecast: draft.inForecast,
+    // Older app versions read only this switch; it follows reports, the closest of the three.
+    includeInAnalytics: draft.inReports,
+    ownershipShare: ownershipShareOf(draft.ownershipShare),
+    balancePolicy: draft.keepMyBalance ? 'manual' : base?.balancePolicy ? 'bank' : undefined,
     accountNumber: text(draft.accountNumber),
     routingNumber: text(draft.routingNumber),
     apy: num(draft.apy),
+    noticeDays: type === 'Savings' && (num(draft.noticeDays) ?? 0) > 0 ? num(draft.noticeDays) : undefined,
+    rateHistory: withRateChange(base, num(draft.apy), toLocalISOString(new Date())),
+    // D-AT-09: a new property's details never generate forecast items; add them to the forecast from its page.
+    ...(type === 'Property' && !base?.propertySeriesConvertedOn && !base ? { propertySeriesConvertedOn: toLocalISOString(new Date()) } : {}),
     openingDate: draft.openingDate || undefined,
     maturityDate: ['Savings', 'Investment'].includes(type) && draft.maturityDate ? draft.maturityDate : undefined,
     rollsOver: ['Savings', 'Investment'].includes(type) && draft.maturityDate && draft.rollsOver ? true : undefined,

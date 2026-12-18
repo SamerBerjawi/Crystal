@@ -1,4 +1,4 @@
-import { encryptSecret, decryptSecret, sanitizeConnection } from './crypto';
+import { encryptSecret, decryptSecret, decryptSecretStrict, DecryptionError, sanitizeConnection, validateEncryptionConfig } from './crypto';
 
 function assert(condition: boolean, message: string) {
     if (!condition) {
@@ -59,6 +59,17 @@ try {
     const tampered = Buffer.from(blob); tampered[tampered.length - 1] ^= 1;
     assert(decryptBuffer(tampered, '7:doc-1') === null, 'a changed file is refused');
     console.log('✓ file encryption bound to owner and id');
+
+    // SEC-007 fail-closed decryptSecretStrict and production ENCRYPTION_SECRET placeholder rejection
+    let threwDecrypt = false;
+    try { decryptSecretStrict('bad:ff:00'); } catch (e) { threwDecrypt = e instanceof DecryptionError; }
+    assert(threwDecrypt, 'decryptSecretStrict throws DecryptionError on invalid IV/tag');
+
+    let threwPlaceholder = false;
+    try { validateEncryptionConfig({ NODE_ENV: 'production', ENCRYPTION_SECRET: 'your_encryption_secret_here' }); } catch { threwPlaceholder = true; }
+    assert(threwPlaceholder, 'placeholder ENCRYPTION_SECRET rejected in production');
+    validateEncryptionConfig({ NODE_ENV: 'production', ENCRYPTION_SECRET: 'a-strong-random-encryption-secret-32chars' });
+    console.log('✓ fail-closed decryptSecretStrict and ENCRYPTION_SECRET validation passed');
 } catch (err: any) {
     console.error('✕ file encryption', err.message);
     process.exit(1);

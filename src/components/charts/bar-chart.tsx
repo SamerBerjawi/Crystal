@@ -303,6 +303,22 @@ const ChartCore = memo(function ChartCore({
       data,
       innerHeight,
       resolveDomain: (dataKeys) => {
+        if (stacked) {
+          let max = 0;
+          for (const d of data) {
+            let sum = 0;
+            for (const key of dataKeys) {
+              const value = d[key];
+              if (typeof value === "number") {
+                sum += value;
+              }
+            }
+            if (sum > max) {
+              max = sum;
+            }
+          }
+          return [0, (max || 100) * 1.1];
+        }
         let max = 0;
         for (const d of data) {
           for (const key of dataKeys) {
@@ -315,9 +331,22 @@ const ChartCore = memo(function ChartCore({
         return [0, (max || 100) * 1.1];
       },
     });
-  }, [data, innerHeight, isHorizontal, lines, valueScale]);
+  }, [data, innerHeight, isHorizontal, lines, stacked, valueScale]);
 
   const primaryYScale = getPrimaryYScale(yScales, valueScale);
+
+  const yDomainTargetByAxis = useMemo(() => {
+    const out: Record<string, [number, number]> = {};
+    for (const [axisId, scale] of Object.entries(yScales)) {
+      const dom = scale.domain();
+      out[axisId] = [Number(dom[0]) || 0, Number(dom[1]) || 100];
+    }
+    if (!out.left) {
+      const dom = (isHorizontal ? valueScale : primaryYScale).domain();
+      out.left = [Number(dom[0]) || 0, Number(dom[1]) || 100];
+    }
+    return out;
+  }, [yScales, isHorizontal, valueScale, primaryYScale]);
 
   // Compute stack offsets for stacked bars
   const stackOffsets = useMemo(() => {
@@ -595,6 +624,7 @@ const ChartCore = memo(function ChartCore({
     >,
     yScale: isHorizontal ? valueScale : primaryYScale,
     yScales,
+    yDomainTargetByAxis,
     width,
     height,
     innerWidth,

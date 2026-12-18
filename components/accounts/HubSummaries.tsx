@@ -41,7 +41,7 @@ export const CardsSummary: React.FC<{ cards: Account[]; accounts: Account[]; tra
         const open = statementPeriodFor(today, card.statementStartDate, card.paymentDate);
         const period = closed.due >= new Date(today.getFullYear(), today.getMonth(), today.getDate()) ? closed : open;
         due = period.due;
-        const details = getCreditCardStatementDetails(card, period.start, period.end, transactions);
+        const details = getCreditCardStatementDetails(card, period.start, period.end, transactions, today);
         if (period === closed) amount = Math.max(0, -details.statementBalance - details.amountPaid);
       }
       return { card, balance, settlement, settlementBalance, due, amount };
@@ -90,7 +90,7 @@ export const LoansSummary: React.FC<{ loans: Account[]; transactions: Transactio
   const { loanPaymentOverrides } = useDisplay();
   const rows = useMemo(() => loans.filter(loan => loan.type === 'Loan' || loan.type === 'Lending').map(loan => {
     const schedule = generateAmortizationSchedule(loan, transactions, loanPaymentOverrides[loan.id] || {});
-    const paid = schedule.filter(item => item.status === 'Paid').reduce((sum, item) => sum + item.principal, 0);
+    const paid = schedule.reduce((sum, item) => sum + (item.status === 'Paid' ? item.principal : item.status === 'Partial' ? (item.actualPrincipal ?? 0) : 0), 0);
     const principal = loan.principalAmount || schedule.reduce((sum, item) => sum + item.principal, 0) || 1;
     const end = schedule.length ? parseLocalDate(schedule[schedule.length - 1].date) : null;
     return { loan, progress: Math.min(100, (paid / principal) * 100), end, monthly: loan.monthlyPayment || schedule.find(item => item.status !== 'Paid')?.totalPayment || 0 };

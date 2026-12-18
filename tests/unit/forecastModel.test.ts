@@ -168,7 +168,7 @@ test('an account that cannot cover its savings goals is flagged', () => {
 test('monthly targets by month and by account', () => {
   const goals = [goal({ id: 'g', date: '2026-12-15', paymentAccountId: 'chk' }), goal({ id: 'h', type: 'recurring', monthlyContribution: 100, frequency: 'weekly', paymentAccountId: 'sav', amount: 5000 })];
   const byMonth = monthlyTargets(goals, ['g', 'h'], id => (id === 'chk' ? 'Checking' : 'Savings'), TODAY, eur, 'month');
-  assert.equal(byMonth.find(t => t.key === '2026-12')?.savings, 1200 + 433.33);
+  assert.equal(byMonth.find(t => t.key === '2026-12')?.savings, 1200 + 500);
   const byAccount = monthlyTargets(goals, ['g', 'h'], id => (id === 'chk' ? 'Checking' : 'Savings'), TODAY, eur, 'account');
   assert.equal(byAccount.find(t => t.label === 'Checking')?.savings, 1200);
 });
@@ -180,10 +180,10 @@ test('monthly targets go one level deeper: each account by month, and each month
   assert.deepEqual(byAccount.map(group => group.label), ['Checking', 'Savings']);
   assert.deepEqual(byAccount[0].items.map(item => [item.label, item.savings]), [['December 2026', 1200]]);
   assert.ok(byAccount[1].items.length > 1);
-  assert.equal(byAccount[1].items[0].savings, 433.33);
+  assert.equal(byAccount[1].items[0].savings, 100); // Only October 29 remains in October.
   const byMonth = monthlyTargetGroups(goals, ['g', 'h'], name, TODAY, eur, 'month');
   const december = byMonth.find(group => group.key === '2026-12')!;
-  assert.deepEqual(december.items.map(item => [item.label, item.savings]), [['Checking', 1200], ['Savings', 433.33]]);
+  assert.deepEqual(december.items.map(item => [item.label, item.savings]), [['Checking', 1200], ['Savings', 500]]);
   assert.deepEqual(byMonth.map(group => group.key), [...byMonth.map(group => group.key)].sort());
 });
 
@@ -335,7 +335,7 @@ test('an account forecast starts from the shown balance and ignores bills with n
   assert.equal(days.at(-1)?.value, 300);
 });
 
-test('pending warrant taxes join the forecast as bills from the first selected account', () => {
+test('pending warrant taxes keep stable account ownership regardless of selected forecast accounts', () => {
   const warrant: Warrant = {
     id: 'w', isin: 'BE0001', name: 'Grant', grantDate: '2026-01-01', quantity: 10, grantPrice: 1,
     taxPayments: [
@@ -343,12 +343,16 @@ test('pending warrant taxes join the forecast as bills from the first selected a
       { id: 't2', label: 'Second', percentage: 50, amount: 400, dueDate: '2026-12-10', status: 'paid' },
     ],
   };
+  // Even when only Savings is selected, fallback ownership stays on Checking (not shifting to selected[0]).
   const bills = warrantTaxBills([warrant], [accounts[1]], accounts);
   assert.equal(bills.length, 1);
-  assert.equal(bills[0].accountId, 'sav');
+  assert.equal(bills[0].accountId, 'chk');
   assert.equal(bills[0].amount, -400);
-  const days = forecastFromData({ recurring: [], overrides: [], bills, accounts, transactions: [] }, [accounts[1]], [], [], TODAY, d('2026-11-30'), eur).days;
-  assert.equal(days.at(-1)?.total, 4600);
+  // Forecast for Savings alone does not deduct Checking's warrant tax; Forecast for Checking does.
+  const savDays = forecastFromData({ recurring: [], overrides: [], bills, accounts, transactions: [] }, [accounts[1]], [], [], TODAY, d('2026-11-30'), eur).days;
+  assert.equal(savDays.at(-1)?.total, 5000);
+  const chkDays = forecastFromData({ recurring: [], overrides: [], bills, accounts, transactions: [] }, [accounts[0]], [], [], TODAY, d('2026-11-30'), eur).days;
+  assert.equal(chkDays.at(-1)?.total, 600);
   assert.equal(warrantTaxBills([warrant], [], accounts)[0].accountId, 'chk');
 });
 

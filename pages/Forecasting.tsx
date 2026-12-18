@@ -1,17 +1,22 @@
+import { useSeriesOverrideReview } from '../hooks/useSeriesOverrideReview';
 import React, { useEffect, useMemo, useState } from 'react';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
-import type { BillPayment, FinancialGoal, RecurringTransaction, ScheduledItem } from '../types';
-import { LIQUID_ACCOUNT_TYPES } from '../constants';
-import { convertToMain, formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
+import type { BillPayment, FinancialGoal, RecurringTransaction } from '../types';
+import { formatCurrency, parseLocalDate, round2, getMainCurrency } from '../utils';
 import { sortAccountsByType } from '../utils/accountsModel';
+import { buildDailyBalanceDeltas } from '../utils/balanceEngine';
 import EditRecurrenceModal from '../components/EditRecurrenceModal';
 import ForecastDayPanel from '../components/ForecastDayPanel';
+import TransactionDetailModal from '../components/TransactionDetailModal';
 import ForecastHorizonChart, { type ChartLine } from '../components/ForecastHorizonChart';
 import ForecastList from '../components/ForecastList';
 import GoalScenarioModal from '../components/GoalScenarioModal';
 import PageHeader, { type PageStat } from '../components/PageHeader';
+import EventDetailSheet, { GoalEventDetailSheet } from '../components/EventDetailSheet';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
+import { withOverride } from '../utils/occurrenceOverrides';
 import { Button, IconButton } from '../components/ui/Actions';
 import { AmountInput, Switch } from '../components/ui/Fields';
 import Icon from '../components/ui/Icon';
@@ -22,22 +27,34 @@ import { MultiSelect } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { useInsightsView } from '../contexts/InsightsViewContext';
-import { useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
-import { useCategoryContext, useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { useInvoicesContext, useAccountsContext, usePreferencesContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useBudgetsContext, useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
+import ForecastWaterfall from '../components/ForecastWaterfall';
+import AnnualPlannerPanel from '../components/AnnualPlannerPanel';
+import type { AnnualDraftIntention } from '../utils/annualPlanner';
 import {
-  FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, rangeEnd, rangeFromDuration, transferSuggestions,
-  type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange, type TransferSuggestion,
+  aggregateForecastBuckets, buildForecastWaterfall, CHART_GRANULARITIES,
+  type ChartGranularity,
+} from '../utils/forecastCommandModel';
+import {
+  accountingBridge, blockedContractualMoves, forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, previewSeriesEdit, recurrenceScopeCounts, rangeEnd, rangeFromDuration,
+  type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange,
 } from '../utils/forecastModel';
-import { addDays, iso, moveFuture, moveSeries, parseAmountInput, scheduledItemOf } from '../utils/scheduleModel';
+import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
 
+const SUBVIEWS = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'annual', label: 'Annual plan' },
+];
 const VIEWS = [{ id: 'chart', label: 'Chart' }, { id: 'list', label: 'List' }];
 const LEGEND = [
   { label: 'Money in', shape: 'rounded-full', colour: 'var(--money-in)' },
   { label: 'Money out', shape: 'rounded-full', colour: 'var(--ink)' },
   { label: 'Fixed: loans, cards, goals', shape: 'rounded-[3px]', colour: 'var(--chart-1)' },
+  { label: 'Estimated / conditional', shape: 'rounded-full', colour: 'var(--chart-4)' },
 ];
 const LINE_COLOURS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)'];
 const BUFFER_STEP = 100;
@@ -50,93 +67,114 @@ type Pending = { event: ForecastEvent; toDate: string };
 const Forecasting: React.FC = () => {
   const { accounts } = useAccountsContext();
   const { transactions } = useTransactionsContext();
+  const { tags } = useTagsContext();
   const { warrants } = useWarrantsContext();
-  const { financialGoals, saveFinancialGoal } = useGoalsContext();
+  const { financialGoals, goalOrder, saveFinancialGoal } = useGoalsContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
+  const { budgets } = useBudgetsContext();
   const { activeGoalIds, setActiveGoalIds } = useInsightsView();
   const { preferences, setPreferences } = usePreferencesContext();
+  const convert = useMemo(() => makeConverter(getMainCurrency(), preferences.conversionRates),
+    [preferences.currency, preferences.conversionRates]);
   const {
     recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides,
-    saveRecurringTransaction, saveRecurringOverride, deleteRecurringOverride, saveBillPayment, deleteBillPayment,
+    saveRecurringTransaction, saveRecurringOverride, deleteRecurringOverride, saveBillPayment,
   } = useScheduleContext();
   const isPhone = useIsMobile();
 
-  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>(() => {
-    const open = accounts.filter(account => account.status !== 'closed');
-    const primaries = open.filter(account => account.isPrimary);
-    return (primaries.length > 0 ? primaries : open.filter(account => LIQUID_ACCOUNT_TYPES.includes(account.type))).map(account => account.id);
-  });
+  const [accountScope, setSelectedAccountIds] = useState<string[]>();
   const [range, setRange] = useState<ForecastRange>(rangeFromDuration(preferences.defaultForecastPeriod));
+  const [subview, setSubview] = useLocalStorage<'overview' | 'annual'>('crystal-forecast-subview', 'overview');
+  const [granularity, setGranularity] = useLocalStorage<ChartGranularity>('crystal-forecast-granularity', 'daily');
+  const [showCashOnly, setShowCashOnly] = useLocalStorage<boolean>('crystal-forecast-cash-only', false);
+  const [compareBaseline, setCompareBaseline] = useLocalStorage<boolean>('crystal-forecast-compare-baseline', false);
+  const [draftIntentions, setDraftIntentions] = useLocalStorage<AnnualDraftIntention[]>('crystal-annual-draft-intentions', []);
   const [view, setView] = useState('chart');
-  const [showGoals, setShowGoals] = useState(true);
-  const [splitAccounts, setSplitAccounts] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
+  const [showGoals, setShowGoals] = useLocalStorage<boolean>('crystal-forecast-show-goals', true);
+  const [splitAccounts, setSplitAccounts] = useLocalStorage<boolean>('crystal-forecast-split-accounts', false);
+  const [showHistory, setShowHistory] = useLocalStorage<boolean>('crystal-forecast-show-history', false);
   const [panel, setPanel] = useState<{ date: string; events: ForecastEvent[]; title?: string } | null>(null);
   const [pendingMove, setPendingMove] = useState<Pending | null>(null);
   const [confirming, setConfirming] = useState<BufferSuggestion | null>(null);
   const [dismissed, setDismissed] = useLocalStorage<string[]>('crystal-forecast-dismissed', []);
   const [editChoice, setEditChoice] = useState<ForecastEvent | null>(null);
-  const [overrideItem, setOverrideItem] = useState<ScheduledItem | null>(null);
-  const [editingRecurring, setEditingRecurring] = useState<RecurringTransaction | null>(null);
+  const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
+  const [detailEvent, setDetailEvent] = useState<ForecastEvent | null>(null);
+  const ledgerIds = detailEvent?.ledgerTransactionIds;
+  const ledgerDetails = ledgerIds ? transactions.filter(tx => ledgerIds.includes(tx.id)) : [];
+  const transactionDates = useMemo(() => new Map(transactions.map(tx => [tx.id, tx.date])), [transactions]);
+  const [editingRecurring, setEditingRecurring] = useState<(Omit<RecurringTransaction, 'id'> & { id?: string }) | null>(null);
   const [pendingEndedRecurring, setPendingEndedRecurring] = useState<RecurringTransaction | null>(null);
-  const [editingBill, setEditingBill] = useState<BillPayment | null>(null);
+  const [editingBill, setEditingBill] = useState<(Omit<BillPayment, 'id'> & { id?: string }) | null>(null);
   const [formMode, setFormMode] = useState<'recurring' | 'one-time' | null>(null);
   const [formDate, setFormDate] = useState<string | undefined>();
   const [editingGoal, setEditingGoal] = useState<FinancialGoal | null>(null);
   const [assumptions, setAssumptions] = useState<Assumptions>(NO_ASSUMPTIONS);
 
+  const safeSubview: 'overview' | 'annual' = subview === 'annual' ? 'annual' : 'overview';
+  const safeGranularity: ChartGranularity = granularity === 'weekly' || granularity === 'monthly' ? granularity : 'daily';
+
   useEffect(() => setRange(rangeFromDuration(preferences.defaultForecastPeriod)), [preferences.defaultForecastPeriod]);
 
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const cushion = preferences.safeToSpendCushion ?? 0;
   const setCushion = (amount: number) => setPreferences(prev => ({ ...prev, safeToSpendCushion: Math.max(0, round2(amount)) }));
 
-  const selectedAccounts = useMemo(() => accounts.filter(account => selectedAccountIds.includes(account.id)), [accounts, selectedAccountIds]);
+  const selectedAccounts = useMemo(() => forecastScopeAccounts(accounts, accountScope), [accounts, accountScope]);
+  const selectedAccountIds = useMemo(() => selectedAccounts.map(account => account.id), [selectedAccounts]);
   const end = useMemo(() => rangeEnd(range, today), [range, today]);
 
+  const { invoices } = useInvoicesContext();
   const allBills = useMemo<BillPayment[]>(
     () => mergeWarrantTaxBills(billsAndPayments, warrants, selectedAccounts, accounts),
     [billsAndPayments, warrants, selectedAccounts, accounts]
   );
 
-  const projection = useMemo(() => {
+  const baselineProjection = useMemo(() => {
     return forecastFromData(
-      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts, transactions, loanPaymentOverrides },
-      selectedAccounts, financialGoals, activeGoalIds, today, end, convertToMain, assumptions,
+      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, NO_ASSUMPTIONS,
+      { goalOrder, globalCushion: cushion },
     );
-  }, [recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, assumptions]);
+  }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, convert, goalOrder, cushion]);
+
+  const projection = useMemo(() => {
+    if (!hasAssumptions(assumptions)) return baselineProjection;
+    return forecastFromData(
+      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+      { goalOrder, globalCushion: cushion },
+    );
+  }, [assumptions, baselineProjection, recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, convert, goalOrder, cushion]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
+  const bridge = useMemo(() => accountingBridge(projection, selectedAccounts, undefined, convert), [projection, selectedAccounts, convert]);
+  const waterfall = useMemo(() => buildForecastWaterfall(projection, selectedAccounts, bridge), [projection, selectedAccounts, bridge]);
+  const peakInTransit = useMemo(() => round2(Math.max(0, ...projection.days.map(day => day.inTransit ?? 0))), [projection.days]);
   const isWeekly = projection.days.length > WEEKLY_AFTER_DAYS;
   const bubbles = useMemo(() => forecastBubbles(projection.events, isWeekly, today), [projection.events, isWeekly, today]);
   const movers = useMemo(() => drivers(projection.events, 5), [projection.events]);
   const biggest = useMemo(() => biggestAhead(projection.events, 6), [projection.events]);
   const lows = useMemo(() => lowestPoints(projection.days, today), [projection.days, today]);
-  const allSuggestions = useMemo(() => bufferSuggestions(projection, cushion, 12), [projection, cushion]);
+  const missingForecastRates = forecastRateGaps(projection, selectedAccounts, preferences.conversionRates);
+  const hasMissingRates = missingForecastRates.length > 0;
+  const hasMissingAccounts = !!projection.missingCommitmentAccountIds?.length;
+  const hasUnassigned = hasUnassignedForecastMovements(projection);
+  const hasNonCashAccounts = selectedAccounts.some(account => !isForecastCashAccount(account));
+  const hasIncompleteCoverage = hasMissingRates || hasMissingAccounts || hasUnassigned || hasNonCashAccounts;
+  const allSuggestions = useMemo(() => hasIncompleteCoverage ? [] : bufferSuggestions(projection, cushion, 12), [projection, cushion, hasIncompleteCoverage]);
   const suggestions = useMemo(() => allSuggestions.filter(item => !dismissed.includes(item.id)).slice(0, 4), [allSuggestions, dismissed]);
-  const allTransferFixes = useMemo(() => transferSuggestions(projection, selectedAccounts, 3), [projection, selectedAccounts]);
-  const transferFixes = useMemo(() => allTransferFixes.filter(item => !dismissed.includes(item.id)), [allTransferFixes, dismissed]);
-  const dismissedCount = (allSuggestions.length - allSuggestions.filter(item => !dismissed.includes(item.id)).length)
-    + (allTransferFixes.length - transferFixes.length);
+  const blockedContracts = useMemo(() => hasIncompleteCoverage ? [] : blockedContractualMoves(projection, cushion), [projection, cushion, hasIncompleteCoverage]);
+  const dismissedCount = allSuggestions.length - allSuggestions.filter(item => !dismissed.includes(item.id)).length;
 
-  const markers = useMemo(() => (showGoals ? financialGoals
-    .filter(goal => !goal.isBucket && goal.date && !goal.completed && !goal.disabled && activeGoalIds.includes(goal.id))
-    .map(goal => ({ date: goal.date!, label: goal.name })) : []), [showGoals, financialGoals, activeGoalIds]);
+  const markers = useMemo(() => (showGoals ? projection.events
+    .filter(event => event.goalOccurrence?.sourceId.endsWith(':target'))
+    .map(event => ({ date: event.date, label: event.description })) : []), [showGoals, projection.events]);
 
   const chartDays = useMemo(() => {
     if (!showHistory || projection.days.length === 0) return projection.days;
     const todayDay = projection.days[0];
-    const selectedSet = new Set(selectedAccounts.map(a => a.id));
-    const txByDateAndAccount = new Map<string, Map<string, number>>();
-    for (const tx of transactions) {
-      if (tx.isSplitParent || tx.isCombinedParent) continue;
-      if (!selectedSet.has(tx.accountId)) continue;
-      const d = tx.date.slice(0, 10);
-      if (d > todayDay.date) continue;
-      const acctMap = txByDateAndAccount.get(d) || new Map<string, number>();
-      acctMap.set(tx.accountId, (acctMap.get(tx.accountId) || 0) + convertToMain(tx.amount, tx.currency));
-      txByDateAndAccount.set(d, acctMap);
-    }
+    const txByDateAndAccount = buildDailyBalanceDeltas(selectedAccounts, transactions, todayDay.date, convert);
 
     const runningByAccount: Record<string, number> = { ...projection.startByAccount };
     const historyDays: typeof projection.days = [];
@@ -163,7 +201,7 @@ const Forecasting: React.FC = () => {
       });
     }
     return [...historyDays, ...projection.days];
-  }, [showHistory, projection.days, projection.startByAccount, selectedAccounts, transactions, today]);
+  }, [showHistory, projection.days, projection.startByAccount, selectedAccounts, transactions, today, convert]);
 
   const accountLines = useMemo<ChartLine[] | undefined>(() => {
     if (!splitAccounts || selectedAccounts.length < 2) return undefined;
@@ -175,7 +213,30 @@ const Forecasting: React.FC = () => {
     }));
   }, [splitAccounts, selectedAccounts, chartDays]);
 
+  const hasComparisonOverlay = hasAssumptions(assumptions);
+
+  const chartBuckets = useMemo(() => {
+    if (safeGranularity === 'daily') return undefined;
+    return aggregateForecastBuckets(
+      chartDays,
+      safeGranularity,
+      cushion,
+      compareBaseline && hasComparisonOverlay ? baselineProjection.days : undefined,
+      chartDays[0] ? round2((chartDays[0].cash ?? chartDays[0].total) - chartDays[0].net) : projection.start,
+    );
+  }, [safeGranularity, chartDays, cushion, compareBaseline, hasComparisonOverlay, baselineProjection.days, projection.start]);
+
+  const dailyBaselineLine = useMemo(() => {
+    if (!compareBaseline || !hasComparisonOverlay || safeGranularity !== 'daily' || chartDays.length === 0) return undefined;
+    const baseByDate = new Map(baselineProjection.days.map(d => [d.date, showCashOnly ? (d.cash ?? d.total) : d.total]));
+    return {
+      label: 'Expected baseline',
+      values: chartDays.map(d => baseByDate.get(d.date) ?? (showCashOnly ? (d.cash ?? d.total) : d.total)),
+    };
+  }, [compareBaseline, hasComparisonOverlay, safeGranularity, chartDays, baselineProjection.days, showCashOnly]);
+
   const accountName = (id?: string) => accounts.find(account => account.id === id)?.name;
+  const { saveSeriesEdit, reviewDialog } = useSeriesOverrideReview(iso(today), accountName);
   const dayOf = (date: string) => projection.days.find(day => day.date === date);
 
   const openDay = (date: string) => setPanel({ date, events: dayOf(date)?.events ?? [] });
@@ -186,10 +247,6 @@ const Forecasting: React.FC = () => {
 
   const requestMove = (event: ForecastEvent, toDate: string) => {
     setPanel(null);
-    if (isDerivedBill(event)) {
-      toast.error('Change this instalment from its warrant');
-      return;
-    }
     if (event.kind === 'bill' && event.occurrence?.bill) {
       const previous = event.occurrence.bill;
       saveBillPayment({ ...previous, dueDate: toDate });
@@ -211,36 +268,14 @@ const Forecasting: React.FC = () => {
 
   const dismissSuggestion = (item: BufferSuggestion) => dismissId(item.id);
 
-  const applyTransferSuggestion = (item: TransferSuggestion) => {
-    const id = `bill-transfer-${Date.now()}`;
-    const toName = accountName(item.toAccountId) ?? 'account';
-    const fromName = accountName(item.fromAccountId) ?? 'account';
-    saveBillPayment({
-      id,
-      description: `Transfer from ${fromName} to ${toName}`,
-      amount: -item.amount,
-      type: 'transfer',
-      currency: getMainCurrency() as BillPayment['currency'],
-      dueDate: item.byDate,
-      status: 'unpaid',
-      accountId: item.fromAccountId,
-      toAccountId: item.toAccountId,
-    });
-    toast.success(`Planned transfer to ${toName} on ${shortDay(item.byDate)}`, {
-      action: { label: 'Undo', onClick: () => deleteBillPayment(id) },
-    });
-  };
-
   const skipEvent = (event: ForecastEvent) => {
     setPanel(null);
-    if (isDerivedBill(event)) {
-      toast.error('Change this instalment from its warrant');
-      return;
-    }
     if (event.kind === 'bill' && event.occurrence?.bill) {
       const previous = event.occurrence.bill;
-      saveBillPayment({ ...previous, status: 'expired' });
-      toast.success(`${event.description} skipped`, { action: { label: 'Undo', onClick: () => saveBillPayment(previous) } });
+      saveBillPayment({ ...previous, status: 'expired', resolvedDate: iso(today) });
+      toast.success(isDerivedBill(event) ? `${event.description} marked as expired` : `${event.description} skipped`, {
+        action: { label: 'Undo', onClick: () => saveBillPayment(previous) },
+      });
       return;
     }
     const occurrence = event.occurrence;
@@ -249,6 +284,17 @@ const Forecasting: React.FC = () => {
       saveRecurringOverride({ ...existing, recurringTransactionId: occurrence.sourceId, originalDate: occurrence.originalDate, isSkipped: true });
       toast.success(`${event.description} skipped`, {
         action: { label: 'Undo', onClick: () => (existing ? saveRecurringOverride(existing) : deleteRecurringOverride(occurrence.sourceId, occurrence.originalDate)) },
+      });
+    }
+  };
+
+  const withholdEvent = (event: ForecastEvent) => {
+    setPanel(null);
+    if (event.kind === 'bill' && event.occurrence?.bill) {
+      const previous = event.occurrence.bill;
+      saveBillPayment({ ...previous, status: 'withheld', resolvedDate: iso(today) });
+      toast.success(`${event.description} marked as withheld from income`, {
+        action: { label: 'Undo', onClick: () => saveBillPayment(previous) },
       });
     }
   };
@@ -269,6 +315,26 @@ const Forecasting: React.FC = () => {
     else setConfirming(item);
   };
 
+  // What each move choice does to this forecast, before any is picked (P2-02).
+  const moveImpacts = useMemo(() => {
+    const occurrence = pendingMove?.event.occurrence;
+    const series = occurrence?.series;
+    if (!pendingMove || !occurrence || !series) return undefined;
+    const { toDate } = pendingMove;
+    const run = (recurring: RecurringTransaction[], overrides = recurringTransactionOverrides) => projectionImpact(projection, forecastFromData(
+      { recurring, overrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+    ));
+    const others = recurringTransactions.filter(rt => rt.id !== series.id);
+    const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === occurrence.sourceId && item.originalDate === occurrence.originalDate);
+    const { ended, started } = moveFuture(series, occurrence.originalDate, toDate);
+    return {
+      single: run(recurringTransactions, withOverride(recurringTransactionOverrides, occurrence.sourceId, occurrence.originalDate, { ...existing, recurringTransactionId: occurrence.sourceId, originalDate: occurrence.originalDate, date: toDate })),
+      future: run([...others, ended, { ...started, id: `${series.id}-preview` } as RecurringTransaction]),
+      series: run([...others, moveSeries(series, occurrence.originalDate, toDate)]),
+    };
+  }, [pendingMove]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const moveJustThis = () => {
     if (!pendingMove) return;
     const { event, toDate } = pendingMove;
@@ -287,9 +353,7 @@ const Forecasting: React.FC = () => {
     const series = seriesOf(event);
     if (series) {
       const { ended, started } = moveFuture(series, event.occurrence!.originalDate, toDate);
-      saveRecurringTransaction(ended);
-      saveRecurringTransaction(started);
-      toast.success(`${event.description} moved from ${shortDay(toDate)} on`);
+      saveSeriesEdit(started, ended, () => toast.success(`${event.description} moved from ${shortDay(toDate)} on`));
     }
     setPendingMove(null);
   };
@@ -299,8 +363,11 @@ const Forecasting: React.FC = () => {
     const { event, toDate } = pendingMove;
     const series = seriesOf(event);
     if (series) {
-      saveRecurringTransaction(moveSeries(series, event.occurrence!.originalDate, toDate));
-      toast.success(`${event.description} series moved`, { action: { label: 'Undo', onClick: () => saveRecurringTransaction(series) } });
+      if (saveSeriesEdit(moveSeries(series, event.occurrence!.originalDate, toDate))) {
+        toast.success(`${event.description} series moved`, {
+          action: { label: 'Undo', onClick: () => saveRecurringTransaction({ ...series, dueDateOfMonth: series.dueDateOfMonth }) },
+        });
+      }
     }
     setPendingMove(null);
   };
@@ -312,17 +379,17 @@ const Forecasting: React.FC = () => {
     } else if (event.kind === 'bill' && event.occurrence?.bill) {
       setEditingBill(event.occurrence.bill);
       setFormMode('one-time');
-    } else if (event.occurrence?.isOverride) {
-      setOverrideItem(scheduledItem(event));
+    } else if (event.occurrence?.isOverride || event.occurrence?.isReadOnly) {
+      // Derived loan, card and property payments only get a forecast-only adjustment: the account keeps the schedule.
+      setOverrideItem(event.occurrence);
     } else if (seriesOf(event)) {
       setEditChoice(event);
     }
   };
 
-  const scheduledItem = (event: ForecastEvent) => scheduledItemOf(event.occurrence!, accountName(event.occurrence!.accountId) ?? '');
 
   const editThisOne = () => {
-    if (editChoice) setOverrideItem(scheduledItem(editChoice));
+    if (editChoice?.occurrence) setOverrideItem(editChoice.occurrence);
     setEditChoice(null);
   };
 
@@ -356,6 +423,9 @@ const Forecasting: React.FC = () => {
   const showChart = isPhone || view === 'chart';
   const showList = isPhone || view === 'list';
   const dipsBelow = summary.below.count > 0;
+  const intradayRisk = summary.possibleIntradayLow;
+  const hasIntradayRisk = intradayRisk !== null && intradayRisk.value < cushion;
+  const hasBufferRisk = hasIncompleteCoverage || dipsBelow || hasIntradayRisk;
 
   const biggestCard = biggest.length > 0 && (
   <section aria-label="Biggest ahead" className="surface-card rounded-[var(--radius-xl)] p-5">
@@ -445,19 +515,19 @@ const Forecasting: React.FC = () => {
   const assumptionControls = (
     <div className="w-72 max-w-full space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="type-body-strong text-ink">What-if assumptions</span>
+        <span className="type-body-strong text-ink">What-if stress overlay</span>
         {hasAssumptions(assumptions) && (
           <Button variant="ghost" size="sm" onPress={() => setAssumptions(NO_ASSUMPTIONS)}>Reset</Button>
         )}
       </div>
-      <p className="type-caption text-muted">Test how income changes, inflation, or market returns affect your horizon.</p>
+      <p className="type-caption text-muted">Test how income changes, inflation, or market returns affect your horizon without touching your ledger.</p>
 
       <div className="flex flex-wrap gap-1.5">
         {PRESET_ASSUMPTIONS.map(preset => {
           const isActive =
             assumptions.incomeChange === preset.values.incomeChange &&
             assumptions.inflation === preset.values.inflation &&
-            assumptions.marketReturn === preset.values.marketReturn;
+            assumptions.marketReturn === preset.values.marketReturn && !assumptions.excludeConditionalIncome;
           return (
             <button
               key={preset.label}
@@ -517,12 +587,21 @@ const Forecasting: React.FC = () => {
           </div>
         </label>
       </div>
+      <Switch isSelected={!!assumptions.excludeConditionalIncome}
+        onChange={excludeConditionalIncome => setAssumptions(prev => ({ ...prev, excludeConditionalIncome }))}>
+        Exclude conditional income
+      </Switch>
+      <Switch isSelected={!!assumptions.creditedInterestOnly}
+        onChange={creditedInterestOnly => setAssumptions(prev => ({ ...prev, creditedInterestOnly }))}>
+        Credited interest only
+      </Switch>
+      <p className="type-caption text-muted">Omit daily savings APY accrual until interest is actually credited.</p>
     </div>
   );
 
   const openAccounts = accounts.filter(account => account.status !== 'closed');
   const primaryAccountIds = openAccounts.filter(account => account.isPrimary).map(account => account.id);
-  const cashAccountIds = openAccounts.filter(account => LIQUID_ACCOUNT_TYPES.includes(account.type)).map(account => account.id);
+  const cashAccountIds = openAccounts.filter(isForecastCashAccount).map(account => account.id);
   const sameSelection = (ids: string[]) => ids.length === selectedAccountIds.length && ids.every(id => selectedAccountIds.includes(id));
 
   return (
@@ -530,7 +609,9 @@ const Forecasting: React.FC = () => {
       <PageHeader
         title="Forecast"
         stats={pageStats}
-        actions={<Button icon="add-01" onPress={() => { setFormDate(undefined); setFormMode('one-time'); }}>Plan item</Button>}
+        actions={
+          <Button icon="add-01" onPress={() => { setEditingBill(null); setEditingRecurring(null); setPendingEndedRecurring(null); setFormDate(undefined); setFormMode('one-time'); }}>Plan item</Button>
+        }
       />
 
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -578,35 +659,140 @@ const Forecasting: React.FC = () => {
           )}
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
-          {!isPhone && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
-          <SegmentedControl items={FORECAST_RANGES} activeId={range} onChange={id => setRange(id as ForecastRange)} scrollable />
+          <SegmentedControl items={SUBVIEWS} activeId={safeSubview} onChange={id => setSubview(id as 'overview' | 'annual')} scrollable />
+          {!isPhone && safeSubview === 'overview' && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
+          {safeSubview !== 'annual' && (
+            <SegmentedControl items={FORECAST_RANGES} activeId={range} onChange={id => setRange(id as ForecastRange)} scrollable />
+          )}
         </div>
       </div>
 
+      {!!projection.pendingLedger?.length && (
+        <details className="surface-card mb-4 rounded-[var(--radius-xl)] px-5 py-3">
+          <summary className="type-body-strong cursor-pointer text-ink">
+            Pending bank transactions ({projection.pendingLedger.length})
+          </summary>
+          <p className="type-caption mt-2 text-muted">Authorizations are shown separately from cash and upcoming commitments.</p>
+          <ul className="mt-2 max-h-64 divide-y divide-line overflow-y-auto">
+            {projection.pendingLedger.map(tx => (
+              <li key={tx.id} className="flex items-center justify-between gap-3 py-2">
+                <div className="min-w-0">
+                  <p className="type-body-strong break-words text-ink">{tx.merchant || tx.description}</p>
+                  <p className="type-caption text-muted">{shortDay(tx.date.slice(0, 10))} · {accountName(tx.accountId)}</p>
+                </div>
+                <Amount value={tx.amount} currency={tx.currency} />
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
       {!hasAccounts ? (
         <EmptyState icon="bank" title="Choose an account" description="The forecast follows the accounts you pick." />
+      ) : safeSubview === 'annual' ? (
+        <AnnualPlannerPanel
+          accounts={accounts}
+          selectedAccounts={selectedAccounts}
+          recurringTransactions={recurringTransactions}
+          recurringTransactionOverrides={recurringTransactionOverrides}
+          billsAndPayments={allBills}
+          invoices={invoices}
+          expenseCategories={expenseCategories}
+          transactions={transactions}
+          loanPaymentOverrides={loanPaymentOverrides}
+          financialGoals={financialGoals}
+          activeGoalIds={activeGoalIds}
+          budgets={budgets}
+          tripSettings={preferences.trips}
+          goalOrder={goalOrder}
+          globalCushion={cushion}
+          assumptions={assumptions}
+          modeLabel="Expected"
+          convert={convert}
+          today={today}
+          draftIntentions={draftIntentions}
+          onChangeDraftIntentions={setDraftIntentions}
+          onPromoteDraftToPlanned={draft => {
+            const targetDate = `${draft.startMonth}-15`;
+            if (draft.cadence === 'one-time') {
+              setEditingRecurring(null);
+              setEditingBill({
+                description: draft.name,
+                amount: draft.amount,
+                type: draft.amount >= 0 ? 'deposit' : 'payment',
+                currency: getMainCurrency() as BillPayment['currency'],
+                dueDate: targetDate,
+                status: 'unpaid',
+                accountId: selectedAccounts[0]?.id,
+              });
+              setFormDate(targetDate);
+              setFormMode('one-time');
+            } else {
+              setEditingBill(null);
+              setEditingRecurring({
+                description: draft.name,
+                amount: Math.abs(draft.amount),
+                type: draft.amount >= 0 ? 'income' : 'expense',
+                currency: getMainCurrency() as RecurringTransaction['currency'],
+                category: '',
+                accountId: selectedAccounts[0]?.id ?? accounts[0]?.id ?? '',
+                frequency: 'monthly',
+                startDate: targetDate,
+                nextDueDate: targetDate,
+                dueDateOfMonth: 15,
+                weekendAdjustment: 'on',
+              });
+              setFormDate(targetDate);
+              setFormMode('recurring');
+            }
+          }}
+          onPlanTripPayment={(tripId, tripName, defaultDate) => {
+            setEditingRecurring(null);
+            setEditingBill({
+              description: `${tripName} trip expense`,
+              amount: -100,
+              type: 'payment',
+              currency: getMainCurrency() as BillPayment['currency'],
+              dueDate: defaultDate,
+              status: 'unpaid',
+              tripId,
+              accountId: selectedAccounts[0]?.id,
+            });
+            setFormDate(defaultDate);
+            setFormMode('one-time');
+          }}
+        />
       ) : (
         <div className="grid gap-6 max-md:gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="min-w-0 space-y-6 max-md:space-y-4">
             {showChart && (
               <section aria-label="Cash horizon" className="surface-card rounded-[var(--radius-xl)] p-5 max-md:p-4">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                   <div className="min-w-0">
                     <h2 className="type-card-title text-ink">Cash horizon</h2>
                     <p className="type-caption text-muted">
-                      {isPhone ? 'Select a row below to change a date.' : isWeekly ? 'Bubbles are grouped by week on this range. Choose 90 days or fewer to drag them.' : 'Drag a bill to another day. Loans, cards and goals are fixed.'}
+                      {safeGranularity !== 'daily'
+                        ? 'Intra-period minimum markers highlight real dips masked by bucket closing balances.'
+                        : isPhone ? 'Select a row below to change a date.' : isWeekly ? 'Bubbles are grouped by week on this range. Choose 90 days or fewer to drag them.' : 'Drag a bill to another day. Loans, cards and goals are fixed.'}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <SegmentedControl
+                      items={CHART_GRANULARITIES}
+                      activeId={safeGranularity}
+                      onChange={id => setGranularity(id as ChartGranularity)}
+                    />
                     <Switch isSelected={showHistory} onChange={setShowHistory}>Past 30d</Switch>
                     <Switch isSelected={showGoals} onChange={setShowGoals}>Goals</Switch>
+                    {bridge.valuation !== 0 && <Switch isSelected={showCashOnly} onChange={setShowCashOnly}>Cash only</Switch>}
+                    {hasComparisonOverlay && <Switch isSelected={compareBaseline} onChange={setCompareBaseline}>Compare Expected</Switch>}
                     {selectedAccounts.length > 1 && <Switch isSelected={splitAccounts} onChange={setSplitAccounts}>By account</Switch>}
                     <Popover
-                      title="What-if assumptions"
+                      title="What-if stress overlay"
                       placement="bottom end"
                       trigger={
                         <Button size="sm" variant={hasAssumptions(assumptions) ? 'primary' : 'secondary'}>
-                          What-if{hasAssumptions(assumptions) ? ' · On' : ''}
+                          What-if
                         </Button>
                       }
                     >
@@ -625,6 +811,10 @@ const Forecasting: React.FC = () => {
                   showBubbles={!isPhone}
                   markers={markers}
                   lines={accountLines}
+                  granularity={safeGranularity}
+                  buckets={chartBuckets}
+                  showCashOnly={showCashOnly}
+                  baselineLine={dailyBaselineLine}
                   onOpen={openBubble}
                   onOpenDay={openDay}
                   onMove={(bubble, toDate) => requestMove(bubble.events[0], toDate)}
@@ -637,7 +827,13 @@ const Forecasting: React.FC = () => {
                   ))}
                   <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="h-3 w-0 border-l-2 border-solid border-ink" />Today</li>
                   {markers.length > 0 && <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="h-3 w-0 border-l-2 border-dashed border-[var(--chart-4)]" />Goal</li>}
-                  {!isPhone && <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="h-3 w-0 border-l-2 border-dotted border-muted" />Dotted line: expected transaction</li>}
+                  {safeGranularity !== 'daily' && (
+                    <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="size-2.5 rounded-full bg-attention-text" />Intra-period low</li>
+                  )}
+                  {compareBaseline && hasComparisonOverlay && (
+                    <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="w-3 border-t-2 border-dashed border-muted" />Expected baseline</li>
+                  )}
+                  {!isPhone && safeGranularity === 'daily' && <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="h-3 w-0 border-l-2 border-dotted border-muted" />Dotted line: expected transaction</li>}
                   {accountLines?.map(line => (
                     <li key={line.id} className="type-caption flex items-center gap-1.5 text-muted">
                       <span aria-hidden="true" className="h-0.5 w-3 rounded-full" style={{ backgroundColor: line.colour }} />{line.name}
@@ -648,6 +844,7 @@ const Forecasting: React.FC = () => {
             )}
             {showChart && (
               <>
+                <ForecastWaterfall waterfall={waterfall} hasMissingRates={hasMissingRates} />
                 {biggestCard}
                 {lowCard}
               </>
@@ -663,29 +860,37 @@ const Forecasting: React.FC = () => {
           <aside className="min-w-0 space-y-4">
             <section aria-label="Buffer & health" className="surface-card rounded-[var(--radius-xl)] p-5">
               <div className="flex items-start gap-3">
-                <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-md)]', dipsBelow || transferFixes.length > 0 ? 'bg-amber-soft text-attention-text' : 'bg-primary-soft text-primary')}>
-                  <Icon name={dipsBelow || transferFixes.length > 0 ? 'alert-02' : 'checkmark-circle-02'} size={20} />
+                <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-md)]', hasBufferRisk ? 'bg-amber-soft text-attention-text' : 'bg-primary-soft text-primary')}>
+                  <Icon name={hasBufferRisk ? 'alert-02' : 'checkmark-circle-02'} size={20} />
                 </span>
                 <div className="min-w-0 flex-1">
-                  {dipsBelow ? (
+                  {hasIncompleteCoverage ? (
+                    <>
+                      <h2 className="type-body-strong text-ink">Forecast coverage is incomplete</h2>
+                      {hasMissingRates && <p className="type-caption mt-0.5 text-muted">Add exchange rates for {missingForecastRates.join(', ')} to assess your cash buffer.</p>}
+                      {hasMissingAccounts && <p className="type-caption mt-0.5 text-muted">Some planned movements reference unavailable accounts. Review their funding accounts in Commitments.</p>}
+                      {hasUnassigned && <p className="type-caption mt-0.5 text-muted">Some planned movements need a funding account. Review them in Commitments.</p>}
+                      {hasNonCashAccounts && <p className="type-caption mt-0.5 text-muted">This selection includes balances outside cash accounts. Choose All cash to assess your buffer.</p>}
+                    </>
+                  ) : dipsBelow ? (
                     <>
                       <h2 className="type-body-strong text-ink">Under your buffer for {summary.below.count} {summary.below.count === 1 ? 'day' : 'days'}</h2>
                       <p className="type-caption mt-0.5 text-muted">From {shortDay(summary.below.first!)}. The lowest point is {summary.lowest && <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span>}.</p>
                     </>
-                  ) : transferFixes.length > 0 ? (
-                    <>
-                      <h2 className="type-body-strong text-ink">An account dips below zero</h2>
-                      <p className="type-caption mt-0.5 text-muted">Your combined total stays above buffer, but one account needs a transfer.</p>
-                    </>
                   ) : (
                     <>
-                      <h2 className="type-body-strong text-ink">Above your buffer the whole way</h2>
-                      {summary.lowest && <p className="type-caption mt-0.5 text-muted">Lowest point <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span> on {shortDay(summary.lowest.date)}. Nothing to move.</p>}
+                      <h2 className="type-body-strong text-ink">Closing cash stays above your buffer</h2>
+                      {summary.lowest && <p className="type-caption mt-0.5 text-muted">Lowest point <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span> on {shortDay(summary.lowest.date)}. </p>}
                     </>
                   )}
                 </div>
               </div>
 
+              {!hasIncompleteCoverage && hasIntradayRisk && (
+                <p className="type-caption mt-3 text-attention-text">
+                  If payments go out before income arrives on {shortDay(intradayRisk.date)}, combined cash could reach <Amount value={intradayRisk.value} currency={getMainCurrency()} />.
+                </p>
+              )}
               <div className="mt-4 border-t border-line pt-3">
                 <div className="flex items-end gap-1">
                   <IconButton icon="minus-sign" label="Lower the buffer" isDisabled={cushion <= 0} onPress={() => setCushion(cushion - BUFFER_STEP)} />
@@ -695,30 +900,10 @@ const Forecasting: React.FC = () => {
                 <p className="type-caption mt-1 text-muted">The least you want to keep. Safe to spend uses the same number.</p>
               </div>
 
-              {(transferFixes.length > 0 || (dipsBelow && suggestions.length > 0)) && (
+              {dipsBelow && suggestions.length > 0 && (
                 <div className="-mx-5 mt-4 border-t border-line">
                   <ul aria-label="Ways to stay above your buffer" className="divide-y divide-line">
-                    {transferFixes.map(item => (
-                      <li key={item.id} className="px-5 py-3 transition-colors hover:bg-inset/30">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <p className="type-body-strong text-ink">
-                              Transfer <Amount value={item.amount} currency={getMainCurrency()} /> to {accountName(item.toAccountId) ?? 'account'}
-                            </p>
-                            <p className="type-caption mt-0.5 text-muted">
-                              From {accountName(item.fromAccountId) ?? 'account'} by {shortDay(item.byDate)} to avoid a{' '}
-                              <span className="whitespace-nowrap font-semibold text-ink"><Amount value={item.lowestBalance} currency={getMainCurrency()} /></span> dip.
-                            </p>
-                          </div>
-                          <Badge className="shrink-0" tone="blue">Transfer</Badge>
-                        </div>
-                        <div className="mt-2.5 flex items-center gap-2">
-                          <Button size="sm" variant="primary" onPress={() => applyTransferSuggestion(item)}>Plan transfer</Button>
-                          <Button size="sm" variant="ghost" onPress={() => dismissId(item.id)}>Dismiss</Button>
-                        </div>
-                      </li>
-                    ))}
-                    {dipsBelow && suggestions.map(item => (
+                    {suggestions.map(item => (
                       <li key={item.id} className="px-5 py-3 transition-colors hover:bg-inset/30">
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
@@ -741,10 +926,16 @@ const Forecasting: React.FC = () => {
                 </div>
               )}
 
-              {dismissedCount > 0 && (dipsBelow || allTransferFixes.length > 0) && (
+              {dismissedCount > 0 && dipsBelow && (
                 <div className="mt-3 border-t border-line pt-3">
                   <Button size="sm" variant="ghost" onPress={() => setDismissed([])}>Show {dismissedCount} dismissed</Button>
                 </div>
+              )}
+
+              {dipsBelow && blockedContracts.length > 0 && (
+                <p className="type-caption mt-3 border-t border-line pt-2.5 text-muted">
+                  Contractual or fixed-date obligation(s) ({blockedContracts.slice(0, 2).map(b => b.description).join(', ')}) cannot be deferred automatically.
+                </p>
               )}
             </section>
 
@@ -770,6 +961,48 @@ const Forecasting: React.FC = () => {
                 </ul>
               )}
             </section>
+
+            <section aria-label="Cash and valuation bridge" className="surface-card rounded-[var(--radius-xl)] p-5">
+              <h2 className="type-card-title text-ink">Cash &amp; valuation bridge</h2>
+              <p className="type-caption text-muted">Separates liquid cash from accrued yield, market growth, and non-cash credit.</p>
+              <dl className="mt-3 space-y-1.5">
+                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Opening cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.openingTotal} currency={getMainCurrency()} /></dd></div>
+                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Net cash flow</dt><dd className="type-figure-row"><Amount value={bridge.netCash} currency={getMainCurrency()} tone="flow" /></dd></div>
+                {bridge.creditedInterest > 0 && (
+                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Includes credited interest</dt><dd className="type-figure-row text-muted"><Amount value={bridge.creditedInterest} currency={getMainCurrency()} /></dd></div>
+                )}
+                {bridge.transferFees > 0 && (
+                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Transfer fees</dt><dd className="type-figure-row text-money-out"><Amount value={-bridge.transferFees} currency={getMainCurrency()} tone="flow" /></dd></div>
+                )}
+                <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-body-strong text-ink">Closing cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.closingCash} currency={getMainCurrency()} /></dd></div>
+                {bridge.reservedCash > 0 && (
+                  <>
+                    <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Reserved cash</dt><dd className="type-figure-row text-attention-text"><Amount value={bridge.reservedCash} currency={getMainCurrency()} /></dd></div>
+                    <div className="flex justify-between gap-3"><dt className="type-body text-muted">Discretionary cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.discretionaryCash} currency={getMainCurrency()} /></dd></div>
+                  </>
+                )}
+                {(bridge.accruedInterest !== 0 || bridge.marketValuation !== 0) && (
+                  <>
+                    {bridge.accruedInterest !== 0 && (
+                      <div className="flex justify-between gap-3"><dt className="type-body text-muted">Accrued APY interest</dt><dd className="type-figure-row text-ink"><Amount value={bridge.accruedInterest} currency={getMainCurrency()} tone="flow" /></dd></div>
+                    )}
+                    {bridge.marketValuation !== 0 && (
+                      <div className="flex justify-between gap-3"><dt className="type-body text-muted">Market valuation</dt><dd className="type-figure-row text-ink"><Amount value={bridge.marketValuation} currency={getMainCurrency()} tone="flow" /></dd></div>
+                    )}
+                    <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-body-strong text-ink">Closing total</dt><dd className="type-figure-row text-ink"><Amount value={bridge.closingTotal} currency={getMainCurrency()} /></dd></div>
+                  </>
+                )}
+                {(peakInTransit > 0 || bridge.inTransitStart > 0 || bridge.inTransitEnd > 0) && (
+                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Funds in transit (peak)</dt><dd className="type-figure-row text-attention-text"><Amount value={peakInTransit} currency={getMainCurrency()} /></dd></div>
+                )}
+                {bridge.unassigned !== 0 && (
+                  <div className="flex justify-between gap-3"><dt className="type-caption text-attention-text">Unassigned exposure</dt><dd className="type-figure-row text-attention-text"><Amount value={bridge.unassigned} currency={getMainCurrency()} tone="flow" /></dd></div>
+                )}
+                {bridge.availableCredit > 0 && (
+                  <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-caption text-muted">Available credit (not cash)</dt><dd className="type-figure-row text-muted"><Amount value={bridge.availableCredit} currency={getMainCurrency()} /></dd></div>
+                )}
+              </dl>
+            </section>
             {!showChart && biggestCard}
           </aside>
         </div>
@@ -788,6 +1021,8 @@ const Forecasting: React.FC = () => {
             onEdit={editEvent}
             onMove={requestMove}
             onSkip={skipEvent}
+            onWithhold={withholdEvent}
+            onDetails={event => { setPanel(null); setDetailEvent(event); }}
             onAdd={() => {
               setFormDate(panel.date);
               setPanel(null);
@@ -797,6 +1032,58 @@ const Forecasting: React.FC = () => {
           />
         );
       })()}
+
+      {ledgerDetails.length > 0 && (
+        <TransactionDetailModal
+          isOpen
+          title="Booked transactions"
+          transactions={ledgerDetails}
+          accounts={accounts}
+          tags={tags}
+          onClose={() => setDetailEvent(null)}
+        />
+      )}
+
+      {!!projection.overdueGoals?.length && (
+        <section aria-label="Overdue goals" className="surface-card rounded-[var(--radius-xl)] p-4">
+          <h2 className="type-card-title text-ink">Overdue goals</h2>
+          {projection.overdueGoals.map(event => (
+            <Button key={event.key} variant="ghost" onPress={() => setDetailEvent(event)}>{event.description}</Button>
+          ))}
+        </section>
+      )}
+
+      {!!projection.excludedGoals?.some(event => event.goalOccurrence?.override) && (
+        <section aria-label="Excluded goals" className="surface-card rounded-[var(--radius-xl)] p-4">
+          <h2 className="type-card-title text-ink">Excluded goal occurrences</h2>
+          {projection.excludedGoals.filter(event => event.goalOccurrence?.override).map(event => (
+            <Button key={event.key} variant="ghost" onPress={() => setDetailEvent(event)}>{event.description}</Button>
+          ))}
+        </section>
+      )}
+
+      {detailEvent?.kind === 'goal' && (
+        <GoalEventDetailSheet
+          event={detailEvent}
+          accountName={accountName}
+          onClose={() => setDetailEvent(null)}
+          onEditGoal={() => { editEvent(detailEvent); setDetailEvent(null); }}
+          onAdjust={occurrence => { setDetailEvent(null); setOverrideItem(occurrence); }}
+        />
+      )}
+
+      {detailEvent?.occurrence && (
+        <EventDetailSheet
+          occurrence={detailEvent.occurrence}
+          accountName={accountName}
+          transactionDate={id => transactionDates.get(id)}
+          balanceAfter={detailEvent.balanceAfter}
+          fx={detailEvent.fx}
+          onClose={() => setDetailEvent(null)}
+          onAdjust={o => { setDetailEvent(null); setOverrideItem(o); }}
+          onEditSource={() => { const event = detailEvent; setDetailEvent(null); editEvent(event); }}
+        />
+      )}
 
       {confirming && (
         <ConfirmDialog
@@ -820,28 +1107,40 @@ const Forecasting: React.FC = () => {
           onEditSingle={moveJustThis}
           onEditFuture={moveThisAndLater}
           onEditSeries={moveWholeSeries}
+          impacts={moveImpacts}
         />
       )}
 
-      {editChoice && <EditRecurrenceModal isOpen onClose={() => setEditChoice(null)} onEditSingle={editThisOne} onEditFuture={editFuture} onEditSeries={editSeries} />}
+      {editChoice?.occurrence && (
+        <EditRecurrenceModal isOpen onClose={() => setEditChoice(null)} onEditSingle={editThisOne}
+          onEditFuture={editFuture} onEditSeries={editSeries}
+          counts={recurrenceScopeCounts(projection.events, editChoice.occurrence)}
+        />
+      )}
 
       {overrideItem && (
         <RecurringOverrideModal
-          item={overrideItem}
+          occurrence={overrideItem}
+          accounts={accounts}
           recurringTransactionOverrides={recurringTransactionOverrides}
           onClose={() => setOverrideItem(null)}
           onSave={saveRecurringOverride}
           onDelete={deleteRecurringOverride}
+          preview={draft => projectionImpact(projection, forecastFromData(
+            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+            selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+          ))}
         />
       )}
+
+      {reviewDialog}
 
       {formMode && (
         <RecurringTransactionModal
           isOpen
           onClose={() => { setFormMode(null); setEditingRecurring(null); setPendingEndedRecurring(null); setEditingBill(null); }}
           onSave={data => {
-            if (pendingEndedRecurring) saveRecurringTransaction(pendingEndedRecurring);
-            saveRecurringTransaction(data);
+            saveSeriesEdit(data, pendingEndedRecurring);
             setFormMode(null);
             setEditingRecurring(null);
             setPendingEndedRecurring(null);
@@ -854,6 +1153,12 @@ const Forecasting: React.FC = () => {
           billToEdit={editingBill}
           initialMode={formMode}
           initialDate={formDate}
+          previewSeries={editingRecurring && selectedAccounts.length ? draft => previewSeriesEdit(
+            recurringTransactions, draft, pendingEndedRecurring, projection, recurring => forecastFromData(
+              { recurring, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+              selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+            ),
+          ) : undefined}
         />
       )}
 

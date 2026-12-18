@@ -1,10 +1,15 @@
+import { isLiquidAccount } from '../utils/accountsModel';
+import { useLocalDay } from '../hooks/useLocalDay';
+import { actualAnalyticsTransactions, economicLoanTransactions } from '../utils/balanceEngine';
+import { budgetAccountIds } from '../utils/budgetModel';
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Page } from '../types';
 import { toLocalISOString, getMainCurrency, formatCurrency, parseLocalDate } from '../utils';
 import { formatShortDate } from '../utils/dateFormat';
 import { sortAccountsByType } from '../utils/accountsModel';
-import { automaticReports, buildReport, dailySpend, expensesIn, exportReportCsv, inScope, MAX_SAVED_VIEWS, NO_FILTERS, reportTiles, type GroupBy, type ReportFilters, type ReportId, type SavedReportView } from '../utils/reportsModel';
+import { automaticReports, buildReport, reportCashFlow, dailySpend, expensesIn, exportReportCsv, inScope, MAX_SAVED_VIEWS, NO_FILTERS, reportTiles, type GroupBy, type ReportFilters, type ReportId, type SavedReportView } from '../utils/reportsModel';
+import { buildElapsedComparisonWindow, resolveSavedReportView } from '../utils/reportsAnalytics';
 import { warnIgnored } from '../utils/logging';
 import { useAccountSelector, usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext } from '../contexts/FinancialDataContext';
@@ -26,6 +31,7 @@ import { getCategoryDetails } from '../utils/categories';
 import { buildEffectiveMerchantLogoOverrides, getAccountBrandfetchUrl, getMerchantLogoUrl } from '../utils/brandfetch';
 import { LineSparkline, useSparklineHover } from '../src/components/charts';
 import { cn } from '../lib/utils';
+import { accountIdsIn } from '../utils/accountScope';
 
 const LEGACY_VIEWS_KEY = 'reports.savedViews.v1';
 
@@ -232,11 +238,19 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const isPhone = useIsMobile();
   const showAdjustments = preferences.showBalanceAdjustments ?? true;
-  const today = toLocalISOString(new Date());
+  const today = useLocalDay();
   const automatic = useMemo(() => automaticReports(today, preferences.financialYearStartMonth), [today, preferences.financialYearStartMonth]);
-  const savedViews: SavedReportView[] = preferences.savedReportViews ?? [];
+  const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
+  const savedViews: SavedReportView[] = useMemo(
+    () => (preferences.savedReportViews ?? []).map(v => resolveSavedReportView(v, allCategories, today, preferences.financialYearStartMonth)),
+    [preferences.savedReportViews, allCategories, today, preferences.financialYearStartMonth]
+  );
 
   const [filters, setFilters] = useState<ReportFilters>({ startDate: automatic[1].startDate, endDate: automatic[1].endDate, ...NO_FILTERS });
+  const elapsedComparison = useMemo(
+    () => buildElapsedComparisonWindow(filters.startDate, filters.endDate, today),
+    [filters.startDate, filters.endDate, today]
+  );
   const [groupBy, setGroupBy] = useState<GroupBy>('merchant');
   const [activeId, setActiveId] = useState<ReportId>('summary');
   const [isPhoneReportOpen, setPhoneReportOpen] = useState(false);
@@ -258,36 +272,37 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
     }
   }, [setPreferences]);
 
-  const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
   const analyticsAccountIds = useMemo(
-    () => new Set(accounts.filter(acc => acc.includeInAnalytics ?? true).map(acc => acc.id)),
+    () => accountIdsIn(accounts, 'reports'),
     [accounts]
   );
   const scopedTransactions = useMemo(
-    () => transactions.filter(tx => filters.accountId !== 'all' || analyticsAccountIds.size === 0 || analyticsAccountIds.has(tx.accountId)),
-    [transactions, filters.accountId, analyticsAccountIds]
+    () => actualAnalyticsTransactions(transactions, today).filter(tx => filters.accountId !== 'all' || accounts.length === 0 || analyticsAccountIds.has(tx.accountId)),
+    [transactions, today, filters.accountId, accounts.length, analyticsAccountIds]
   );
 
+  const economicRows = useMemo(
+    () => economicLoanTransactions(actualAnalyticsTransactions(transactions, today), accounts)
+      .filter(tx => filters.accountId !== 'all' || accounts.length === 0 || analyticsAccountIds.has(tx.accountId)),
+    [transactions, today, accounts, filters.accountId, analyticsAccountIds]
+  );
+
+  const reportingCurrency = getMainCurrency();
   const report = useMemo(
-    () => buildReport(scopedTransactions, budgets, filters, showAdjustments, groupBy, today, allCategories),
-    [scopedTransactions, budgets, filters, showAdjustments, groupBy, today, allCategories]
+    () => buildReport(economicRows, budgets, filters, showAdjustments, groupBy, today, allCategories, budgetAccountIds(accounts)),
+    [economicRows, budgets, filters, showAdjustments, groupBy, today, allCategories, accounts, reportingCurrency, preferences.conversionRates]
   );
-  const tiles = useMemo(() => reportTiles(report), [report]);
-  const cashflowTransactions = useMemo(
-    () => scopedTransactions.filter(tx =>
-      !tx.isSplitParent &&
-      !tx.isCombinedParent &&
-      tx.date >= filters.startDate &&
-      tx.date <= filters.endDate &&
-      (showAdjustments || !tx.isBalanceAdjustment) &&
-      inScope(tx, filters, allCategories)
-    ),
-    [scopedTransactions, filters, showAdjustments, allCategories]
-  );
+  const cashflow = useMemo(() => reportCashFlow(scopedTransactions, new Set(accounts.filter(isLiquidAccount).map(a => a.id)), filters, allCategories),
+    [scopedTransactions, accounts, filters, allCategories, reportingCurrency, preferences.conversionRates]);
+  const tiles = useMemo(() => ({
+    ...reportTiles(report),
+    cashflow: { value: formatCurrency(cashflow.net, reportingCurrency),
+      says: `${formatCurrency(cashflow.income, reportingCurrency)} entered cash accounts and ${formatCurrency(cashflow.totalSpend, reportingCurrency)} left.` },
+  }), [report, cashflow, reportingCurrency]);
 
   const library = useMemo(() => {
     const summarise = (scope: ReportFilters) => {
-      const rows = expensesIn(scopedTransactions, scope, showAdjustments, scope.startDate, scope.endDate, allCategories);
+      const rows = expensesIn(economicRows, scope, showAdjustments, scope.startDate, scope.endDate, allCategories);
       const trend = dailySpend(rows, scope.startDate, scope.endDate);
       return { amount: trend.reduce((sum, point) => sum + point.value, 0), trend };
     };
@@ -295,7 +310,7 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
       automatic: automatic.map(item => ({ ...item, ...summarise({ ...item, ...NO_FILTERS }) })),
       saved: savedViews.map(view => ({ view, ...summarise(view) })),
     };
-  }, [automatic, savedViews, scopedTransactions, showAdjustments, allCategories]);
+  }, [automatic, savedViews, economicRows, showAdjustments, allCategories]);
 
   const handleExportCsv = () => {
     const csv = exportReportCsv(report, filters);
@@ -353,7 +368,32 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
       toast.error('Name this view');
       return;
     }
-    setPreferences(prev => ({ ...prev, savedReportViews: [{ id: `${Date.now()}`, name, groupBy, ...filters }, ...(prev.savedReportViews ?? [])].slice(0, MAX_SAVED_VIEWS) }));
+    const matchedCat = allCategories.find(c => c.name === filters.category);
+    const presetMatch = (['mtd', 'lastMonth', '3m', 'ytd', '12m'] as const).find(p => {
+      const r = getPresetRange(p, today, preferences.financialYearStartMonth);
+      return r && r.startDate === filters.startDate && r.endDate === filters.endDate;
+    });
+    const presetMap: Record<string, SavedReportView['relativePreset']> = {
+      mtd: 'mtd',
+      lastMonth: 'last_month',
+      '3m': 'last_3_months',
+      ytd: 'ytd',
+      '12m': 'last_12_months',
+    };
+    setPreferences(prev => ({
+      ...prev,
+      savedReportViews: [
+        {
+          id: `${Date.now()}`,
+          name,
+          groupBy,
+          ...filters,
+          ...(matchedCat ? { categoryId: matchedCat.id } : {}),
+          ...(presetMatch ? { relativePreset: presetMap[presetMatch] } : {}),
+        },
+        ...(prev.savedReportViews ?? []),
+      ].slice(0, MAX_SAVED_VIEWS),
+    }));
     setViewName('');
     setSaving(false);
     toast.success('View saved');
@@ -414,7 +454,12 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
         title="Reports"
         stats={stats}
         actions={
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {elapsedComparison.isPartialPeriod && (
+              <span className="type-caption text-muted">
+                Matched elapsed window ({elapsedComparison.elapsedDays}d vs {elapsedComparison.priorStart}–{elapsedComparison.priorEnd})
+              </span>
+            )}
             <Button variant="secondary" icon="sliders-horizontal" onPress={() => setFilterOpen(true)}>
               <span className="flex items-center gap-1.5">Filters{activeFilters > 0 && <CountPill count={activeFilters} />}</span>
             </Button>
@@ -603,7 +648,7 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
             <ReportPanel
               id={activeId}
               report={report}
-              cashflowTransactions={cashflowTransactions}
+              cashflow={cashflow}
               filters={filters}
               groupBy={groupBy}
               onGroupBy={setGroupBy}

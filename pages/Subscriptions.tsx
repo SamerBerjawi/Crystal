@@ -1,4 +1,6 @@
+import { useSeriesOverrideReview } from '../hooks/useSeriesOverrideReview';
 import React, { useMemo, useState } from 'react';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { Membership, RecurringTransaction } from '../types';
 import { convertToMain, parseLocalDate, getMainCurrency, round2 } from '../utils';
@@ -22,10 +24,13 @@ import { getCategoryDetails } from '../utils/categories';
 import { useAccountsContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { nextDates, monthlyEquivalent } from '../utils/scheduleModel';
+import { iso, nextDates, monthlyEquivalent, type Occurrence } from '../utils/scheduleModel';
+import EventDetailSheet from '../components/EventDetailSheet';
+import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import { subscriptionAudit } from '../utils/subscriptionAudit';
 import {
   cancelService,
+  cancelServiceAtPeriodEnd,
   detectSubscriptions,
   expiringCards,
   isDigitalOrService,
@@ -55,12 +60,12 @@ const shortDay = (date: string) => parseLocalDate(date).toLocaleDateString(undef
 const Subscriptions: React.FC = () => {
   const { transactions } = useTransactionsContext();
   const { accounts } = useAccountsContext();
-  const { recurringTransactions, saveRecurringTransaction, deleteRecurringTransaction, memberships, saveMembership, deleteMembership } = useScheduleContext();
+  const { recurringTransactions, recurringTransactionOverrides, saveRecurringOverride, deleteRecurringOverride, saveRecurringTransaction, deleteRecurringTransaction, memberships, saveMembership, deleteMembership } = useScheduleContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
   const isPhone = useIsMobile();
 
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const [tab, setTab] = useState<Tab>('active');
   const [scope, setScope] = useState<Scope>('services');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -100,11 +105,15 @@ const Subscriptions: React.FC = () => {
   );
   const stopped = useMemo(() => [...paused, ...cancelled], [paused, cancelled]);
 
-  const totals = useMemo(() => serviceTotals(active, today, convert), [active, today]);
-  const coming = useMemo(() => renewals(active, today, convert), [active, today]);
+  const renewalOptions = useMemo(
+    () => ({ transactions, overrides: recurringTransactionOverrides, accounts }),
+    [transactions, recurringTransactionOverrides, accounts]
+  );
+  const totals = useMemo(() => serviceTotals(active, today, convert, renewalOptions), [active, today, renewalOptions]);
+  const coming = useMemo(() => renewals(active, today, convert, 30, renewalOptions), [active, today, renewalOptions]);
   const saved = useMemo(() => savedByPausing(paused, convert), [paused]);
   const expiring = useMemo(() => expiringCards(memberships, today), [memberships, today]);
-  const changes = useMemo(() => priceChanges(active, transactions, ignored), [active, transactions, ignored]);
+  const changes = useMemo(() => priceChanges(active, transactions, ignored, today), [active, transactions, ignored, today]);
   const audit = useMemo(() => subscriptionAudit(active, transactions, today, convert, ignored), [active, transactions, today, ignored]);
 
   // Category breakdown for active subscriptions
@@ -198,6 +207,11 @@ const Subscriptions: React.FC = () => {
   }, [memberships, searchQuery]);
 
   const accountName = (id: string) => accounts.find(account => account.id === id)?.name;
+  const { saveSeriesEdit, reviewDialog } = useSeriesOverrideReview(iso(today), accountName);
+  // One renewal opens the shared event sheet (P2-02); the series form stays one action away.
+  const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
+  const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
+  const transactionDates = useMemo(() => new Map(transactions.map(tx => [tx.id, tx.date])), [transactions]);
   const openForm = (service: SeriesDraft | null) => {
     setEditing(service);
     setFormOpen(true);
@@ -214,18 +228,24 @@ const Subscriptions: React.FC = () => {
   };
 
   const resume = (service: RecurringTransaction) => {
-    saveRecurringTransaction(resumeService(service, today));
-    toast.success(`${service.merchant || service.description} resumed`);
+    saveSeriesEdit(resumeService(service, today), null, () => toast.success(`${service.merchant || service.description} resumed`));
   };
 
   const cancel = (service: RecurringTransaction) => {
-    saveRecurringTransaction(cancelService(service, today));
-    toast.success(`${service.merchant || service.description} marked as cancelled`, {
-      action: {
-        label: 'Undo',
-        onClick: () => saveRecurringTransaction({ ...service, endDate: undefined }),
+    const isPrepaid = !!service.subscriptionDetails?.prepaidNonRefundable || service.frequency === 'yearly';
+    const next = isPrepaid ? cancelServiceAtPeriodEnd(service, today) : cancelService(service, today);
+    saveRecurringTransaction(next);
+    toast.success(
+      isPrepaid
+        ? `${service.merchant || service.description} marked non-renewing (access retained until period end; no refund assumed)`
+        : `${service.merchant || service.description} marked as cancelled`,
+      {
+        action: {
+          label: 'Undo',
+          onClick: () => saveRecurringTransaction({ ...service, endDate: service.endDate, subscriptionDetails: service.subscriptionDetails }),
+        },
       },
-    });
+    );
   };
 
   const handleUpdatePrice = (change: SubscriptionPriceChange) => {
@@ -315,7 +335,7 @@ const Subscriptions: React.FC = () => {
           />
 
           {/* 2. Renewal Timeline (Horizon view) */}
-          <RenewalTimeline items={coming} today={today} isPhone={isPhone} onOpen={item => openForm(item.service)} />
+          <RenewalTimeline items={coming} today={today} isPhone={isPhone} onOpen={item => (item.occurrence ? setDetailItem(item.occurrence) : openForm(item.service))} />
 
           {/* 3. Category Spend Breakdown Strip */}
           {active.length > 0 && categoryBreakdown.categories.length > 1 && (
@@ -613,11 +633,13 @@ const Subscriptions: React.FC = () => {
         </div>
       )}
 
+      {reviewDialog}
+
       {/* MODALS */}
       {isFormOpen && (
         <RecurringTransactionModal
           onClose={() => setFormOpen(false)}
-          onSave={saveRecurringTransaction}
+          onSave={saveSeriesEdit}
           accounts={accounts}
           incomeCategories={incomeCategories}
           expenseCategories={expenseCategories}
@@ -658,6 +680,28 @@ const Subscriptions: React.FC = () => {
         confirmLabel="Delete card"
         isDestructive
       />
+
+      {detailItem && (
+        <EventDetailSheet
+          occurrence={detailItem}
+          accountName={id => (id ? accountName(id) : undefined)}
+          transactionDate={id => transactionDates.get(id)}
+          onClose={() => setDetailItem(null)}
+          onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
+          onEditSource={o => { setDetailItem(null); if (o.series) openForm(o.series); }}
+        />
+      )}
+
+      {overrideItem && (
+        <RecurringOverrideModal
+          occurrence={overrideItem}
+          accounts={accounts}
+          recurringTransactionOverrides={recurringTransactionOverrides}
+          onClose={() => setOverrideItem(null)}
+          onSave={saveRecurringOverride}
+          onDelete={deleteRecurringOverride}
+        />
+      )}
     </div>
   );
 };

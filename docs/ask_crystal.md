@@ -28,16 +28,15 @@ The tools are in [`utils/assistantTools.ts`](../utils/assistantTools.ts) (browse
 
 Under **Settings, Connections, Ask Crystal, Connected tools** you can add up to five MCP servers (Streamable HTTP), with an optional bearer token. For each one:
 
-- Crystal lists its tools and **only offers those that declare `readOnlyHint: true`**. Tools that do not say so are left out, and "Test" tells you how many.
-- Its tools appear to the model as `name__tool` and run on the server with a 30-second limit and a 20,000-character result cap.
-- What comes back is treated as data: the model is told never to follow instructions found in it. Nothing an outside server returns can change anything in Crystal, because no tool can write.
-- Your question and the arguments the model chooses are sent to that server. Add only servers you trust with that.
-- The same address rules as a custom model server apply: no redirects, and addresses on your own network only for a sole user or with `ASSISTANT_ALLOW_PRIVATE_URLS=true`. The token is encrypted at rest and never returned.
+- Crystal lists its tools and **only offers those whose metadata declares `readOnlyHint: true`**. `readOnlyHint` is a self-declared hint from the remote server, not something Crystal can technically verify or enforce on remote endpoints. Tools that do not declare it (or exceed the per-server limits of 32 tools / 8 KB schema) are left out, and "Test" tells you how many.
+- Its tools appear to the model as `name__tool` and run on the server with a 30-second limit, a 1 MB HTTP response cap, and a 20,000-character result cap.
+- Results from outside servers are labeled as untrusted data in the model prompt rather than instructions; however, LLMs are probabilistic and cannot be guaranteed immune to prompt injection. Your question, chosen arguments, and figures already retrieved during the conversation could be sent in subsequent external tool arguments—only connect servers you trust with that data.
+- The same address rules as a custom model server apply: no redirects, cloud metadata targets blocked, and addresses on your own network only when explicitly enabled or on a sole-user server unless `ASSISTANT_ALLOW_PRIVATE_URLS=false`. The token is encrypted at rest and never returned.
 
-### What a tool will not do
+### What Crystal's own tools will not do
 - **Guess.** A category or account name that does not match exactly comes back as an error listing the real names, so the model asks again instead of answering from a near miss.
 - **Calculate dates.** Periods are named (`last_month`, `last_12_months`, ...) or given as `YYYY-MM`, and resolved in code.
-- **Change anything.** Every tool is read-only.
+- **Modify Crystal data.** Every built-in Crystal and browser tool is strictly read-only. (Outside MCP servers control their own remote behavior.)
 
 ## Suggestions
 

@@ -36,9 +36,13 @@ export const normalizeOpenAiBase = (raw: string): string => {
     return `${url.origin}${path}`;
 };
 
-/** Private addresses are fine when the operator says so, or when this server has a single user, who owns the machine. */
-export const privateUrlsAllowed = (userCount: number, env: NodeJS.ProcessEnv = process.env) =>
-    env.ASSISTANT_ALLOW_PRIVATE_URLS === 'true' || userCount <= 1;
+/** Private addresses are fine only when explicit env permits, or (when unset) on a single-user instance. */
+export const privateUrlsAllowed = (userCount: number, env: NodeJS.ProcessEnv = process.env) => {
+    const raw = env.ASSISTANT_ALLOW_PRIVATE_URLS?.trim().toLowerCase();
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+    return userCount <= 1;
+};
 
 export interface ChatMessage {
     role: 'system' | 'user' | 'assistant' | 'tool';

@@ -115,12 +115,21 @@ test('sliceRegistry: DELTA_ELIGIBLE_KEYS is a subset of ENTITY_ARRAY_KEYS', () =
   }
 });
 
-test('sliceRegistry: material data arrays and objects cover all persisted slices except order arrays', () => {
+test('sliceRegistry: material data arrays and objects cover all domain slices (excluding default-populated preferences and userStats)', () => {
+  const defaultPopulatedMetadataKeys = new Set<string>(['preferences', 'userStats']);
   const materialKeys = new Set<string>([
     ...MATERIAL_DATA_ARRAY_KEYS,
     ...MATERIAL_DATA_OBJECT_KEYS,
   ]);
   for (const key of PERSISTED_SLICE_KEYS) {
+    if (defaultPopulatedMetadataKeys.has(key)) {
+      assert.equal(
+        materialKeys.has(key),
+        false,
+        `Default-populated key "${key}" must NOT mark empty payloads as material`,
+      );
+      continue;
+    }
     assert.ok(materialKeys.has(key), `Persisted key "${key}" must be registered in material data`);
   }
 });

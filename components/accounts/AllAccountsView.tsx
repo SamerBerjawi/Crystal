@@ -1,5 +1,6 @@
+import { collectSplitParentIds, isRestatedForBalance, effectiveBalanceEffect } from '../../utils/balanceEngine';
 import React, { useMemo, useRef, useState } from 'react';
-import type { Account, Transaction } from '../../types';
+import type { Account, EnableBankingConnection, Transaction } from '../../types';
 import { convertCurrency, convertToMain, getMainCurrency } from '../../utils';
 import { accountLinks } from '../../utils/accountLinks';
 import { computeAccount90dSparkline, computeAccountDisplayBalance } from '../../utils/accountsModel';
@@ -15,7 +16,9 @@ import { Menu, PointerMenu, type MenuAction } from '../ui/Menu';
 import { IconButton } from '../ui/Actions';
 import { Amount } from '../ui/Money';
 import { cn } from '../../lib/utils';
+import { countsIn, holdsMoney } from '../../utils/accountScope';
 import { Board, Donut, Section } from './charts';
+import DataChecks from './DataChecks';
 
 const GROUP_COLOR: Record<HubGroup, string> = {
   Cash: 'var(--pine)',
@@ -36,13 +39,14 @@ interface AllAccountsViewProps {
   onOpen: (id: string) => void;
   onOpenTab: (tab: 'accounts' | 'cards' | 'loans' | 'assets' | null) => void;
   menuFor: (account: Account) => MenuAction[];
+  connections?: EnableBankingConnection[];
 }
 
 /**
  * The All tab (12-account-pages): net worth and how it moved, what it's made of, how money flows between the
  * accounts, then every account grouped by type with its links.
  */
-const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transactions, transactionsByAccount, onOpen, onOpenTab, menuFor }) => {
+const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transactions, transactionsByAccount, onOpen, onOpenTab, menuFor, connections }) => {
   const { loanPaymentOverrides } = useScheduleContext();
   const { financialGoals } = useGoalsContext();
   const conversionRates = usePreferencesSelector(p => p.conversionRates);
@@ -50,21 +54,22 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
   const main = getMainCurrency();
   const toDisplay = (value: number) => convertCurrency(value, main, preferredCurrency, conversionRates);
 
-  const open = useMemo(() => accounts.filter(account => account.status !== 'closed'), [accounts]);
-  const counted = useMemo(() => open.filter(account => account.includeInAnalytics ?? true), [open]);
+  const open = useMemo(() => accounts.filter(holdsMoney), [accounts]);
+  const counted = useMemo(() => open.filter(account => countsIn(account, 'netWorth')), [open]);
   const balances = useMemo(() => new Map(open.map(account => [account.id, computeAccountDisplayBalance(account, transactionsByAccount[account.id] || [], loanPaymentOverrides, { conversionRates })])), [open, transactionsByAccount, loanPaymentOverrides, conversionRates]);
   const inMain = (account: Account) => toDisplay(convertToMain(balances.get(account.id) ?? 0, account.currency, conversionRates));
 
   const history = useMemo(() => {
-    const items = counted.map(account => ({
+    const splitParents = collectSplitParentIds(transactions);
+    const items = accounts.filter(account => countsIn(account, 'netWorth')).map(account => ({
       account,
-      todayBalance: balances.get(account.id) ?? 0,
-      amounts: toDatedAmounts((transactionsByAccount[account.id] || []).filter(tx => !tx.isSplitParent && !tx.isCombinedParent), tx => convertCurrency(tx.amount, tx.currency || account.currency, account.currency, conversionRates)),
+      todayBalance: balances.get(account.id) ?? account.balance,
+      amounts: toDatedAmounts((transactionsByAccount[account.id] || []).filter(tx => !isRestatedForBalance(tx, splitParents)), tx => effectiveBalanceEffect(tx, account, conversionRates)),
     }));
     return netWorthHistory(items, 12, (value, account) => toDisplay(convertToMain(value, account.currency, conversionRates)));
     // toDisplay is stable for a given rate table and currency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [counted, balances, transactionsByAccount, conversionRates, preferredCurrency]);
+  }, [accounts, balances, transactions, transactionsByAccount, conversionRates, preferredCurrency]);
 
   const now = history[history.length - 1] ?? { assets: 0, debts: 0, net: 0 };
   const monthAgo = history[history.length - 2];
@@ -78,7 +83,7 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
     });
     return HUB_GROUPS.filter(group => map.has(group.id)).map(group => {
       const list = map.get(group.id)!;
-      const total = list.filter(account => account.includeInAnalytics ?? true).reduce((sum, account) => sum + inMain(account), 0);
+      const total = list.filter(account => countsIn(account, 'netWorth')).reduce((sum, account) => sum + inMain(account), 0);
       return { ...group, accounts: list, total };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -115,6 +120,7 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
           <p className="type-body text-muted">
             {monthAgo && <><Amount value={now.net - monthAgo.net} currency={preferredCurrency} tone="flow" /> this month</>}
             {first && first !== monthAgo && <>, <Amount value={now.net - first.net} currency={preferredCurrency} tone="flow" /> over a year</>}
+            {history.some(point => point.estimated) && <span className="block">Earlier months use today's value for property or vehicles with no earlier valuation</span>}
           </p>
         </div>
         <div className="grid gap-6 border-t border-line pt-5 @4xl:grid-cols-2 @4xl:gap-8">
@@ -167,6 +173,7 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
           ))}
         </section>
       ))}
+      <DataChecks accounts={accounts} transactions={transactions} connections={connections} onOpen={onOpen} />
 
     </Board>
   );

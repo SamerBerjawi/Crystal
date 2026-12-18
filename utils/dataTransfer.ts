@@ -1,5 +1,7 @@
+import { deepEqual, getItemKey } from './threeWayMerge';
 import { Account, Budget, Category, FinancialData, RecurringTransaction, Transaction } from '../types';
 import { parseLocalDate } from '../utils';
+import { bankSourceColumns } from './lockedFields';
 
 export interface ExportConfig {
   format: 'json' | 'csv';
@@ -56,6 +58,7 @@ export const buildJsonExport = (config: ExportConfig, source: ExportSource): Rec
     data.recurringTransactionOverrides = full.recurringTransactionOverrides;
     data.loanPaymentOverrides = full.loanPaymentOverrides;
     data.billsAndPayments = full.billsAndPayments;
+    if (full.forecastScenarios !== undefined) data.forecastScenarios = full.forecastScenarios;
   }
   if (chosen('categories')) {
     data.incomeCategories = source.allCategories.filter(item => item.classification === 'income');
@@ -95,7 +98,8 @@ export const buildCsvExports = (config: ExportConfig, source: ExportSource): { t
   const { accounts, transactions } = filterForExport(config, source);
   const full = source.fullFinancialData;
   const tables: Record<string, any[]> = {
-    transactions,
+    // Your values in the usual columns, the bank's in bank* columns.
+    transactions: transactions.map(({ bankSource, ...tx }) => ({ ...tx, ...bankSourceColumns({ bankSource }) })),
     accounts,
     categories: flattenCategoriesForCsv(source.allCategories),
     budgets: source.budgets,
@@ -110,6 +114,31 @@ export const buildCsvExports = (config: ExportConfig, source: ExportSource): { t
   return config.dataTypes.map(type => ({ type, rows: tables[type] ?? [] })).filter(table => table.rows.length > 0);
 };
 
+const overrideCompositeKey = (item: unknown): string | null => {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const rec = item as Record<string, unknown>;
+  if (typeof rec.recurringTransactionId === 'string' && typeof rec.originalDate === 'string') {
+    return `${rec.recurringTransactionId}::${rec.originalDate}`;
+  }
+  return null;
+};
+
+const deepMergeNonDestructive = (existing: Record<string, any>, incoming: Record<string, any>): Record<string, any> => {
+  const out: Record<string, any> = { ...existing };
+  for (const [k, v] of Object.entries(incoming)) {
+    const cur = out[k];
+    if (
+      cur && typeof cur === 'object' && !Array.isArray(cur) &&
+      v && typeof v === 'object' && !Array.isArray(v)
+    ) {
+      out[k] = deepMergeNonDestructive(cur, v);
+    } else if (!(k in out)) {
+      out[k] = v;
+    }
+  }
+  return out;
+};
+
 /** Applies a backup section by section. Merging keeps what's here and adds items with new ids. */
 export const applyRestore = (current: FinancialData, incoming: Partial<FinancialData>, strategy: Record<string, RestoreStrategy>): FinancialData => {
   const merged: any = { ...current };
@@ -117,15 +146,53 @@ export const applyRestore = (current: FinancialData, incoming: Partial<Financial
     const next: any = incoming[key];
     const existing: any = current[key];
     const shouldReplace = (strategy[key] || 'merge') === 'replace';
-    if (Array.isArray(next) && Array.isArray(existing)) {
+    if (Array.isArray(next)) {
       if (shouldReplace) {
         merged[key] = next;
       } else {
-        const known = new Set(existing.map((item: any) => item.id).filter(Boolean));
-        merged[key] = [...existing, ...next.filter((item: any) => !known.has(item.id))];
+        const rows: unknown[] = Array.isArray(existing) ? [...existing] : [];
+        const identity = (item: unknown) => typeof item === 'string' ? item : getItemKey(item);
+        const known = new Set<string | null>();
+        const knownComposites = new Set<string>();
+        for (const row of rows) {
+          known.add(identity(row));
+          const ck = overrideCompositeKey(row);
+          if (ck) knownComposites.add(ck);
+        }
+        for (const item of next) {
+          const id = identity(item);
+          const ck = overrideCompositeKey(item);
+          if (ck && knownComposites.has(ck)) continue;
+          if (id === null ? rows.some(row => deepEqual(row, item)) : known.has(id)) continue;
+          rows.push(item);
+          known.add(id);
+          if (ck) knownComposites.add(ck);
+        }
+        merged[key] = rows;
       }
     } else if (typeof next === 'object' && next !== null) {
-      merged[key] = shouldReplace ? next : { ...existing, ...next };
+      if (shouldReplace) {
+        merged[key] = next;
+      } else if (key === 'loanPaymentOverrides') {
+        merged[key] = deepMergeNonDestructive((existing && typeof existing === 'object' ? existing : {}), next);
+      } else if (key === 'preferences') {
+        const curPrefs = (existing && typeof existing === 'object' ? existing : {}) as Record<string, any>;
+        const nextPrefs = next as Record<string, any>;
+        const existingVer = Number(curPrefs.rulesVersion ?? 0);
+        const incomingVer = Number(nextPrefs.rulesVersion ?? 0);
+        const mergedPrefs: Record<string, any> = { ...curPrefs, ...nextPrefs };
+        // Preserve already-migrated rule structures idempotently when merging an older backup (A82).
+        if (existingVer > incomingVer) {
+          mergedPrefs.rulesVersion = curPrefs.rulesVersion;
+          if (curPrefs.transactionRules !== undefined) mergedPrefs.transactionRules = curPrefs.transactionRules;
+          if (curPrefs.merchantRules !== undefined) mergedPrefs.merchantRules = curPrefs.merchantRules;
+          if (curPrefs.rulesMigrationBackup !== undefined) mergedPrefs.rulesMigrationBackup = curPrefs.rulesMigrationBackup;
+          if (curPrefs.regexCategorizationRules === undefined) delete mergedPrefs.regexCategorizationRules;
+        }
+        merged[key] = mergedPrefs;
+      } else {
+        merged[key] = { ...existing, ...next };
+      }
     }
   });
   return merged;

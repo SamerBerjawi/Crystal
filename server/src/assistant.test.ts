@@ -30,6 +30,7 @@ run('private addresses: allowed for a sole user or by the operator, refused othe
     assert(privateUrlsAllowed(2, {}) === false, 'two users');
     assert(privateUrlsAllowed(5, { ASSISTANT_ALLOW_PRIVATE_URLS: 'true' }) === true, 'operator opt-in');
     assert(privateUrlsAllowed(5, { ASSISTANT_ALLOW_PRIVATE_URLS: 'false' }) === false, 'explicit off');
+    assert(privateUrlsAllowed(1, { ASSISTANT_ALLOW_PRIVATE_URLS: 'false' }) === false, 'explicit off respected even for sole user');
 });
 
 run('chat requests are validated and reduced to the fields the model needs', () => {

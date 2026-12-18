@@ -9,11 +9,15 @@ import { SidePanel } from '../components/ui/Overlays';
 import { EmptyState } from '../components/ui/States';
 import { useAccountSelector, useTransactionSelector } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { compactTick } from '../components/accounts/charts';
 import { Bar, BarChart, BarXAxis, ChartTooltip, Grid, TrendLine, YAxis } from '../src/components/charts';
 import { convertToMain, formatCurrency, getMainCurrency } from '../utils';
 import { parentCategoryName } from '../utils/budgetModel';
 import { getCategoryDetails } from '../utils/categories';
 import { buildRecap, shiftWeek, weekOf, type RecapShare } from '../utils/weeklyRecap';
+import { buildMultiPeriodFinancialReview, type ReviewPeriodMode } from '../utils/financialReview';
+import { useLocalDay } from '../hooks/useLocalDay';
+import SegmentedControl from '../components/ui/SegmentedControl';
 import { cn } from '../lib/utils';
 
 const CARD = 'surface-card min-w-0 rounded-[var(--radius-xl)] p-5 border border-line';
@@ -35,7 +39,9 @@ const WeeklyRecap: React.FC = () => {
   const { budgets } = useBudgetsContext();
   const { recurringTransactions, recurringTransactionOverrides, billsAndPayments } = useScheduleContext();
   const currency = getMainCurrency();
-  const today = useMemo(() => new Date(), []);
+  const todayIso = useLocalDay();
+  const today = useMemo(() => new Date(`${todayIso}T00:00:00`), [todayIso]);
+  const [periodMode, setPeriodMode] = useState<ReviewPeriodMode>('weekly');
   const thisWeek = useMemo(() => weekOf(today), [today]);
   const lastFullWeek = useMemo(() => shiftWeek(thisWeek, -1), [thisWeek]);
 
@@ -75,6 +81,25 @@ const WeeklyRecap: React.FC = () => {
     [transactions, accounts, expenseCategories, budgets, recurringTransactions, recurringTransactionOverrides, billsAndPayments, week, today],
   );
 
+  const review = useMemo(
+    () =>
+      buildMultiPeriodFinancialReview({
+        mode: periodMode,
+        anchorDateIso: periodMode === 'weekly' ? week.start : todayIso,
+        todayIso,
+        transactions,
+        accounts,
+        categories: expenseCategories || [],
+        budgets,
+        recurring: recurringTransactions,
+        overrides: recurringTransactionOverrides,
+        bills: billsAndPayments,
+        convert: (amount, from) => convertToMain(amount, from),
+        reportingCurrency: currency,
+      }),
+    [periodMode, week.start, todayIso, transactions, accounts, expenseCategories, budgets, recurringTransactions, recurringTransactionOverrides, billsAndPayments, currency],
+  );
+
   const label = `${day(week.start)} to ${day(week.end)}`;
   const isLatest = week.start >= thisWeek.start;
   const maxDaySpend = Math.max(...recap.days.map(d => d.spent), 1);
@@ -83,15 +108,15 @@ const WeeklyRecap: React.FC = () => {
     {
       label: 'Spent',
       icon: 'credit-card',
-      value: recap.spent,
+      value: review.spent,
       format: 'money',
       currency,
-      ...(recap.spentChange !== undefined
-        ? { badge: pct(recap.spentChange), badgeTone: recap.spentChange > 0 ? 'tomato' as const : 'pine' as const }
+      ...(review.spentChange !== undefined
+        ? { badge: pct(review.spentChange), badgeTone: review.spentChange > 0 ? 'tomato' as const : 'pine' as const }
         : {}),
     },
-    { label: 'Earned', icon: 'wallet-02', value: recap.earned, format: 'money', currency, iconTone: 'positive' },
-    { label: 'Kept', icon: 'piggy-bank', value: recap.saved, format: 'money', currency, iconTone: recap.saved >= 0 ? 'teal' : 'negative' },
+    { label: 'Earned', icon: 'wallet-02', value: review.earned, format: 'money', currency, iconTone: 'positive' },
+    { label: 'Kept', icon: 'piggy-bank', value: review.saved, format: 'money', currency, iconTone: review.saved >= 0 ? 'teal' : 'negative' },
   ];
 
   const drillTransactions = useMemo(() => {
@@ -117,24 +142,60 @@ const WeeklyRecap: React.FC = () => {
         stats={recap.hasData ? stats : undefined}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {week.start !== lastFullWeek.start && (
-              <Button variant="ghost" size="sm" onPress={() => setWeek(lastFullWeek)}>
-                Last full week
-              </Button>
+            <SegmentedControl
+              items={[
+                { id: 'weekly', label: 'Weekly' },
+                { id: 'monthly', label: 'Monthly' },
+                { id: 'quarterly', label: 'Quarterly' },
+                { id: 'annual', label: 'Annual' },
+              ]}
+              activeId={periodMode}
+              onChange={id => setPeriodMode(id as ReviewPeriodMode)}
+            />
+            {periodMode === 'weekly' && (
+              <>
+                {week.start !== lastFullWeek.start && (
+                  <Button variant="ghost" size="sm" onPress={() => setWeek(lastFullWeek)}>
+                    Last full week
+                  </Button>
+                )}
+                {week.start !== thisWeek.start && (
+                  <Button variant="secondary" size="sm" onPress={() => setWeek(thisWeek)}>
+                    This week
+                  </Button>
+                )}
+                <div className="flex items-center gap-1 rounded-full border border-line bg-surface px-1 py-0.5">
+                  <IconButton icon="arrow-left-01" label="Previous week" onPress={() => setWeek(shiftWeek(week, -1))} />
+                  <span className="type-body-strong min-w-32 px-1 text-center text-ink">{label}</span>
+                  <IconButton icon="arrow-right-01" label="Next week" isDisabled={isLatest} onPress={() => setWeek(shiftWeek(week, 1))} />
+                </div>
+              </>
             )}
-            {week.start !== thisWeek.start && (
-              <Button variant="secondary" size="sm" onPress={() => setWeek(thisWeek)}>
-                This week
-              </Button>
-            )}
-            <div className="flex items-center gap-1 rounded-full border border-line bg-surface px-1 py-0.5">
-              <IconButton icon="arrow-left-01" label="Previous week" onPress={() => setWeek(shiftWeek(week, -1))} />
-              <span className="type-body-strong min-w-32 px-1 text-center text-ink">{label}</span>
-              <IconButton icon="arrow-right-01" label="Next week" isDisabled={isLatest} onPress={() => setWeek(shiftWeek(week, 1))} />
-            </div>
           </div>
         }
       />
+
+      {review.insights.length > 0 && (
+        <section className={CARD} aria-label="Insights">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h2 className="type-card-title text-ink">Insights ({review.mode})</h2>
+            <span className="type-caption text-muted">{review.startDate} to {review.endDate} · advisory only</span>
+          </div>
+          <ul className="divide-y divide-line">
+            {review.insights.map(ins => (
+              <li key={ins.insightKey} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div className="min-w-0">
+                  <span className="type-body-strong text-ink">{ins.title}</span>
+                  <p className="type-caption text-muted">{ins.detail}</p>
+                </div>
+                <Badge tone={ins.severity === 'attention' ? 'attention' : ins.severity === 'positive' ? 'positive' : 'neutral'}>
+                  {ins.severity}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {!recap.hasData ? (
         <EmptyState icon="calendar-03" title="Nothing recorded this week" description="No spending or income was recorded for these days. Try another week." />
@@ -170,7 +231,7 @@ const WeeklyRecap: React.FC = () => {
               >
                 <Grid horizontal />
                 <Bar dataKey="Spent" lineCap="round" />
-                <YAxis yAxisId="left" />
+                <YAxis yAxisId="left" numTicks={4} tickFormatter={compactTick} />
                 <TrendLine dataKey="Spent" stroke="var(--chart-1)" />
                 <BarXAxis />
                 <ChartTooltip valueFormatter={(value: number) => formatCurrency(value, currency)} />

@@ -1,17 +1,26 @@
 import { BRAND_COLORS } from '../constants';
-import { Account, Currency, HoldingDistribution, HoldingSummary, HoldingsOverview, InvestmentSubType, InvestmentTransaction, PriceHistoryEntry, Warrant } from '../types';
-import { parseLocalDate, toLocalISOString } from '../utils';
+import { Account, Currency, HistoricalFxStore, HoldingDistribution, HoldingSummary, HoldingsOverview, InvestmentLibrary, InvestmentSubType, InvestmentTransaction, PriceHistoryEntry, Warrant } from '../types';
+import { parseLocalDate, safeAdd, safeMultiply, toLocalISOString } from '../utils';
+import { replayInvestmentPositions } from './investmentEngine';
+import { normalizeTicker } from './investmentInstruments';
 
 const getTypeLabel = (holding: HoldingSummary) =>
     holding.type === 'Warrant' ? 'Warrants' : (holding.subType || 'Other');
 
 export interface HoldingsOptions {
+    today?: string;
     /** The currency a holding's prices are in. EUR when left out. */
     currencyOf?: (symbol: string) => Currency;
     toEur?: (amount: number, currency: Currency) => number;
+    /** Optional date-aware conversion and canonical library/lot mode (IR-101..IR-103). */
+    convertToReporting?: (amount: number, currency: Currency, date: string, event?: InvestmentTransaction) => { amount: number | null; source: string };
+    library?: InvestmentLibrary;
+    historicalFx?: HistoricalFxStore;
+    positionGrouping?: 'account_and_instrument' | 'symbol';
+    reportingCurrency?: Currency;
 }
 
-/** Everything held, once. `currentValue` and `totalCost` are in EUR, and `currentPrice` in the holding's own currency. */
+/** Everything held, once. `currentValue` and `totalCost` are in reporting currency, and `currentPrice` in the holding's own currency. */
 export const buildHoldingsOverview = (
     investmentAccounts: Account[],
     investmentTransactions: InvestmentTransaction[],
@@ -21,113 +30,128 @@ export const buildHoldingsOverview = (
 ): HoldingsOverview => {
     const currencyOf = options.currencyOf ?? (() => 'EUR' as Currency);
     const toEur = options.toEur ?? ((amount: number) => amount);
+    const today = options.today ?? toLocalISOString(new Date());
+    const futureSafeWarrants = warrants.filter(w => w.grantDate.slice(0, 10) <= today);
+    const replay = replayInvestmentPositions({
+        accounts: investmentAccounts,
+        trades: investmentTransactions,
+        warrants: futureSafeWarrants,
+        today,
+        method: 'average',
+        reportingCurrency: options.reportingCurrency ?? 'EUR',
+        library: options.library,
+        historicalFx: options.historicalFx,
+        convertToReporting: options.convertToReporting,
+        toEur,
+        currencyOf,
+        positionGrouping: options.positionGrouping ?? 'symbol',
+        includeFeesInBasis: false,
+    });
+
     const holdingsMap: Record<string, HoldingSummary> = {};
-    const lastTradePrice: Record<string, number> = {};
 
     investmentAccounts.forEach(acc => {
         if (acc.symbol) {
-            holdingsMap[acc.symbol] = {
+            const key = options.positionGrouping === 'account_and_instrument'
+                ? `${acc.id}::${normalizeTicker(acc.symbol)}`
+                : acc.symbol;
+            holdingsMap[key] = {
                 symbol: acc.symbol,
                 name: acc.name,
                 quantity: 0,
                 totalCost: 0,
                 currentValue: acc.balance,
                 currentPrice: 0,
+                accountId: acc.id,
                 type: 'Standard',
-                subType: acc.subType
+                subType: acc.subType,
+                basisComplete: true,
             };
         }
     });
 
-    warrants.forEach(w => {
-        if (!holdingsMap[w.isin]) {
-            holdingsMap[w.isin] = {
+    futureSafeWarrants.forEach(w => {
+        const key = options.positionGrouping === 'account_and_instrument' && w.accountId
+            ? `${w.accountId}::${normalizeTicker(w.isin)}`
+            : w.isin;
+        if (!holdingsMap[key]) {
+            holdingsMap[key] = {
                 symbol: w.isin,
                 name: w.name,
                 quantity: 0,
                 totalCost: 0,
                 currentValue: 0,
                 currentPrice: 0,
+                accountId: w.accountId,
                 type: 'Warrant',
                 subType: 'Warrant',
-                warrantId: w.id
+                warrantId: w.id,
+                basisComplete: true,
             };
         } else {
-            holdingsMap[w.isin].type = 'Warrant';
-            holdingsMap[w.isin].warrantId = w.id;
+            holdingsMap[key].type = 'Warrant';
+            holdingsMap[key].warrantId = w.id;
         }
     });
 
-    const chronologicalEvents = [
-        ...warrants.map(w => ({
-            symbol: w.isin,
-            name: w.name,
-            date: w.grantDate,
-            quantity: Number(w.quantity) || 0,
-            price: Number(w.grantPrice) || 0,
-            type: 'buy',
-            currency: currencyOf(w.isin),
-            isGrant: true,
-        })),
-        ...investmentTransactions.map(tx => ({
-            symbol: tx.symbol,
-            name: tx.name || tx.symbol,
-            date: tx.date,
-            quantity: Number(tx.quantity) || 0,
-            price: Number(tx.price) || 0,
-            type: tx.type,
-            currency: tx.currency ?? currencyOf(tx.symbol),
-            isGrant: false,
-        })),
-    ].sort((a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime());
+    const lastTradePriceByKey = new Map<string, number>();
+    const mapByUpper = new Map<string, HoldingSummary>();
+    Object.values(holdingsMap).forEach(h => {
+        const k = options.positionGrouping === 'account_and_instrument' && h.accountId
+            ? `${h.accountId}::${normalizeTicker(h.symbol)}`
+            : normalizeTicker(h.symbol);
+        mapByUpper.set(k, h);
+    });
 
-    chronologicalEvents.forEach(tx => {
-            if (!holdingsMap[tx.symbol]) {
-                holdingsMap[tx.symbol] = {
-                    symbol: tx.symbol,
-                    name: tx.name || tx.symbol, // Use symbol as name if account not found
-                    quantity: 0,
-                    totalCost: 0,
-                    currentValue: 0,
-                    currentPrice: 0,
-                    type: 'Standard',
-                    subType: 'Stock'
-                };
-            }
-            const holding = holdingsMap[tx.symbol];
-            
-            const q = Number(tx.quantity) || 0;
-            const p = Number(tx.price) || 0;
-            if (!tx.isGrant && p > 0) {
-                const txCurr = tx.currency ?? currencyOf(tx.symbol);
-                const holdCurr = currencyOf(tx.symbol);
-                const holdRate = Math.max(toEur(1, holdCurr), 1e-9);
-                lastTradePrice[tx.symbol] = txCurr === holdCurr ? p : toEur(p, txCurr) / holdRate;
-            }
+    replay.positions.forEach(pos => {
+        const lookupKey = options.positionGrouping === 'account_and_instrument' && pos.accountId
+            ? `${pos.accountId}::${pos.symbol}`
+            : pos.symbol;
+        let holding = mapByUpper.get(lookupKey);
+        if (!holding) {
+            holding = {
+                symbol: pos.symbol,
+                name: pos.name || pos.symbol,
+                quantity: 0,
+                totalCost: 0,
+                currentValue: 0,
+                currentPrice: 0,
+                accountId: pos.accountId,
+                instrumentId: pos.instrumentId,
+                listingId: pos.listingId,
+                type: pos.isWarrant ? 'Warrant' : 'Standard',
+                subType: pos.isWarrant ? 'Warrant' : 'Stock',
+                warrantId: pos.warrantId,
+                basisComplete: pos.basisComplete,
+            };
+            holdingsMap[pos.positionKey] = holding;
+            mapByUpper.set(lookupKey, holding);
+        }
+        holding.quantity = pos.quantity;
+        holding.totalCost = pos.totalCostReporting;
+        holding.basisComplete = pos.basisComplete;
+        holding.instrumentId = holding.instrumentId ?? pos.instrumentId;
+        holding.listingId = holding.listingId ?? pos.listingId;
+        if (pos.accountId) holding.accountId = pos.accountId;
 
-            if (tx.type?.toLowerCase() === 'buy') {
-                holding.quantity += q;
-                holding.totalCost += toEur(q * p, tx.currency ?? currencyOf(tx.symbol));
-            } else {
-                const avgCost = holding.quantity > 0 ? holding.totalCost / holding.quantity : 0;
-                holding.totalCost -= q * avgCost;
-                holding.quantity -= q;
-                if (holding.quantity < 0.000001) {
-                    holding.quantity = 0;
-                    holding.totalCost = 0;
-                } else if (holding.totalCost < 0) {
-                    holding.totalCost = 0;
-                }
-            }
-        });
+        if (pos.lastTradePriceNative && pos.lastTradePriceNative > 0) {
+            const txCurr = pos.lastTradeCurrency ?? 'EUR';
+            const holdCurr = currencyOf(holding.symbol);
+            const holdRate = Math.max(toEur(1, holdCurr), 1e-9);
+            lastTradePriceByKey.set(lookupKey, txCurr === holdCurr ? pos.lastTradePriceNative : toEur(pos.lastTradePriceNative, txCurr) / holdRate);
+        }
+    });
 
     Object.values(holdingsMap).forEach(h => {
         const quoted = prices[h.symbol];
         let price = typeof quoted === 'number' && Number.isFinite(quoted) && quoted > 0 ? quoted : 0;
+        const lookupKey = options.positionGrouping === 'account_and_instrument' && h.accountId
+            ? `${h.accountId}::${normalizeTicker(h.symbol)}`
+            : normalizeTicker(h.symbol);
         if (price === 0 && h.quantity > 0) {
             // No live or manual price: use the last trade price, else the average cost, instead of valuing the
             // position at zero (which showed as a -100% loss). The row is flagged so the UI can say so.
-            price = lastTradePrice[h.symbol] ?? (h.totalCost > 0 ? h.totalCost / h.quantity / Math.max(toEur(1, currencyOf(h.symbol)), 1e-9) : 0);
+            price = lastTradePriceByKey.get(lookupKey) ?? (h.totalCost > 0 ? h.totalCost / h.quantity / Math.max(toEur(1, currencyOf(h.symbol)), 1e-9) : 0);
             h.priceUnavailable = true;
         }
         h.currency = currencyOf(h.symbol);
@@ -152,6 +176,9 @@ export const buildHoldingsOverview = (
     });
 
     const totalCostBasis = investedCapital + grantedCapital;
+    const personalCashInvested = replay.positions
+        .filter(p => p.quantity > 0.000001 || p.isWarrant)
+        .reduce((sum, p) => safeAdd(sum, p.personalCashCostReporting), 0);
     const unpriced = filteredHoldings.filter(h => h.priceUnavailable);
     const unpricedCostBasis = unpriced.reduce((sum, h) => sum + h.totalCost, 0);
     const unpricedValue = unpriced.reduce((sum, h) => sum + h.currentValue, 0);
@@ -191,6 +218,7 @@ export const buildHoldingsOverview = (
         unpricedValue,
         investedCapital,
         grantedCapital,
+        personalCashInvested,
         distributionData,
         typeBreakdown
     };
@@ -248,7 +276,7 @@ export const portfolioBySegment = (
 };
 
 export interface RealizedSale { id: string; symbol: string; date: string; quantity: number; buyPrice: number; sellPrice: number; gain: number; gainPercent: number }
-export interface RealizedGains { sales: RealizedSale[]; total: number; wins: number; losses: number; biggestWin?: RealizedSale; biggestLoss?: RealizedSale }
+export interface RealizedGains { invalidSaleIds: string[]; sales: RealizedSale[]; total: number; wins: number; losses: number; biggestWin?: RealizedSale; biggestLoss?: RealizedSale }
 
 /** Closed trades against the average cost so far. Grants count as buys at their grant price. */
 export const realizedGains = (
@@ -256,36 +284,38 @@ export const realizedGains = (
     warrants: Warrant[] = [],
     toEur: (amount: number, currency: Currency) => number = amount => amount,
     currencyOf: (symbol: string) => Currency = () => 'EUR' as Currency,
+    today = toLocalISOString(new Date()),
 ): RealizedGains => {
-    const events = [
-        ...warrants.map(w => ({ id: w.id, symbol: w.isin, date: w.grantDate, quantity: Number(w.quantity) || 0, price: Number(w.grantPrice) || 0, type: 'buy', currency: currencyOf(w.isin) })),
-        ...transactions.map(tx => ({ ...tx, quantity: Number(tx.quantity) || 0, price: Number(tx.price) || 0, currency: tx.currency ?? currencyOf(tx.symbol) })),
-    ].filter(event => event.symbol).sort((a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime());
-
-    const positions: Record<string, { quantity: number; average: number }> = {};
-    const sales: RealizedSale[] = [];
-    events.forEach(event => {
-        const symbol = event.symbol.toUpperCase();
-        const position = (positions[symbol] ||= { quantity: 0, average: 0 });
-        const priceEur = toEur(event.price, event.currency);
-        if (event.type?.toLowerCase() === 'buy') {
-            const total = position.quantity * position.average + event.quantity * priceEur;
-            position.quantity += event.quantity;
-            position.average = position.quantity > 0 ? total / position.quantity : 0;
-        } else {
-            const gain = event.quantity * (priceEur - position.average);
-            sales.push({
-                id: event.id, symbol, date: event.date, quantity: event.quantity, buyPrice: position.average, sellPrice: priceEur, gain,
-                gainPercent: position.average > 0 ? ((priceEur - position.average) / position.average) * 100 : 0,
-            });
-            position.quantity = Math.max(0, position.quantity - event.quantity);
-        }
+    const replay = replayInvestmentPositions({
+        trades: transactions,
+        warrants,
+        today,
+        method: 'average',
+        toEur,
+        currencyOf,
+        positionGrouping: 'symbol',
+        includeFeesInBasis: false,
     });
+
+    const sales: RealizedSale[] = replay.disposals
+        .filter(d => d.basisComplete && d.gainReporting !== null && d.unitBasisReporting !== null)
+        .map(d => ({
+            id: d.eventId,
+            symbol: d.symbol,
+            date: d.date,
+            quantity: d.quantity,
+            buyPrice: d.unitBasisReporting!,
+            sellPrice: d.unitPriceReporting,
+            gain: d.gainReporting!,
+            gainPercent: d.gainPercent ?? 0,
+        }))
+        .sort((a, b) => parseLocalDate(b.date).getTime() - parseLocalDate(a.date).getTime());
 
     const wins = sales.filter(sale => sale.gain >= 0);
     const losses = sales.filter(sale => sale.gain < 0);
     return {
-        sales: [...sales].sort((a, b) => parseLocalDate(b.date).getTime() - parseLocalDate(a.date).getTime()),
+        invalidSaleIds: replay.invalidSaleIds,
+        sales,
         total: sales.reduce((sum, sale) => sum + sale.gain, 0),
         wins: wins.length,
         losses: losses.length,

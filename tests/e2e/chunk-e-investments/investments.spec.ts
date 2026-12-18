@@ -142,7 +142,7 @@ test.describe('W32 Reports', () => {
     await goTo(page, '/reports');
     await page.getByRole('button', { name: /filters/i }).click();
     const modal = topModal(page);
-    await modal.getByLabel('Merchant').fill('NONEXISTENT_MERCHANT_XYZ');
+    await modal.getByRole('combobox', { name: 'Shop, company or person' }).fill('NONEXISTENT_MERCHANT_XYZ');
     await modal.getByRole('button', { name: 'Done', exact: true }).click();
     await page.waitForTimeout(500);
     await expect(page.locator('main')).toContainText(/no (money|spending|data|transactions)|nothing|€0/i);
@@ -191,7 +191,7 @@ test.describe('W33 Challenges', () => {
   test('all challenge tabs render without errors', async ({ authedPage: page }) => {
     const w = watch(page);
     await goTo(page, '/challenges');
-    for (const t of ['Score', 'Debts and goals', 'Badges', 'Budgets', 'Sprints', 'Predictions', 'Records']) {
+    for (const t of ['Score & Level', 'Debts & Goals', 'Trophy Room', 'Budget Mastery', 'Missions & Sprints', 'Predictions', 'Records']) {
       await page.getByRole('button', { name: t, exact: true }).first().click();
       await page.waitForTimeout(300);
     }
@@ -217,17 +217,17 @@ test.describe('W33 Challenges', () => {
 
   test('a started savings sprint is visible on another device', async ({ authedPage: page, user, browser }, testInfo) => {
     await goTo(page, '/challenges');
-    await page.getByRole('button', { name: 'Sprints', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Missions & Sprints', exact: true }).first().click();
     const saved = waitForSave(page);
-    await page.locator('main').getByRole('button', { name: /^start/i }).first().click();
-    await expect(page.getByRole('button', { name: /give up/i }).first()).toBeVisible();
+    await page.locator('main').getByRole('button', { name: /^accept quest$/i }).first().click();
+    await expect(page.getByRole('button', { name: /^abandon$/i }).first()).toBeVisible();
     expect((await saved).status()).toBe(200);
     const ctx = await browser.newContext({ ...testInfo.project.use, storageState: await user.api.storageState() });
     const p2 = await ctx.newPage();
     await p2.goto('/challenges');
     await expect(p2.locator('main')).toBeVisible({ timeout: 15_000 });
-    await p2.getByRole('button', { name: 'Sprints', exact: true }).first().click();
-    await expect(p2.getByRole('button', { name: /give up/i }), 'active sprint should sync with the account').toHaveCount(1);
+    await p2.getByRole('button', { name: 'Missions & Sprints', exact: true }).first().click();
+    await expect(p2.getByRole('button', { name: /^abandon$/i }), 'active sprint should sync with the account').toHaveCount(1);
     await ctx.close();
   });
 });

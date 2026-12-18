@@ -13,6 +13,9 @@ import { Amount } from './ui/Money';
 import { BrandMark } from './ServiceCard';
 
 export interface HoldingRow {
+  rowKey?: string;
+  accountLabel?: string;
+  priceLocked?: boolean;
   holding: HoldingSummary;
   trend: { value: number }[];
   lastPriceDate?: string;
@@ -43,12 +46,15 @@ const GainCell: React.FC<{ row: TableRow }> = ({ row }) => {
   );
 };
 
-const Identity: React.FC<{ holding: HoldingSummary }> = ({ holding }) => (
+const Identity: React.FC<{ holding: HoldingSummary; accountLabel?: string }> = ({ holding, accountLabel }) => (
   <span className="flex min-w-0 items-center gap-3">
     <BrandMark name={holding.name || holding.symbol} />
     <span className="min-w-0">
       <span className="type-body-strong block truncate text-ink">{holding.name || holding.symbol}</span>
-      <span className="type-caption block truncate text-muted">{holding.symbol} · {holding.type === 'Warrant' ? 'Warrant' : formatHoldingType(holding.subType)}</span>
+      <span className="type-caption block truncate text-muted">
+        {holding.symbol} · {holding.type === 'Warrant' ? 'Warrant' : formatHoldingType(holding.subType)}
+        {accountLabel ? ` · ${accountLabel}` : ''}
+      </span>
     </span>
   </span>
 );
@@ -84,7 +90,7 @@ const HoldingsTable: React.FC<HoldingsTableProps> = ({ rows, total, onOpen, empt
   const tableRows = useMemo<TableRow[]>(() => {
     const prepared = rows.map(row => {
       const gain = gainOf(row.holding);
-      return { ...row, id: row.holding.symbol, gain, pct: gain === null || row.holding.totalCost <= 0 ? null : (gain / row.holding.totalCost) * 100, weight: total > 0 ? (row.holding.currentValue / total) * 100 : 0 };
+      return { ...row, id: row.rowKey ?? row.holding.symbol, gain, pct: gain === null || row.holding.totalCost <= 0 ? null : (gain / row.holding.totalCost) * 100, weight: total > 0 ? (row.holding.currentValue / total) * 100 : 0 };
     });
     const key = SORTERS[String(sort.column)] ?? SORTERS.value;
     const direction = sort.direction === 'ascending' ? 1 : -1;
@@ -98,7 +104,7 @@ const HoldingsTable: React.FC<HoldingsTableProps> = ({ rows, total, onOpen, empt
   const menuFor = (row: TableRow) => <Menu title={row.holding.symbol} trigger={<IconButton icon="more-horizontal" label={`Actions for ${row.holding.symbol}`} tooltipPlacement="left" />} items={row.menu} />;
 
   const columns: TableColumn<TableRow>[] = [
-    { id: 'holding', label: 'Holding', isSortable: true, isKey: true, render: row => <Identity holding={row.holding} /> },
+    { id: 'holding', label: 'Holding', isSortable: true, isKey: true, render: row => <Identity holding={row.holding} accountLabel={row.accountLabel} /> },
     {
       id: 'weight', label: 'Weight', isSortable: true, width: 140, render: row => (
         <span className="flex items-center gap-2">
@@ -131,6 +137,9 @@ const HoldingsTable: React.FC<HoldingsTableProps> = ({ rows, total, onOpen, empt
             </span>
             <span className="type-caption flex items-center gap-1 text-muted">
               <span>{row.holding.quantity.toLocaleString(undefined, { maximumFractionDigits: 4 })} units</span>
+              {(row.priceLocked || row.holding.priceLocked) && (
+                <span className="text-ink font-medium">· locked</span>
+              )}
               {isUnavailable ? (
                 <span className="text-attention-text font-medium">· last trade</span>
               ) : isStale ? (
@@ -179,7 +188,7 @@ const HoldingsTable: React.FC<HoldingsTableProps> = ({ rows, total, onOpen, empt
         return (
           <div className="flex items-center gap-1">
             <button type="button" onClick={() => onOpen(row.holding)} className="flex min-h-14 min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 py-1.5 text-left">
-              <Identity holding={row.holding} />
+              <Identity holding={row.holding} accountLabel={row.accountLabel} />
               <span className="shrink-0 text-right">
                 <span className="type-figure-row block text-ink"><Amount value={row.holding.currentValue} currency={getMainCurrency()} /></span>
                 <span className="type-caption block text-muted">

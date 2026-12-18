@@ -7,6 +7,7 @@ import SegmentedControl from './ui/SegmentedControl';
 import { useWidgetBox } from './ui/WidgetGrid';
 
 interface CashflowSankeyProps {
+  includeTransfers?: boolean;
   transactions: Transaction[];
   incomeCategories: Category[];
   expenseCategories: Category[];
@@ -21,7 +22,7 @@ const getCategoryColor = (name: string, categories: Category[]) => {
   return cat?.color || 'var(--muted)';
 };
 
-const CashflowSankey: React.FC<CashflowSankeyProps> = ({ transactions, incomeCategories, expenseCategories }) => {
+const CashflowSankey: React.FC<CashflowSankeyProps> = ({ transactions, incomeCategories, expenseCategories, includeTransfers = false }) => {
   const [viewMode, setViewMode] = useState<'detailed' | 'category'>('category');
   const [isDarkMode, setIsDarkMode] = useState(false);
 
@@ -64,7 +65,7 @@ const CashflowSankey: React.FC<CashflowSankeyProps> = ({ transactions, incomeCat
     const expMap = new Map<string, Map<string, number>>();
 
     transactions.forEach(tx => {
-      if (tx.transferId) return;
+      if (tx.transferId && !includeTransfers) return;
       const amount = Math.abs(convertToMain(tx.amount, tx.currency));
       if (amount < 0.01) return;
 
@@ -185,7 +186,7 @@ const CashflowSankey: React.FC<CashflowSankeyProps> = ({ transactions, incomeCat
     }
 
     return { data: { nodes, links }, nodeColors, totalFlow: flowVolume };
-  }, [transactions, incomeCategories, expenseCategories, viewMode, COLOR_HUB, COLOR_SAVINGS, COLOR_DEFICIT]);
+  }, [transactions, includeTransfers, incomeCategories, expenseCategories, viewMode, COLOR_HUB, COLOR_SAVINGS, COLOR_DEFICIT]);
 
   const getNodeColor = useCallback((node: any, index: number) => {
     return nodeColors[index] || node.color || 'var(--chart-1)';

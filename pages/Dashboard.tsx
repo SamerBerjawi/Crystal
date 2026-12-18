@@ -1,4 +1,6 @@
-import React, { useMemo, useState, useCallback, useEffect, useRef, Suspense } from 'react';
+import { useLocalDay } from '../hooks/useLocalDay';
+import { actualAnalyticsTransactions, economicLoanTransactions } from '../utils/balanceEngine';
+import React, { useMemo, useState, useCallback, useEffect, Suspense } from 'react';
 import { Page, User, Transaction, Account, Category, CategorySpending, Widget, WidgetConfig, DashboardCustomTemplate, DisplayTransaction, FinancialGoal, RecurringTransaction, BillPayment, RecurringTransactionOverride, LoanPaymentOverrides, AccountType, Task, ForecastDuration, Currency, LifeEvent } from '../types';
 import PageHeader from '../components/PageHeader';
 import { liveSeries } from '../utils/scheduleModel';
@@ -10,7 +12,7 @@ import { type HorizonNext30 } from '../components/CashHorizonWidget';
 import AddWidgetModal, { type WidgetGalleryItem } from '../components/AddWidgetModal';
 import PendingMatchesModal from '../components/PendingMatchesModal';
 import { useReview } from '../contexts/ReviewContext';
-import { useAccountsContext, usePreferencesContext, useTransactionsContext, usePreferencesSelector, useWarrantsContext } from '../contexts/DomainProviders';
+import { useInvoicesContext, useAccountsContext, usePreferencesContext, useTransactionsContext, usePreferencesSelector, useWarrantsContext } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useInsightsView } from '../contexts/InsightsViewContext';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -24,6 +26,7 @@ import LifeEventsDialog from '../components/LifeEventsDialog';
 import WidgetGrid, { WidgetBody, type WidgetGridItem, type WidgetLayoutItem } from '../components/ui/WidgetGrid';
 import { useBillNotifications } from '../hooks/useBillNotifications';
 import { computeSafeToSpend } from '../utils/safeToSpend';
+import { mergeWarrantTaxBills } from '../utils/forecastModel';
 import { isUncategorised } from '../utils/overviewSummary';
 import { buildPriorityItems, type PriorityItem, type QuickActionId } from '../utils/priorityCenter';
 import { fetchAssistantSettings } from '../utils/assistantApi';
@@ -54,6 +57,7 @@ import {
   filterTransactionsForCategory,
   mapHistoricalDurationToForecast,
 } from '../utils/dashboardModel';
+import { countsIn } from '../utils/accountScope';
 import { DashboardFilterToolbar, DashboardSummarySection, buildDashboardWidgets } from '../components/dashboard/DashboardWidgets';
 
 interface DashboardProps {
@@ -81,9 +85,10 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const { activeGoalIds, dashboardAccountIds: selectedAccountIds, setDashboardAccountIds: setSelectedAccountIds, dashboardDuration: duration, setDashboardDuration: setDuration } = useInsightsView();
   const { accounts } = useAccountsContext();
   const { warrants } = useWarrantsContext();
-  const { transactions, saveTransaction, deleteTransactions, digest: transactionsDigest } = useTransactionsContext();
+  const { transactions, saveTransaction, deleteTransactions } = useTransactionsContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
-  const { financialGoals, lifeEvents, saveLifeEvent, deleteLifeEvent } = useGoalsContext();
+  const { financialGoals, goalOrder, lifeEvents, saveLifeEvent, deleteLifeEvent } = useGoalsContext();
+  const { invoices } = useInvoicesContext();
   const { recurringTransactions: everySeries, recurringTransactionOverrides, loanPaymentOverrides, billsAndPayments, saveRecurringTransaction, saveBillPayment } = useScheduleContext();
   const { tags } = useTagsContext();
   const { budgets } = useBudgetsContext();
@@ -112,9 +117,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     setForecastDuration(mapHistoricalDurationToForecast(duration));
   }, [duration]);
 
-  const transactionsKey = transactionsDigest || `txs:${transactions.length}`;
-  const aggregateCacheRef = useRef<Map<string, { filteredTransactions: Transaction[]; income: number; expenses: number }>>(new Map());
-  const aggregateCacheMax = 25;
+  const referenceDay = useLocalDay();
   const [isTransactionModalOpen, setTransactionModalOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [itemToPost, setItemToPost] = useState<{ item: RecurringTransaction | BillPayment } | null>(null);
@@ -147,15 +150,16 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const allCategories = useMemo(() => [...incomeCategories, ...expenseCategories], [incomeCategories, expenseCategories]);
   const selectedAccounts = useMemo(() => accounts.filter(a => selectedAccountIds.includes(a.id)), [accounts, selectedAccountIds]);
   const accountLookup = useMemo(() => new Map(accounts.map(acc => [acc.id, acc])), [accounts]);
-  const analyticsAccounts = useMemo(() => accounts.filter(acc => acc.includeInAnalytics ?? true), [accounts]);
-  const analyticsSelectedAccounts = useMemo(() => selectedAccounts.filter(acc => acc.includeInAnalytics ?? true), [selectedAccounts]);
+  const analyticsAccounts = useMemo(() => accounts.filter(acc => countsIn(acc, 'netWorth')), [accounts]);
+  const analyticsSelectedAccounts = useMemo(() => selectedAccounts.filter(acc => countsIn(acc, 'netWorth')), [selectedAccounts]);
   const analyticsSelectedAccountIds = useMemo(() => analyticsSelectedAccounts.map(acc => acc.id), [analyticsSelectedAccounts]);
-  const analyticsTransactions = useMemo(() => transactions.filter(tx => {
-    if (tx.isSplitParent || tx.isCombinedParent) return false;
-    if (!showBalanceAdjustments && tx.isBalanceAdjustment) return false;
-    const account = accountLookup.get(tx.accountId);
-    return account ? (account.includeInAnalytics ?? true) : true;
-  }), [transactions, accountLookup, showBalanceAdjustments]);
+  const booked = useMemo(() => actualAnalyticsTransactions(transactions, referenceDay), [transactions, referenceDay]);
+  const inAnalytics = useCallback((tx: Transaction) =>
+    !tx.isSplitParent && !tx.isCombinedParent && !tx.isMarketAdjustment &&
+    (showBalanceAdjustments || !tx.isBalanceAdjustment) && (() => { const account = accountLookup.get(tx.accountId); return account ? countsIn(account, 'reports') : true; })(),
+  [accountLookup, showBalanceAdjustments]);
+  const analyticsTransactions = useMemo(() => booked.filter(inAnalytics), [booked, inAnalytics]);
+  const economicTransactions = useMemo(() => economicLoanTransactions(booked, accounts).filter(inAnalytics), [booked, accounts, inAnalytics]);
 
   const transferLookup = useMemo(() => {
     const lookup = new Map<string, Transaction[]>();
@@ -168,38 +172,31 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     return lookup;
   }, [transactions]);
 
-  const cacheAggregateResult = useCallback((cacheKey: string, value: { filteredTransactions: Transaction[]; income: number; expenses: number }) => {
-    const cache = aggregateCacheRef.current;
-    if (!cache.has(cacheKey) && cache.size >= aggregateCacheMax) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey) cache.delete(oldestKey);
-    }
-    cache.set(cacheKey, value);
-  }, [aggregateCacheMax]);
-
   const recurringTransactions = useMemo(() => liveSeries(everySeries), [everySeries]);
-  const monthFlow = useMemo(() => computeMonthFlow(analyticsTransactions), [analyticsTransactions]);
-  const monthDeltas = useMemo(() => computeMonthDeltas(analyticsTransactions, monthFlow), [analyticsTransactions, monthFlow]);
-  const dayTrends = useMemo(() => computeDayTrends(analyticsTransactions), [analyticsTransactions]);
+  const monthFlow = useMemo(() => computeMonthFlow(economicTransactions), [economicTransactions]);
+  const monthDeltas = useMemo(() => computeMonthDeltas(economicTransactions, monthFlow), [economicTransactions, monthFlow]);
+  const dayTrends = useMemo(() => computeDayTrends(economicTransactions), [economicTransactions]);
 
   const { allRecurringItems } = useMemo(() => ({
     allRecurringItems: [
       ...recurringTransactions,
-      ...generateSyntheticLoanPayments(analyticsAccounts, analyticsTransactions, loanPaymentOverrides),
-      ...generateSyntheticCreditCardPayments(analyticsAccounts, analyticsTransactions),
+      ...generateSyntheticLoanPayments(analyticsAccounts, transactions, loanPaymentOverrides),
+      ...generateSyntheticCreditCardPayments(analyticsAccounts, transactions),
       ...generateSyntheticPropertyTransactions(analyticsAccounts),
     ],
-  }), [analyticsAccounts, analyticsTransactions, loanPaymentOverrides, recurringTransactions]);
+  }), [analyticsAccounts, transactions, loanPaymentOverrides, recurringTransactions]);
 
-  const needsForecast = activeTab === 'upcoming' || Array.from(activeWidgetIds).some(id => id === 'netWorthOverTime' ? showForecast : Boolean(OVERVIEW_WIDGETS[id]?.deps?.includes('forecast')));
-  const { forecastChartData, lowestBalanceForecasts, next30Raw } = useMemo(
+  const needsForecast = (activeWidgetIds.has('goalsRings') && financialGoals.some(goal => goal.bookedContributions?.length))
+    || activeTab === 'upcoming'
+    || Array.from(activeWidgetIds).some(id => id === 'netWorthOverTime' ? showForecast : Boolean(OVERVIEW_WIDGETS[id]?.deps?.includes('forecast')));
+  const { forecastChartData, lowestBalanceForecasts, next30Raw, goalProgress } = useMemo(
     () => {
       if (!needsForecast) {
-        return { forecastChartData: [], lowestBalanceForecasts: [], next30Raw: { days: [], expectedIn: 0, goingOut: 0, lowest: null } };
+        return { goalProgress: financialGoals, forecastChartData: [], lowestBalanceForecasts: [], next30Raw: { days: [], expectedIn: 0, goingOut: 0, lowest: null, coverage: undefined } };
       }
-      return computeDashboardForecast({ accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, warrants, recurringTransactionOverrides, forecastDuration });
+      return computeDashboardForecast({ accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, invoices, warrants, recurringTransactionOverrides, forecastDuration, conversionRates });
     },
-    [needsForecast, accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, warrants, recurringTransactionOverrides, forecastDuration]
+    [needsForecast, accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, invoices, warrants, recurringTransactionOverrides, forecastDuration, conversionRates]
   );
 
   const handleOpenTransactionModal = useCallback((tx?: Transaction, quickType?: 'expense' | 'transfer') => {
@@ -260,8 +257,8 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const handleEditTransaction = useCallback((tx: Transaction) => {
     setDetailModalOpen(false);
-    handleOpenTransactionModal(tx);
-  }, [handleOpenTransactionModal]);
+    handleOpenTransactionModal(transactions.find(original => original.id === tx.id) ?? tx);
+  }, [handleOpenTransactionModal, transactions]);
 
   const handleDeleteTransactions = useCallback((ids: string[]) => {
     setDetailModalOpen(false);
@@ -269,15 +266,8 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   }, [deleteTransactions]);
 
   const { filteredTransactions, income, expenses } = useMemo(() => {
-    const ratesKey = JSON.stringify(conversionRates ?? {});
-    const cacheKey = `${transactionsKey}|${selectedAccountIds.join(',')}|${analyticsSelectedAccountIds.join(',')}|${duration}|${showBalanceAdjustments}|${Boolean(preferences.excludeTransfersFromAnalytics)}|${preferredCurrency}|${ratesKey}`;
-    const cached = aggregateCacheRef.current.get(cacheKey);
-    if (cached) return cached;
-
-    const result = computePeriodAggregate({ duration, analyticsTransactions, analyticsSelectedAccountIds, transferLookup, excludeTransfersFromAnalytics: preferences.excludeTransfersFromAnalytics });
-    cacheAggregateResult(cacheKey, result);
-    return result;
-  }, [analyticsSelectedAccountIds, analyticsTransactions, cacheAggregateResult, conversionRates, duration, preferences.excludeTransfersFromAnalytics, preferredCurrency, selectedAccountIds, showBalanceAdjustments, transactionsKey, transferLookup]);
+    return computePeriodAggregate({ duration, analyticsTransactions: economicTransactions, analyticsSelectedAccountIds, transferLookup, excludeTransfersFromAnalytics: preferences.excludeTransfersFromAnalytics });
+  }, [analyticsSelectedAccountIds, economicTransactions, conversionRates, duration, preferences.excludeTransfersFromAnalytics, preferredCurrency, transferLookup]);
 
   const enrichedTransactions: EnrichedTransaction[] = useMemo(
     () => filteredTransactions.map(tx => ({ ...tx, convertedAmount: convertToMain(tx.amount, tx.currency), parsedDate: parseLocalDate(tx.date) })),
@@ -285,8 +275,8 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   );
 
   const { incomeChange, expenseChange } = useMemo(
-    () => computePeriodChanges({ duration, analyticsTransactions, analyticsSelectedAccountIds, income, expenses, transferLookup, excludeTransfersFromAnalytics: preferences.excludeTransfersFromAnalytics }),
-    [duration, analyticsTransactions, analyticsSelectedAccountIds, income, expenses, transferLookup, preferences.excludeTransfersFromAnalytics]
+    () => computePeriodChanges({ duration, analyticsTransactions: economicTransactions, analyticsSelectedAccountIds, income, expenses, transferLookup, excludeTransfersFromAnalytics: preferences.excludeTransfersFromAnalytics }),
+    [duration, economicTransactions, analyticsSelectedAccountIds, income, expenses, transferLookup, preferences.excludeTransfersFromAnalytics]
   );
 
   const outflowsByCategory: CategorySpending[] = useMemo(
@@ -325,6 +315,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const eurToDisplay = useCallback((eur: number) => convertCurrency(eur, getMainCurrency(), preferredCurrency, conversionRates), [preferredCurrency, conversionRates]);
 
   const next30 = useMemo<HorizonNext30>(() => ({
+    coverage: next30Raw.coverage,
     days: next30Raw.days.map(day => ({ date: day.date, total: eurToDisplay(day.total) })),
     expectedIn: eurToDisplay(next30Raw.expectedIn),
     goingOut: eurToDisplay(next30Raw.goingOut),
@@ -333,11 +324,11 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   }), [next30Raw, eurToDisplay, preferences.safeToSpendCushion]);
 
   const periodFlowBuckets = useMemo(() => computePeriodFlowBuckets({ enrichedTransactions, duration, transactions, eurToDisplay }), [enrichedTransactions, duration, transactions, eurToDisplay]);
-  const { totalAssets, totalDebt, netWorth } = useMemo(() => calculateAccountTotals(analyticsSelectedAccounts || [], analyticsTransactions, loanPaymentOverrides), [analyticsSelectedAccounts, analyticsTransactions, loanPaymentOverrides]);
+  const { totalAssets, totalDebt, netWorth } = useMemo(() => calculateAccountTotals(analyticsSelectedAccounts || [], transactions, loanPaymentOverrides), [analyticsSelectedAccounts, transactions, loanPaymentOverrides]);
 
   const { globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, assetGroups, liabilityGroups } = useMemo(
-    () => computeGlobalAssetAndLiabilityGroups(analyticsAccounts, analyticsTransactions, loanPaymentOverrides),
-    [analyticsAccounts, analyticsTransactions, loanPaymentOverrides]
+    () => computeGlobalAssetAndLiabilityGroups(analyticsAccounts, transactions, loanPaymentOverrides),
+    [analyticsAccounts, transactions, loanPaymentOverrides]
   );
 
   const assetAllocationData = useMemo(() => {
@@ -387,10 +378,13 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     accounts,
     transactions,
     recurringItems: allRecurringItems,
-    bills: billsAndPayments,
+    bills: mergeWarrantTaxBills(billsAndPayments, warrants, accounts, accounts),
     overrides: recurringTransactionOverrides,
     cushion: preferences.safeToSpendCushion ?? 0,
-  }), [accounts, transactions, allRecurringItems, billsAndPayments, recurringTransactionOverrides, preferences.safeToSpendCushion]);
+    invoices,
+    categories: expenseCategories,
+    conversionRates,
+  }), [accounts, transactions, allRecurringItems, billsAndPayments, warrants, recurringTransactionOverrides, preferences.safeToSpendCushion, invoices, expenseCategories, conversionRates]);
 
   const keyRatios = useMemo(() => {
     const { debtRatio, runway, saving, owing } = computeKeyRatioGauges(analyticsAccounts, analyticsTransactions, liquidityRatio, savingsRate);
@@ -416,9 +410,9 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const allWidgets: Widget[] = useMemo(() => {
     return buildDashboardWidgets({
-      income, expenses, incomeChange, expenseChange, periodFlowBuckets, preferredCurrency, eurToDisplay, displayToEur, toPreferred, safeToSpend, setCushion, accounts, transactions, conversionRates, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, tasks, allRecurringItems, billsAndPayments, financialGoals, recurringTransactionOverrides, saveTask, handleProcessItem, next30, lowestBalanceForecasts, creditCardStatements, analyticsTransactions, analyticsSelectedAccountIds, expenseCategories, incomeCategories, allCategories, handleCategoryClick, calendarTransactions, handleCalendarDay, netWorthData, netWorthTrendColor, showForecast, showGoals, lifeEvents: showLifeEvents ? lifeEvents : EMPTY_EVENTS, selectedAccountIds, budgets, duration, handleBudgetClick, recentTransactions, handleTransactionClick, filteredTransactions, activeInsights, dismissInsight, aiReady, onOpenAssistant,
+      income, expenses, incomeChange, expenseChange, periodFlowBuckets, preferredCurrency, eurToDisplay, displayToEur, toPreferred, safeToSpend, setCushion, accounts, transactions, conversionRates, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, tasks, allRecurringItems, billsAndPayments, financialGoals: goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, next30, lowestBalanceForecasts, creditCardStatements, analyticsTransactions, analyticsSelectedAccountIds, expenseCategories, incomeCategories, allCategories, handleCategoryClick, calendarTransactions, handleCalendarDay, netWorthData, netWorthTrendColor, showForecast, showGoals, lifeEvents: showLifeEvents ? lifeEvents : EMPTY_EVENTS, selectedAccountIds, budgets, duration, handleBudgetClick, recentTransactions, handleTransactionClick, filteredTransactions, activeInsights, dismissInsight, aiReady, onOpenAssistant,
     });
-  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, financialGoals, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
+  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
 
   const saveLayout = useCallback((next: WidgetConfig[]) => {
     setPreferences(prev => ({ ...prev, dashboardLayouts: { ...(prev.dashboardLayouts || {}), [layoutKey]: sortPinnedFirst(next) } }));
@@ -520,9 +514,9 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const tasksDue = useMemo(() => {
     if (!isSummaryTab) return 0;
-    const today = toLocalISOString(new Date());
+    const today = referenceDay;
     return Array.isArray(tasks) ? tasks.filter(task => task.status !== 'Done' && !!task.dueDate && task.dueDate <= today).length : 0;
-  }, [isSummaryTab, tasks]);
+  }, [isSummaryTab, tasks, referenceDay]);
 
   const incomeYesterday = useMemo(() => {
     if (!isSummaryTab) return 0;
@@ -537,14 +531,22 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     setUrlTab('review');
   }, [setCurrentPage]);
 
+  const [matchesPreviewLikely, setMatchesPreviewLikely] = useState(false);
   const openMatches = useCallback((filter: 'all' | 'transfer' | 'bill' = 'all') => {
     setMatchesModalFilter(filter);
+    setMatchesPreviewLikely(false);
+    setMatchesModalOpen(true);
+  }, []);
+  // Quick "Approve likely" shows the same preview as the modal before anything is applied (P2-03).
+  const previewLikelyMatches = useCallback(() => {
+    setMatchesModalFilter('all');
+    setMatchesPreviewLikely(true);
     setMatchesModalOpen(true);
   }, []);
 
   const heroParts = useMemo(() => {
     if (!isSummaryTab) return [];
-    const sumOf = (types: AccountType[]) => calculateAccountTotals(analyticsSelectedAccounts.filter(acc => types.includes(acc.type)), analyticsTransactions, loanPaymentOverrides).totalAssets;
+    const sumOf = (types: AccountType[]) => calculateAccountTotals(analyticsSelectedAccounts.filter(acc => types.includes(acc.type)), transactions, loanPaymentOverrides).totalAssets;
     const cash = sumOf(['Checking', 'Savings']);
     const investments = sumOf(['Investment']);
     return [
@@ -552,7 +554,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       { label: 'Investments', value: eurToDisplay(investments) },
       { label: 'Property and other', value: eurToDisplay(Math.max(0, totalAssets - cash - investments)) },
     ];
-  }, [isSummaryTab, analyticsSelectedAccounts, analyticsTransactions, loanPaymentOverrides, totalAssets, eurToDisplay]);
+  }, [isSummaryTab, analyticsSelectedAccounts, transactions, loanPaymentOverrides, totalAssets, eurToDisplay]);
 
   const netWorthChange = useMemo(() => {
     if (!isSummaryTab) return null;
@@ -722,7 +724,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
           billCount={dedupedBillSuggestions.length}
           likelyCount={review.likelyCount}
           dismissAllMatches={review.dismissAll}
-          confirmLikelyMatches={review.confirmLikely}
+          confirmLikelyMatches={previewLikelyMatches}
           netWorthDisplay={eurToDisplay(netWorth)}
           netWorthChangeDisplay={netWorthChange === null ? null : eurToDisplay(netWorthChange)}
           periodLabel={periodLabel}
@@ -884,7 +886,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
       <LifeEventsDialog isOpen={isLifeEventsOpen} onClose={() => setLifeEventsOpen(false)} events={lifeEvents} onSave={saveLifeEvent} onDelete={deleteLifeEvent} today={toLocalISOString(new Date())} />
 
-      <PendingMatchesModal isOpen={isMatchesModalOpen} onClose={() => setMatchesModalOpen(false)} initialFilter={matchesModalFilter} onOpenFullQueue={openReview} />
+      <PendingMatchesModal isOpen={isMatchesModalOpen} onClose={() => setMatchesModalOpen(false)} initialFilter={matchesModalFilter} previewLikely={matchesPreviewLikely} onOpenFullQueue={openReview} />
     </div>
   );
 };

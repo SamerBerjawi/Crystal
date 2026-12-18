@@ -136,3 +136,20 @@ test('parent category filter and budgetAgainstActual roll up child subcategories
   assert.ok(csv.includes('Carrefour'));
   assert.ok(csv.includes('125.00'));
 });
+
+test('CSV labels reporting dollars and exports formula-like merchant names as text', async () => {
+  const { getMainCurrency, setMainCurrency } = await import('../../utils');
+  const previous = getMainCurrency();
+  try {
+    setMainCurrency('USD');
+    const period = filters('2026-02-01', '2026-02-28');
+    const row = spend('2026-02-10', 25, 'Dining', ' =1+1', { currency: 'USD' });
+    const report = buildReport([row], [], period, true, 'merchant', '2026-03-01');
+    const csv = exportReportCsv(report, period);
+    assert.ok(csv.includes('Total Spend (USD)'));
+    assert.ok(csv.includes('Amount (USD)'));
+    assert.ok(csv.includes(",' =1+1,Dining,-25,USD,25.00"));
+  } finally {
+    setMainCurrency(previous);
+  }
+});

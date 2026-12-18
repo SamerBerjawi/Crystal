@@ -51,14 +51,20 @@ test('merchant suggestions rank by frequency, exact and prefix first', () => {
   assert.equal(matchMerchants(all, 'ab')[0].name, 'Abc');
 });
 
-test('loan split takes a month of interest, capped, and parts always add up', () => {
+test('loan split takes a month of interest, capped, preserves raw input, and validates excess amounts', () => {
   const form = withAutoLoanSplit(blank({ type: 'transfer', fromAccountId: 'main', toAccountId: 'loan', amount: '100' }), accounts);
   assert.equal(form.interest, '60.00');
   assert.equal(form.principal, '40.00');
   const edited = editLoanPart(form, 'principal', '70');
+  assert.equal(edited.principal, '70');
   assert.equal(edited.interest, '30.00');
   assert.equal(edited.autoLoanSplit, false);
-  assert.equal(editLoanPart(form, 'interest', '500').interest, '100');
+  // Raw input exceeding total is preserved while typing so validation rejects save instead of silently clamping
+  const excessive = editLoanPart(form, 'interest', '500');
+  assert.equal(excessive.interest, '500');
+  assert.equal(excessive.principal, '0.00');
+  const saveAttempt = planTransactionSave({ ...excessive, description: 'Loan pmt' }, null, ctx);
+  assert.equal(saveAttempt.ok, false);
 });
 
 test('a description that just repeats the merchant is replaced', () => {

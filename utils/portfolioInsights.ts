@@ -80,7 +80,7 @@ export const recentMonths = (count: number, today = new Date()) => Array.from({ 
 export interface MonthFlow { month: string; bought: number; sold: number; granted: number; net: number }
 
 /** Bought, sold and granted per month, in the main currency. */
-export function monthlyFlows(trades: InvestmentTransaction[], grants: Warrant[], toMain: ToMain, months: string[], grantCurrency: Currency): MonthFlow[] {
+export function monthlyFlows(trades: InvestmentTransaction[], grants: Warrant[], toMain: ToMain, months: string[], grantCurrency: Currency | ((symbol: string) => Currency)): MonthFlow[] {
   const rows = new Map(months.map(month => [month, { month, bought: 0, sold: 0, granted: 0, net: 0 }]));
   trades.forEach(trade => {
     const row = rows.get(dayOf(trade.date).slice(0, 7));
@@ -91,7 +91,7 @@ export function monthlyFlows(trades: InvestmentTransaction[], grants: Warrant[],
   });
   grants.forEach(grant => {
     const row = rows.get(dayOf(grant.grantDate).slice(0, 7));
-    if (row) row.granted = safeAdd(row.granted, toMain(grant.quantity * grant.grantPrice, grantCurrency));
+    if (row) row.granted = safeAdd(row.granted, toMain(grant.quantity * grant.grantPrice, grant.grantCurrency ?? (typeof grantCurrency === 'function' ? grantCurrency(grant.isin) : grantCurrency)));
   });
   return months.map(month => {
     const row = rows.get(month)!;
@@ -103,10 +103,10 @@ export function monthlyFlows(trades: InvestmentTransaction[], grants: Warrant[],
  * Net money put in (buys and grants, less what sales returned) on each of `dates`, oldest first.
  * The line the value chart compares itself with.
  */
-export function netInvestedOn(dates: string[], trades: InvestmentTransaction[], grants: Warrant[], toMain: ToMain, grantCurrency: Currency): number[] {
+export function netInvestedOn(dates: string[], trades: InvestmentTransaction[], grants: Warrant[], toMain: ToMain, grantCurrency: Currency | ((symbol: string) => Currency)): number[] {
   const events = [
     ...trades.map(trade => ({ day: dayOf(trade.date), amount: (isBuy(trade) ? 1 : -1) * toMain(trade.quantity * trade.price, tradeCurrency(trade)) })),
-    ...grants.map(grant => ({ day: dayOf(grant.grantDate), amount: toMain(grant.quantity * grant.grantPrice, grantCurrency) })),
+    ...grants.map(grant => ({ day: dayOf(grant.grantDate), amount: toMain(grant.quantity * grant.grantPrice, grant.grantCurrency ?? (typeof grantCurrency === 'function' ? grantCurrency(grant.isin) : grantCurrency)) })),
   ].sort((a, b) => a.day.localeCompare(b.day));
   let pointer = 0;
   let running = 0;

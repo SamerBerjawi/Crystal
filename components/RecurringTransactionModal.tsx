@@ -1,12 +1,16 @@
+import { getMainCurrency } from '../utils';
+import type { ProjectionImpact } from '../utils/forecastModel';
+import { Amount } from './ui/Money';
+import ScheduledIncomeFields from './ScheduledIncomeFields';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import type { Account, BillPayment, Category, RecurrenceFrequency, RecurringTransaction, WeekendAdjustment, Transaction } from '../types';
+import type { Account, BillPayment, Category, RecurrenceFrequency, RecurringTransaction, SubscriptionPriceRevision, WeekendAdjustment, Transaction } from '../types';
 import { FREQUENCIES, LIQUID_ACCOUNT_TYPES, WEEKEND_ADJUSTMENTS } from '../constants';
 import { formatCurrency } from '../utils';
 import { draftFromBill, draftFromSeries, emptySeriesDraft, planSeries, type SeriesDraft } from '../utils/scheduleModel';
 import { withFiling } from '../utils/rules';
 import { Button, IconButton } from './ui/Actions';
-import { DateInput, Switch, TextInput, controlStyles } from './ui/Fields';
+import { DateInput, Switch, Textarea, TextInput, controlStyles } from './ui/Fields';
 import { SidePanel } from './ui/Overlays';
 import { Combobox, Select, type PickerOption } from './ui/Pickers';
 import { HugeiconsIcon } from '@hugeicons/react';
@@ -39,6 +43,7 @@ export interface RecurringTransactionModalProps {
   billToEdit?: (Omit<BillPayment, 'id'> & { id?: string }) | null;
   initialMode?: 'recurring' | 'one-time';
   initialDate?: string;
+  previewSeries?: (series: Omit<RecurringTransaction, 'id'> & { id?: string }) => ProjectionImpact;
 }
 
 const KINDS: SwipeTabItem[] = [{ id: 'recurring', title: 'Recurring' }, { id: 'bill', title: 'One-time' }];
@@ -116,6 +121,7 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
 
   const update = (patch: Partial<SeriesDraft>) => setDraft(prev => ({ ...prev, ...patch }));
 
+  const isTripPayment = !!billToEdit?.tripId;
   const isEditing = !!(recurringTransactionToEdit?.id || billToEdit?.id);
   const isBill = draft.kind === 'bill';
   const isTransfer = draft.type === 'transfer';
@@ -224,6 +230,14 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
 
   const setKind = (kind: string) => update({ kind: kind as SeriesDraft['kind'] });
 
+  const seriesPlan = () => planSeries(
+    { ...draft, description: draft.description.trim() || draft.merchant.trim(), currency },
+    recurringTransactionToEdit?.id || billToEdit?.id, billToEdit as BillPayment | undefined,
+  );
+  const withDraft = (series: Omit<RecurringTransaction, 'id'> & { id?: string }) => ({ ...(recurringTransactionToEdit ?? {}), ...series });
+  const previewPlan = props.previewSeries && !isBill && (isTransfer || draft.category) ? seriesPlan() : undefined;
+  const impact = previewPlan?.ok && previewPlan.kind === 'recurring' ? props.previewSeries?.(withDraft(previewPlan.series)) : undefined;
+
   const handleSave = () => {
     const num = parseFloat(draft.amount);
     if (!draft.amount || isNaN(num) || num <= 0) {
@@ -252,7 +266,7 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
         toast.error('Choose two different accounts');
         return;
       }
-    } else if (!isBill && !draft.accountId) {
+    } else if ((!isBill || isTripPayment) && !draft.accountId) {
       setErrors(prev => ({ ...prev, account: 'Choose an account' }));
       toast.error('Choose an account');
       return;
@@ -263,15 +277,13 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
       return;
     }
 
-    const finalDescription = draft.description.trim() || draft.merchant.trim();
-    const finalDraft = { ...draft, description: finalDescription, currency };
-    const plan = planSeries(finalDraft, recurringTransactionToEdit?.id || billToEdit?.id, billToEdit as BillPayment | undefined);
+    const plan = seriesPlan();
     if ('error' in plan) {
       toast.error(plan.error);
       return;
     }
     if (plan.kind === 'bill') onSaveBill?.(plan.bill);
-    else onSave?.({ ...(recurringTransactionToEdit ?? {}), ...plan.series });
+    else onSave?.(withDraft(plan.series));
     onClose();
   };
 
@@ -279,7 +291,7 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
     <SidePanel
       isOpen
       onClose={onClose}
-      title={isEditing ? `Edit ${draft.description || 'item'}` : isBill ? 'New one-time item' : 'New recurring item'}
+      title={isEditing ? `Edit ${draft.description || 'item'}` : isTripPayment ? 'Plan trip payment' : isBill ? 'New one-time item' : 'New recurring item'}
       isDirty={JSON.stringify(draft) !== JSON.stringify(initial.current)}
       footer={close => (
         <div className="flex justify-end gap-2">
@@ -289,7 +301,7 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
       )}
     >
       <form className="space-y-4" onSubmit={e => { e.preventDefault(); handleSave(); }}>
-        {!isEditing && (
+        {!isEditing && !isTripPayment && (
           <SmoothTab
             fullWidth
             className="w-full"
@@ -299,14 +311,14 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
             label="Transaction recurrence"
           />
         )}
-        <SmoothTab
+        {!isTripPayment && <SmoothTab
           fullWidth
           className="w-full"
           items={RECURRING_TYPES}
           value={draft.type}
           onChange={type => update({ type: type as SeriesDraft['type'], ...(isEditing ? {} : { category: '' }) })}
           label="Transaction type"
-        />
+        />}
 
         {/* 1. Amount: Exact same hero AmountPad as Add Transaction */}
         <div>
@@ -517,6 +529,13 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
           }}
         />
 
+        {draft.type === 'income' && <ScheduledIncomeFields value={draft.incomeDetails} onChange={incomeDetails => update({ incomeDetails })} />}
+        {draft.type === 'expense' && (
+          <Switch isSelected={!!draft.fixedPaymentDate} onChange={fixedPaymentDate => update({ fixedPaymentDate })}>
+            Keep date fixed in suggestions
+          </Switch>
+        )}
+
         {/* Recurrence schedule settings for recurring items */}
         {!isBill && (
           <>
@@ -551,6 +570,10 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
               value={draft.weekendAdjustment}
               onChange={id => update({ weekendAdjustment: id as WeekendAdjustment })}
             />
+            {draft.weekendAdjustment !== 'on' && (
+              <Textarea label="Closed dates" rows={2} help="Optional. Enter one YYYY-MM-DD date per line."
+                value={draft.nonBusinessDates ?? ''} onChange={nonBusinessDates => update({ nonBusinessDates })} />
+            )}
             {draft.type !== 'income' && (
               <>
                 <Switch isSelected={draft.autopay} onChange={autopay => update({ autopay })}>
@@ -585,9 +608,135 @@ const RecurringTransactionModal: React.FC<RecurringTransactionModalProps> = prop
                   onChange={trialEndsOn => update({ trialEndsOn })}
                   dateFormat={userDateFormat}
                 />
+                {draft.type === 'expense' && (
+                  <section aria-label="Subscription lifecycle and price changes" className="space-y-3 rounded-[var(--radius-md)] border border-line bg-inset/40 p-3">
+                    <span className="type-label text-ink">Subscription renewal &amp; price changes</span>
+                    <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1">
+                      <DateInput
+                        label="Cancellation deadline"
+                        value={draft.subscriptionDetails?.cancellationDeadline ?? ''}
+                        onChange={cancellationDeadline =>
+                          update({
+                            subscriptionDetails: {
+                              ...(draft.subscriptionDetails ?? {}),
+                              cancellationDeadline: cancellationDeadline || undefined,
+                            },
+                          })
+                        }
+                        dateFormat={userDateFormat}
+                      />
+                      <DateInput
+                        label="Access ends on"
+                        value={draft.subscriptionDetails?.accessEndsOn ?? ''}
+                        onChange={accessEndsOn =>
+                          update({
+                            subscriptionDetails: {
+                              ...(draft.subscriptionDetails ?? {}),
+                              accessEndsOn: accessEndsOn || undefined,
+                            },
+                          })
+                        }
+                        dateFormat={userDateFormat}
+                      />
+                    </div>
+                    <Switch
+                      isSelected={!!draft.subscriptionDetails?.prepaidNonRefundable}
+                      onChange={prepaidNonRefundable =>
+                        update({
+                          subscriptionDetails: {
+                            ...(draft.subscriptionDetails ?? {}),
+                            prepaidNonRefundable,
+                          },
+                        })
+                      }
+                    >
+                      Prepaid non-refundable term (no refund if cancelled mid-term)
+                    </Switch>
+                    <div className="space-y-2 border-t border-line/60 pt-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="type-caption font-medium text-ink">Effective-dated price changes</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon="add-01"
+                          onPress={() => {
+                            const nextRev: SubscriptionPriceRevision = {
+                              id: `rev-${Date.now()}`,
+                              effectiveDate: draft.startDate,
+                              amount: Number(draft.amount) || 0,
+                              status: 'confirmed',
+                            };
+                            update({
+                              subscriptionDetails: {
+                                ...(draft.subscriptionDetails ?? {}),
+                                priceHistory: [...(draft.subscriptionDetails?.priceHistory ?? []), nextRev],
+                              },
+                            });
+                          }}
+                        >
+                          Add price change
+                        </Button>
+                      </div>
+                      {(draft.subscriptionDetails?.priceHistory ?? []).map((rev, idx) => (
+                        <div key={rev.id} className="grid grid-cols-[1fr_100px_115px_auto] items-end gap-2 max-sm:grid-cols-1">
+                          <DateInput
+                            label="Effective from"
+                            value={rev.effectiveDate}
+                            onChange={effectiveDate => {
+                              const list = [...(draft.subscriptionDetails?.priceHistory ?? [])];
+                              list[idx] = { ...rev, effectiveDate };
+                              update({ subscriptionDetails: { ...(draft.subscriptionDetails ?? {}), priceHistory: list } });
+                            }}
+                            dateFormat={userDateFormat}
+                          />
+                          <TextInput
+                            label="New amount"
+                            inputMode="decimal"
+                            value={rev.amount ? String(rev.amount) : ''}
+                            onChange={val => {
+                              const list = [...(draft.subscriptionDetails?.priceHistory ?? [])];
+                              list[idx] = { ...rev, amount: Number(val) || 0 };
+                              update({ subscriptionDetails: { ...(draft.subscriptionDetails ?? {}), priceHistory: list } });
+                            }}
+                          />
+                          <Select
+                            label="Status"
+                            options={[
+                              { id: 'confirmed', label: 'Confirmed' },
+                              { id: 'estimated', label: 'Estimated' },
+                            ]}
+                            value={rev.status}
+                            onChange={status => {
+                              const list = [...(draft.subscriptionDetails?.priceHistory ?? [])];
+                              list[idx] = { ...rev, status: status as 'confirmed' | 'estimated' };
+                              update({ subscriptionDetails: { ...(draft.subscriptionDetails ?? {}), priceHistory: list } });
+                            }}
+                          />
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => {
+                              const list = (draft.subscriptionDetails?.priceHistory ?? []).filter((_, i) => i !== idx);
+                              update({ subscriptionDetails: { ...(draft.subscriptionDetails ?? {}), priceHistory: list.length ? list : undefined } });
+                            }}
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </>
             )}
           </>
+        )}
+        {impact && (
+          <section aria-label="Effect on the forecast" aria-live="polite" className="space-y-1 rounded-[var(--radius-md)] bg-inset p-3 type-caption text-muted">
+            <p>If you save, for the selected accounts</p>
+            {impact.lowestBefore && impact.lowestAfter && <p>Lowest point <Amount value={impact.lowestBefore.value} currency={getMainCurrency()} /> → <Amount value={impact.lowestAfter.value} currency={getMainCurrency()} /></p>}
+            <p>End of horizon <Amount value={impact.endBefore} currency={getMainCurrency()} /> → <Amount value={impact.endAfter} currency={getMainCurrency()} /></p>
+          </section>
         )}
       </form>
     </SidePanel>

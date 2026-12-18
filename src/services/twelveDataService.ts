@@ -64,7 +64,8 @@ export interface SymbolMetadata {
 export async function fetchSymbolMetadata(symbol: string, apiKey: string): Promise<SymbolMetadata | null> {
     if (!apiKey || !symbol) return null;
 
-    const url = `https://api.twelvedata.com/quote?symbol=${symbol}&apikey=${apiKey}`;
+    const params = new URLSearchParams({ symbol: symbol.trim().toUpperCase(), apikey: apiKey });
+    const url = `https://api.twelvedata.com/quote?${params}`;
     
     try {
         const response = await rateLimitedFetch(url);
@@ -76,7 +77,7 @@ export async function fetchSymbolMetadata(symbol: string, apiKey: string): Promi
         return {
             symbol: data.symbol,
             name: data.name,
-            type: data.type,
+            type: typeof data.type === 'string' ? data.type : 'Common Stock',
             currency: data.currency,
             exchange: data.exchange
         };

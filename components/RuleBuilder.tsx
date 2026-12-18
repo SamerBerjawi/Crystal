@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Account, Category, RuleFieldAction, RuleFieldCondition, RuleOperator, Transaction, TransactionRule, TransactionRuleAction, TransactionRuleCondition } from '../types';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { flattenCategories } from '../utils';
+import { flattenCategories, getMainCurrency } from '../utils';
 import { ACTION_LABELS, blankDraft, draftFromRule, FIELD_LABELS, findRuleProblem, matchingTransactions, OPERATOR_LABELS, operatorsFor, RULE_TEMPLATES, RuleDraft, ruleFromDraft } from '../utils/rulesModel';
 import { Button, IconButton } from './ui/Actions';
 import { TextInput } from './ui/Fields';
@@ -87,6 +87,8 @@ const RuleBuilder: React.FC<RuleBuilderProps> = ({ rule, rules, transactions, in
     });
   };
 
+  // TXN-05: amounts are compared in one currency; 'Any currency' keeps how older rules behave.
+  const currencyOptions = useMemo(() => [{ id: 'any', label: 'Any currency' }, ...[...new Set([getMainCurrency(), ...accounts.map(account => account.currency)])].map(code => ({ id: code, label: code }))], [accounts]);
   const isSteps = isPhone && draft.kind === 'rule';
   const showWhen = !isSteps || step === 1;
   const showThen = !isSteps || step === 2;
@@ -99,7 +101,15 @@ const RuleBuilder: React.FC<RuleBuilderProps> = ({ rule, rules, transactions, in
     if (condition.field === 'category') {
       return <Combobox label="Value" options={categoryOptions} value={condition.value || null} onChange={id => setCondition(index, { value: id ?? '' })} />;
     }
-    return <TextInput label="Value" inputMode={condition.field === 'amount' ? 'decimal' : undefined} value={condition.value} onChange={text => setCondition(index, { value: text })} />;
+    if (condition.field === 'amount') {
+      return (
+        <div className="grid grid-cols-[minmax(4.5rem,1fr)_6.5rem] gap-2">
+          <TextInput label="Value" inputMode="decimal" value={condition.value} onChange={text => setCondition(index, { value: text })} />
+          <Select label="Currency" options={currencyOptions} value={condition.currency ?? 'any'} onChange={id => setCondition(index, { currency: id === 'any' ? undefined : id })} />
+        </div>
+      );
+    }
+    return <TextInput label="Value" value={condition.value} onChange={text => setCondition(index, { value: text })} />;
   };
 
   return (
@@ -162,7 +172,7 @@ const RuleBuilder: React.FC<RuleBuilderProps> = ({ rule, rules, transactions, in
                       value={condition.field}
                       onChange={id => {
                         const field = id as RuleFieldCondition;
-                        setCondition(index, { field, operator: operatorsFor(field)[0], value: '' });
+                        setCondition(index, { field, operator: operatorsFor(field)[0], value: '', currency: field === 'amount' ? getMainCurrency() : undefined });
                       }}
                     />
                     <Select

@@ -1,7 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import { goalOccurrenceSource } from '../utils/goalSchedule';
+import CalendarFeedDialog from '../components/CalendarFeedDialog';
+import { calendarFeedDates } from '../utils/calendarFeed';
+import { changeInvoiceTermPayment, invoiceOccurrenceId, invoicePaymentIds, invoiceTermPaymentIds } from '../utils/invoicesModel';
+import React, { useMemo, useRef, useState } from 'react';
+import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
+import { useSeriesOverrideReview } from '../hooks/useSeriesOverrideReview';
 import type { BillPayment, RecurringTransaction, Transaction } from '../types';
-import { convertToMain, parseLocalDate, getMainCurrency } from '../utils';
+import { parseLocalDate, getMainCurrency, round2, safeAdd } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
 import { CalendarMonth, CalendarWeek, FlowTotal, weekOf } from '../components/CalendarMonth';
 import DayBars from '../components/DayBars';
@@ -9,6 +15,10 @@ import EditRecurrenceModal from '../components/EditRecurrenceModal';
 import OccurrenceRow, { SOURCE_LABEL, type OccurrenceActions } from '../components/OccurrenceRow';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
+import EventDetailSheet, { GoalEventDetailSheet } from '../components/EventDetailSheet';
+import { explicitBillLinks, linkBillPayment, linkSeriesPayment, paymentCandidates, unlinkBillPayment } from '../utils/manualMatch';
+import ForecastChangesList from '../components/ForecastChangesList';
+import { applyOccurrenceAction, withOverride } from '../utils/occurrenceOverrides';
 import RecurringTransactionModal from '../components/RecurringTransactionModal';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Badge, DayGroup } from '../components/ui/Display';
@@ -23,21 +33,23 @@ import { MerchantLogo } from '../components/EntityIcon';
 import { AccountLogo } from '../components/AccountCard';
 import { cn } from '../lib/utils';
 import { useInsightsView } from '../contexts/InsightsViewContext';
-import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useInvoicesContext, useAccountsContext, usePreferencesSelector, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { goalMovements, mergeWarrantTaxBills } from '../utils/forecastModel';
+import { actualsByDay, actualsOnDay, archivedWarrantTaxBills, billStatusToPaymentTermStatus, forecastScopeAccounts, forecastFromData, goalEventDays, isArchivedPaymentTermStatus, mergeWarrantTaxBills, previewSeriesEdit, projectedCashDays, projectedDay, projectionImpact, recurrenceScopeCounts, type ForecastEvent } from '../utils/forecastModel';
 import {
-  addDays, buildOccurrences, cadenceLabel, dailyCommitted, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS,
-  postDetails, scheduledItemOf, seriesGroups, summarize, syntheticSeries, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
+  addDays, billLinkIds, buildCommitmentsRegister, buildOccurrences, coversOccurrence, cadenceLabel, inStatusLayer, type StatusLayer, emptyFilters, filterOccurrences, groupUpcoming, iso, moveFuture, monthGrid, nextDueAfterPosting, oldUnpaidBills, OVERDUE_DAYS, overdueInWindow,
+  makeConverter, postDetails, searchArchivedBills, seriesGroups, summarize, syntheticSeries, undatedBillCommitments, visibleCommitmentRows, type Flow, type Occurrence, type OccurrenceSource, type SeriesRow,
 } from '../utils/scheduleModel';
 import { pauseService, resumeService } from '../utils/subscriptionsModel';
-import { Select } from '../components/ui/Pickers';
+import { MultiSelect, Select } from '../components/ui/Pickers';
+import { suggestIncomePatterns } from '../utils/incomePatterns';
+import { sortAccountsByType } from '../utils/accountsModel';
 
-type Tab = 'calendar' | 'upcoming' | 'scheduled' | 'archive';
+type Tab = 'calendar' | 'upcoming' | 'scheduled' | 'commitments' | 'archive';
 type OverdueFilter = 'all' | 'recurring' | 'one-time';
 
-const TABS = [{ id: 'calendar', label: 'Calendar' }, { id: 'upcoming', label: 'Upcoming' }, { id: 'scheduled', label: 'Scheduled' }, { id: 'archive', label: 'Archive' }];
+const TABS = [{ id: 'calendar', label: 'Calendar' }, { id: 'upcoming', label: 'Upcoming' }, { id: 'scheduled', label: 'Scheduled' }, { id: 'commitments', label: 'Commitments' }, { id: 'archive', label: 'Archive' }];
 const FLOWS = [{ id: 'all', label: 'All' }, { id: 'in', label: 'In' }, { id: 'out', label: 'Out' }, { id: 'move', label: 'Transfers' }];
 const SOURCE_OPTIONS = [
   { id: 'all', label: 'All sources' },
@@ -55,8 +67,16 @@ const SCHEDULED_STATUS_FILTERS = [
   { id: 'ended', label: 'Ended' },
 ];
 const HORIZON_DAYS = 365;
+const COMMITMENT_ROWS = 25;
+const CALENDAR_VIEWS = [{ id: 'month', label: 'Month' }, { id: 'week', label: 'Week' }];
+const STATUS_LAYERS: { id: StatusLayer; label: string }[] = [
+  { id: 'all', label: 'Everything' },
+  { id: 'open', label: 'Still to pay' },
+  { id: 'overdue', label: 'Overdue' },
+  { id: 'paid', label: 'Paid' },
+  { id: 'skipped', label: 'Skipped or left out' },
+];
 
-const convert = (amount: number, currency: Parameters<typeof convertToMain>[1]) => convertToMain(amount, currency);
 const longDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 const shortDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -77,12 +97,16 @@ const SchedulePage: React.FC = () => {
   } = useScheduleContext();
   const isPhone = useIsMobile();
 
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
   const todayStr = iso(today);
   const [tab, setTab] = useState<Tab>('calendar');
+  const [showCalendarFeed, setShowCalendarFeed] = useState(false);
   const [month, setMonth] = useState({ year: today.getFullYear(), month: today.getMonth() });
   const [selected, setSelected] = useState(todayStr);
   const [search, setSearch] = useState('');
+  const [archiveSearch, setArchiveSearch] = useState('');
+  const [commitmentSearch, setCommitmentSearch] = useState('');
+  const [commitmentLimits, setCommitmentLimits] = useState<Record<string, number>>({});
   const [flow, setFlow] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [showSkipped, setShowSkipped] = useState(false);
@@ -99,6 +123,9 @@ const SchedulePage: React.FC = () => {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
 
   const accountName = (id?: string) => accounts.find(account => account.id === id)?.name;
+  const transactionDates = useMemo(() => new Map(transactions.map(tx => [tx.id, tx.date])), [transactions]);
+  const transactionDate = (id: string) => transactionDates.get(id);
+  const [statusLayer, setStatusLayer] = useState<StatusLayer>('all');
 
   const rangeEnd = useMemo(() => {
     const monthEnd = new Date(month.year, month.month + 2, 7);
@@ -110,29 +137,105 @@ const SchedulePage: React.FC = () => {
     return monthStart < today ? monthStart : today;
   }, [month, today]);
 
+  const { invoices, saveInvoice } = useInvoicesContext();
+  const reportingCurrency = usePreferencesSelector(p => p.currency);
+  const conversionRates = usePreferencesSelector(p => p.conversionRates);
+  const convert = useMemo(() => makeConverter(getMainCurrency(), conversionRates), [reportingCurrency, conversionRates]);
+  const latestInvoices = useRef(invoices);
+  latestInvoices.current = invoices;
   const allBills = useMemo<BillPayment[]>(
     () => mergeWarrantTaxBills(billsAndPayments, warrants, [], accounts),
     [billsAndPayments, warrants, accounts],
   );
 
   const occurrences = useMemo(() => buildOccurrences({
-    recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts, transactions, loanPaymentOverrides,
+    recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides,
     from: rangeStart, to: rangeEnd, today, overdueDays: OVERDUE_DAYS,
-  }), [recurringTransactions, recurringTransactionOverrides, allBills, accounts, transactions, loanPaymentOverrides, rangeStart, rangeEnd, today]);
+  }), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, rangeStart, rangeEnd, today]);
 
-  const summary = useMemo(() => summarize(occurrences, today, convert), [occurrences, today]);
-  const days = useMemo(() => dailyCommitted(occurrences, today, convert), [occurrences, today]);
-  const yearDays = useMemo(() => dailyCommitted(occurrences, today, convert, HORIZON_DAYS), [occurrences, today]);
-  const grid = useMemo(() => monthGrid(month.year, month.month, occurrences, convert), [month, occurrences]);
-  const series = useMemo(() => seriesGroups(recurringTransactions, syntheticSeries(accounts, transactions, loanPaymentOverrides), accounts, today, convert), [recurringTransactions, accounts, transactions, loanPaymentOverrides, today]);
+  const commitments = useMemo(() => tab === 'commitments' ? buildCommitmentsRegister({
+    recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, accounts,
+    transactions, invoices, loanPaymentOverrides, today, to: rangeEnd,
+  }) : [], [tab, recurringTransactions, recurringTransactionOverrides, allBills, invoices, accounts, transactions, loanPaymentOverrides, today, rangeEnd]);
 
-  const goalDays = useMemo(() => {
-    const map = new Map<string, string[]>();
-    financialGoals.filter(goal => !goal.isBucket && !goal.disabled && !goal.completed && activeGoalIds.includes(goal.id)).forEach(goal => {
-      goalMovements(goal, today, rangeEnd).forEach(movement => map.set(movement.date, [...(map.get(movement.date) ?? []), goal.name]));
+  const undatedCommitments = useMemo(() => tab === 'commitments'
+    ? undatedBillCommitments(allBills, recurringTransactionOverrides) : [],
+  [tab, allBills, recurringTransactionOverrides]);
+
+  const visibleCommitments = commitments.map(group => ({
+    ...group,
+    ...visibleCommitmentRows(group.items, commitmentSearch, accountName, commitmentLimits[group.id] ?? COMMITMENT_ROWS),
+  }));
+  const visibleUndatedIds = new Set(searchArchivedBills(undatedCommitments.map(row => row.bill), commitmentSearch, accountName).map(bill => bill.id));
+  const visibleUndated = undatedCommitments.filter(row => visibleUndatedIds.has(row.bill.id));
+
+  const incomePatterns = useMemo(() => tab === 'commitments' ? suggestIncomePatterns(
+    transactions, recurringTransactions, todayStr, invoices,
+  ) : [], [tab, transactions, recurringTransactions, todayStr, invoices]);
+
+  const summary = useMemo(() => summarize(occurrences, today, convert, 30, OVERDUE_DAYS), [occurrences, today, convert]);
+  // The status layer and search filter only change what the calendar shows; matching and balances use every occurrence.
+  const shownOccurrences = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return occurrences.filter(o => {
+      if (!inStatusLayer(o, statusLayer)) return false;
+      if (sourceFilter !== 'all' && o.source !== sourceFilter) return false;
+      if (!query) return true;
+      const hay = [o.description, o.series?.merchant, o.category, accountName(o.accountId), accountName(o.toAccountId)]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(query);
     });
+  }, [occurrences, statusLayer, sourceFilter, search, accounts]);
+  const grid = useMemo(() => monthGrid(month.year, month.month, shownOccurrences, convert), [month, shownOccurrences, convert]);
+  const series = useMemo(() => seriesGroups(recurringTransactions, syntheticSeries(accounts, transactions, loanPaymentOverrides), accounts, today, convert), [recurringTransactions, accounts, transactions, loanPaymentOverrides, today, convert]);
+
+  // Every source an override can point at, for the archive's "Changed in the forecast" list.
+  const sourceNames = useMemo(() => {
+    const map = new Map<string, { name: string; currency: BillPayment['currency'] }>();
+    for (const rt of [...recurringTransactions, ...syntheticSeries(accounts, transactions, loanPaymentOverrides)]) map.set(rt.id, { name: rt.merchant || rt.description, currency: rt.currency });
+    for (const b of allBills) map.set(b.id, { name: b.merchant || b.description, currency: b.currency });
+    for (const goal of financialGoals) {
+      map.set(goalOccurrenceSource(goal.id, 'contribution'), { name: goal.name, currency: goal.currency });
+      map.set(goalOccurrenceSource(goal.id, 'target'), { name: goal.name, currency: goal.currency });
+    }
+    for (const invoice of invoices) {
+      const root = invoiceOccurrenceId(invoice.id);
+      map.set(root, { name: invoice.number, currency: invoice.currency });
+      map.set(`${root}:balance`, { name: `${invoice.number} · Unscheduled balance`, currency: invoice.currency });
+      for (const term of invoice.paymentTerms ?? []) {
+        map.set(invoiceOccurrenceId(invoice.id, term.id), { name: `${invoice.number} · ${term.label}`, currency: invoice.currency });
+      }
+    }
     return map;
-  }, [financialGoals, activeGoalIds, today, rangeEnd]);
+  }, [recurringTransactions, accounts, transactions, loanPaymentOverrides, allBills, invoices, financialGoals]);
+
+  const restoreOverride = (o: typeof recurringTransactionOverrides[number]) => {
+    const result = applyOccurrenceAction(o, { sourceId: o.recurringTransactionId, originalDate: o.originalDate, source: o.source ?? { amount: 0, date: o.originalDate } }, { type: 'reset', fields: ['skip', 'suppress', 'resolve'] }, new Date(), o.revision ?? 0);
+    if (result.ok === false) { toast.error(result.conflict); return; }
+    if (result.override) saveRecurringOverride(result.override);
+    else deleteRecurringOverride(o.recurringTransactionId, o.originalDate);
+    toast.success('Back in the forecast', { action: { label: 'Undo', onClick: () => saveRecurringOverride(o) } });
+  };
+
+  // Forecast's own engine and default account scope, so Calendar's balances, goals and booked future rows match it (P2-01).
+  const [accountScope, setScopeIds] = useState<string[]>();
+  const forecastAccounts = useMemo(() => forecastScopeAccounts(accounts, accountScope), [accounts, accountScope]);
+  const scopeIds = useMemo(() => forecastAccounts.map(account => account.id), [forecastAccounts]);
+  const projection = useMemo(() => forecastFromData(
+    { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+    forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
+  ), [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert]);
+  const yearDays = useMemo(() => forecastAccounts.length ? projectedCashDays(projection, HORIZON_DAYS) : [], [projection, forecastAccounts]);
+  const goalDays = useMemo(() => goalEventDays(projection), [projection]);
+  const selectedProjection = useMemo(() => projectedDay(projection, selected), [projection, selected]);
+  const [showActuals, setShowActuals] = useState(true);
+  // Past and current days only: future-dated booked rows are already in the projection's `extra`.
+  const selectedActuals = useMemo(
+    () => (showActuals && selected <= todayStr ? actualsOnDay(transactions, new Set(scopeIds), selected) : null),
+    [showActuals, selected, todayStr, transactions, scopeIds],
+  );
 
   const groups = useMemo(() => {
     const filters = {
@@ -146,24 +249,38 @@ const SchedulePage: React.FC = () => {
       if (group.id !== 'overdue' || overdueFilter === 'all') return group;
       return { ...group, items: group.items.filter(item => (overdueFilter === 'recurring' ? item.source === 'recurring' : item.source === 'bill')) };
     });
-  }, [occurrences, flow, sourceFilter, showSkipped, search, overdueFilter, today]);
+  }, [occurrences, flow, sourceFilter, showSkipped, search, overdueFilter, today, convert]);
 
   const selectedDay = useMemo(() => {
     const inGrid = grid.find(day => day.date === selected);
     if (inGrid) return inGrid;
-    return monthGrid(parseLocalDate(selected).getFullYear(), parseLocalDate(selected).getMonth(), occurrences, convert).find(day => day.date === selected)!;
-  }, [grid, selected, occurrences]);
+    return monthGrid(parseLocalDate(selected).getFullYear(), parseLocalDate(selected).getMonth(), shownOccurrences, convert).find(day => day.date === selected)!;
+  }, [grid, selected, shownOccurrences, convert]);
   const week = useMemo(() => {
     const date = parseLocalDate(selected);
-    const pool = monthGrid(date.getFullYear(), date.getMonth(), occurrences, convert);
+    const pool = monthGrid(date.getFullYear(), date.getMonth(), shownOccurrences, convert);
     return weekOf(selected, pool);
-  }, [selected, occurrences]);
-  const overdueCutoff = useMemo(() => iso(addDays(today, -OVERDUE_DAYS)), [today]);
-  const overdue = useMemo(() => occurrences.filter(item => item.status === 'overdue' && item.date >= overdueCutoff), [occurrences, overdueCutoff]);
-  const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + item.amount, 0), [overdue]);
+  }, [selected, shownOccurrences, convert]);
+  const [calendarView, setCalendarView] = useState<'month' | 'week'>('month');
+  // Booked and pending counts on past days of the shown days (P2-01); future-dated rows are projection events.
+  const countActuals = (days: { date: string }[]) => {
+    if (!showActuals || !days.length) return undefined;
+    const last = days[days.length - 1].date;
+    const counts = new Map<string, { booked: number; pending: number }>();
+    for (const [date, day] of actualsByDay(transactions, new Set(scopeIds), days[0].date, last < todayStr ? last : todayStr)) counts.set(date, { booked: day.booked.length, pending: day.pending.length });
+    return counts;
+  };
+  const gridActuals = useMemo(() => countActuals(grid), [showActuals, grid, todayStr, transactions, scopeIds]);
+  const weekActuals = useMemo(() => countActuals(week), [showActuals, week, todayStr, transactions, scopeIds]);
+  const overdue = useMemo(() => overdueInWindow(occurrences, today, OVERDUE_DAYS), [occurrences, today]);
+  const overdueTotal = useMemo(() => overdue.reduce((sum, item) => sum + convert(item.amount, item.currency), 0), [overdue, convert]);
 
-  const expiredBills = useMemo(() => billsAndPayments.filter(bill => bill.status === 'expired').sort((a, b) => (a.dueDate > b.dueDate ? -1 : 1)), [billsAndPayments]);
-  const oldBills = useMemo(() => oldUnpaidBills(billsAndPayments, today), [billsAndPayments, today]);
+  const expiredBills = useMemo(() => {
+    const savedArchived = allBills.filter(bill => isArchivedPaymentTermStatus(billStatusToPaymentTermStatus(bill.status)));
+    return [...savedArchived, ...archivedWarrantTaxBills(warrants, accounts)].sort((a, b) => (a.dueDate > b.dueDate ? -1 : 1));
+  }, [allBills, warrants, accounts]);
+  const visibleArchivedBills = tab === 'archive' ? searchArchivedBills(expiredBills, archiveSearch, accountName) : [];
+  const oldBills = useMemo(() => oldUnpaidBills(allBills, today), [allBills, today]);
 
   const openForm = (mode: 'recurring' | 'one-time', date?: string) => {
     setEditingSeries(null);
@@ -178,9 +295,14 @@ const SchedulePage: React.FC = () => {
     toast.success(isSkipped ? 'Skipped this one' : 'Back in the plan', { action: { label: 'Undo', onClick: () => saveRecurringOverride({ ...existing, recurringTransactionId: o.sourceId, originalDate: o.originalDate, isSkipped: !isSkipped }) } });
   };
 
+  const { saveSeriesEdit, reviewDialog } = useSeriesOverrideReview(iso(today), accountName);
+  const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
+  const [goalDetail, setGoalDetail] = useState<ForecastEvent | null>(null);
   const actions: OccurrenceActions = {
+    onOpen: setDetailItem,
     onPost: setPosting,
     onSkip: skip,
+    onAdjust: setOverrideItem,
     onEdit: o => {
       if (o.bill) {
         setEditingBill(o.bill);
@@ -199,8 +321,11 @@ const SchedulePage: React.FC = () => {
     },
     onExpire: o => {
       if (o.bill) {
-        saveBillPayment({ ...o.bill, status: 'expired' });
-        toast.success(`${o.description} moved to the archive`);
+        const previous = o.bill;
+        saveBillPayment({ ...previous, status: 'expired', resolvedDate: todayStr });
+        toast.success(`${o.description} moved to the archive`, {
+          action: { label: 'Undo', onClick: () => saveBillPayment(previous) },
+        });
       } else if (o.source === 'recurring') {
         const existing = recurringTransactionOverrides.find(
           item => item.recurringTransactionId === o.sourceId && item.originalDate === o.originalDate
@@ -220,6 +345,14 @@ const SchedulePage: React.FC = () => {
         });
       }
     },
+    onWithhold: o => {
+      if (!o.bill) return;
+      const previous = o.bill;
+      saveBillPayment({ ...previous, status: 'withheld', resolvedDate: todayStr });
+      toast.success(`${o.description} marked as withheld from income`, {
+        action: { label: 'Undo', onClick: () => saveBillPayment(previous) },
+      });
+    },
     onDelete: o => setConfirm({
       title: o.source === 'recurring' ? 'Delete this series?' : 'Delete this item?',
       message: o.source === 'recurring' ? 'This removes every future date.' : "You can't undo this.",
@@ -229,13 +362,105 @@ const SchedulePage: React.FC = () => {
     }),
   };
 
+  // Manual match and unlink (P2-03): stored bills keep links on the bill; a recurring payment marks the transaction.
+  // Warrant tax terms use the bill adapter; card and loan payments have dedicated allocation engines.
+  const detailProjectionEvent = detailItem && projection.events.find(event => event.key === detailItem.key);
+  const detailBill = detailItem?.source === 'bill' ? allBills.find(b => b.id === detailItem.sourceId) : undefined;
+  const detailSeries = detailItem?.source === 'recurring' && !detailItem.isReadOnly ? detailItem.series : undefined;
+  const matchedInvoice = detailItem?.invoiceId ? invoices.find(invoice => invoice.id === detailItem.invoiceId) : undefined;
+  const invoiceTerm = matchedInvoice?.paymentTerms?.find(term => term.id === detailItem?.invoiceTermId);
+  const invoiceClaims = () => invoices.flatMap(invoicePaymentIds);
+  const invoiceTermPayments = detailItem && matchedInvoice && invoiceTerm ? (() => {
+    const change = (txId: string, action: 'match' | 'unlink') => {
+      const updated = changeInvoiceTermPayment(matchedInvoice, invoiceTerm.id, txId, action);
+      if (updated === matchedInvoice) return;
+      saveInvoice(updated);
+      setDetailItem(null);
+      const savedTerm = updated.paymentTerms?.find(term => term.id === invoiceTerm.id);
+      toast.success(action === 'match' ? 'Payment matched to installment' : 'Payment unlinked from installment', {
+        action: { label: 'Undo', onClick: () => {
+          const latest = latestInvoices.current.find(invoice => invoice.id === matchedInvoice.id);
+          const currentTerm = latest?.paymentTerms?.find(term => term.id === invoiceTerm.id);
+          const receiptClaimed = action === 'unlink' && latestInvoices.current.some(invoice => invoicePaymentIds(invoice).includes(txId));
+          if (!latest || !currentTerm || receiptClaimed || JSON.stringify(currentTerm) !== JSON.stringify(savedTerm)) {
+            toast.error('The installment changed. Review its current payment links.');
+            return;
+          }
+          saveInvoice({ ...latest, paymentTerms: latest.paymentTerms?.map(term => term.id === invoiceTerm.id ? invoiceTerm : term) });
+        } },
+      });
+    };
+    return {
+      linked: invoiceTermPaymentIds(invoiceTerm).map(id => transactions.find(tx => tx.id === id)).filter((tx): tx is Transaction => !!tx),
+      candidates: paymentCandidates(detailItem, transactions, allBills, today, 5, invoiceClaims()),
+      onMatch: (txId: string) => change(txId, 'match'),
+      onUnmatch: (txId: string) => change(txId, 'unlink'),
+    };
+  })() : undefined;
+  const detailPayments = detailItem && (detailBill || detailSeries) ? (() => {
+    const candidates = paymentCandidates(detailItem, transactions, allBills, today, 5, invoiceClaims());
+    if (detailSeries) {
+      if (!occurrences.some(item => item.key === detailItem.key)) return undefined;
+      const series = detailSeries;
+      return {
+        linked: [],
+        candidates,
+        onMatch: (txId: string) => {
+          const tx = transactions.find(item => item.id === txId);
+          if (!tx) return;
+          saveTransaction([linkSeriesPayment(tx, detailItem)], []);
+          // Only a payment that covers it moves the series on; a part payment leaves the rest open.
+          if (coversOccurrence(detailItem, tx.amount)) saveRecurringTransaction({ ...series, nextDueDate: nextDueAfterPosting(detailItem, occurrences) });
+          setDetailItem(null);
+          // Saves merge, so the cleared link is sent as undefined.
+          toast.success(`Payment matched to ${series.description}`, { action: { label: 'Undo', onClick: () => {
+            saveTransaction([{ ...tx, recurringSourceId: undefined, recurringOccurrenceDate: undefined }], []);
+            saveRecurringTransaction(series);
+          } } });
+        },
+        onUnmatch: () => undefined,
+      };
+    }
+    const bill = detailBill!;
+    const changeLink = (next: BillPayment, message: string) => {
+      saveBillPayment(next);
+      setDetailItem(null);
+      toast.success(message, { action: { label: 'Undo', onClick: () => saveBillPayment(explicitBillLinks(bill)) } });
+    };
+    return {
+      linked: billLinkIds(bill).map(id => transactions.find(tx => tx.id === id)).filter((tx): tx is Transaction => !!tx),
+      candidates,
+      onMatch: (txId: string) => changeLink(linkBillPayment(bill, txId, transactions, accounts, today), `Payment matched to ${bill.description}`),
+      onUnmatch: (txId: string) => changeLink(unlinkBillPayment(bill, txId, transactions, accounts, today), `Payment unlinked from ${bill.description}`),
+    };
+  })() : undefined;
+
   const handleSavePosted = (toSave: (Omit<Transaction, 'id'> & { id?: string })[], toDelete: string[]) => {
     if (!posting) return;
-    saveTransaction(posting.series ? toSave.map(tx => ({ ...tx, recurringSourceId: posting.sourceId })) : toSave, toDelete);
+    const withIds = toSave.map(tx => ({ ...tx, id: tx.id || `txn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }));
+    saveTransaction(posting.series ? withIds.map(tx => ({ ...tx, recurringSourceId: posting.sourceId, recurringOccurrenceDate: posting.originalDate })) : withIds, toDelete);
     if (posting.series) {
-      saveRecurringTransaction({ ...posting.series, nextDueDate: nextDueAfterPosting(posting, occurrences) });
-    } else if (posting.bill) {
-      saveBillPayment({ ...posting.bill, status: 'paid', accountId: toSave[0].accountId, dueDate: toSave[0].date });
+      // A part payment stays linked to this occurrence and leaves the rest open, instead of skipping to the next date.
+      if (withIds[0] && coversOccurrence(posting, withIds[0].amount)) saveRecurringTransaction({ ...posting.series, nextDueDate: nextDueAfterPosting(posting, occurrences) });
+    } else if (posting.bill && withIds[0]) {
+      const primary = withIds[0];
+      // A part-paid bill keeps its earlier payments: this one is added, not swapped in (P2-03).
+      const earlier = posting.bill.status === 'partial' ? billLinkIds(posting.bill) : [];
+      const postedAmt = round2(safeAdd(Math.abs(primary.amount), earlier.length ? posting.bill.paidAmount ?? 0 : 0));
+      const billFullAmt = Math.abs(posting.bill.amount);
+      const isPartial = postedAmt > 0.005 && postedAmt < billFullAmt - 0.01;
+      const links = [...earlier, primary.id];
+      const { linkedTransactionIds: _previous, ...bill } = posting.bill;
+      saveBillPayment({
+        ...bill,
+        status: isPartial ? 'partial' : 'paid',
+        paidAmount: isPartial ? postedAmt : undefined,
+        accountId: primary.accountId,
+        dueDate: earlier.length ? posting.bill.dueDate : primary.date,
+        resolvedDate: isPartial ? undefined : primary.date,
+        linkedTransactionId: links[0],
+        ...(links.length > 1 ? { linkedTransactionIds: links.slice(1) } : {}),
+      });
     }
     setPosting(null);
   };
@@ -263,12 +488,14 @@ const SchedulePage: React.FC = () => {
   };
 
   const resumeSeries = (rt: RecurringTransaction) => {
-    saveRecurringTransaction(resumeService(rt, today));
-    toast.success(`${rt.merchant || rt.description} is back on`);
+    saveSeriesEdit(resumeService(rt, today), null, () => toast.success(`${rt.merchant || rt.description} is back on`));
   };
 
   const seriesMenu = (row: SeriesRow) => [
-    { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => { setEditingSeries(row.series); setFormMode('recurring'); } },
+    { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => {
+      setEditingSeries(row.series);
+      setFormMode('recurring');
+    } },
     row.series.pausedAt
       ? { id: 'resume', label: 'Resume', icon: 'play', onAction: () => resumeSeries(row.series) }
       : { id: 'pause', label: 'Pause', icon: 'pause', onAction: () => pauseSeries(row.series) },
@@ -284,19 +511,69 @@ const SchedulePage: React.FC = () => {
     <section aria-label={longDay(selected)} className="surface-card min-w-0 rounded-[var(--radius-xl)] p-5">
       {selected === todayStr && <p className="type-label text-primary">Today</p>}
       <h2 className="type-card-title text-ink">{longDay(selected)}</h2>
-      {selectedDay && <FlowTotal day={selectedDay} />}
+      {selectedDay && (
+        <div>
+          {forecastAccounts.length > 0 && (
+            <p className="type-caption text-muted">Scheduled across all accounts</p>
+          )}
+          <FlowTotal day={selectedDay} />
+        </div>
+      )}
+      {selectedProjection && forecastAccounts.length > 0 && (
+        <dl className="mt-2 grid grid-cols-2 gap-2 rounded-[var(--radius-md)] bg-inset p-3" aria-label={`Cash in ${forecastAccounts.length} selected ${forecastAccounts.length === 1 ? 'account' : 'accounts'}`}>
+          <div><dt className="type-caption text-muted">Opening cash</dt><dd className="type-body-strong text-ink"><Amount value={selectedProjection.opening} currency={getMainCurrency()} /></dd></div>
+          <div><dt className="type-caption text-muted">Closing cash</dt><dd className={cn('type-body-strong', selectedProjection.closing < 0 ? 'text-money-out' : 'text-ink')}><Amount value={selectedProjection.closing} currency={getMainCurrency()} /></dd></div>
+          <div><dt className="type-caption text-muted">Cash in</dt><dd className="type-body text-ink"><Amount value={selectedProjection.in} currency={getMainCurrency()} /></dd></div>
+          <div><dt className="type-caption text-muted">Cash out</dt><dd className="type-body text-ink"><Amount value={selectedProjection.out} currency={getMainCurrency()} /></dd></div>
+          {selectedProjection.moved > 0 && <div className="col-span-2"><dt className="type-caption text-muted">Moved between these accounts</dt><dd className="type-body text-ink"><Amount value={selectedProjection.moved} currency={getMainCurrency()} /></dd></div>}
+        </dl>
+      )}
       {selectedDay?.items.length ? (
         <ul className="mt-2 divide-y divide-line">
-          {selectedDay.items.map(item => <OccurrenceRow key={item.key} occurrence={item} accountName={accountName} isCompact {...actions} />)}
+          {selectedDay.items.map(item => <OccurrenceRow key={item.key} occurrence={item} accountName={accountName} transactionDate={transactionDate} isCompact {...actions} />)}
         </ul>
       ) : (
         <p className="type-body mt-2 text-muted">Nothing planned.</p>
       )}
-      {(goalDays.get(selected) ?? []).map(name => <p key={name} className="type-body mt-2 flex items-center gap-2 text-ink"><Badge tone="neutral">Goal</Badge>{name}</p>)}
+      {selectedProjection?.extra.length ? (
+        <ul className="mt-2 divide-y divide-line">
+          {selectedProjection.extra.map(event => (
+            <li key={event.key} className="type-body flex items-center justify-between gap-2 py-2 text-ink">
+              <span className="flex min-w-0 items-center gap-2"><Badge tone="neutral">{event.kind === 'goal' ? 'Goal' : 'Booked'}</Badge>
+                {event.kind === 'goal' ? <button type="button" className="min-w-0 cursor-pointer truncate text-left hover:underline" onClick={() => setGoalDetail(event)}>{event.description}</button> : <span className="truncate">{event.description}</span>}</span>
+              <Amount value={event.native.amount} currency={event.native.currency} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {selected === todayStr && !!projection.overdueGoals?.length && (
+        <div className="mt-4 border-t border-line pt-3">
+          <h3 className="type-label text-ink">Overdue goals</h3>
+          {projection.overdueGoals.map(event => (
+            <Button key={event.key} variant="ghost" onPress={() => setGoalDetail(event)}>{event.description}</Button>
+          ))}
+        </div>
+      )}
+      {selectedActuals && (selectedActuals.booked.length > 0 || selectedActuals.pending.length > 0) && (
+        <div className="mt-3 border-t border-line pt-3">
+          <h3 className="type-label text-ink">In the ledger</h3>
+          <ul className="divide-y divide-line">
+            {[...selectedActuals.booked.map(tx => ({ tx, isPending: false })), ...selectedActuals.pending.map(tx => ({ tx, isPending: true }))].map(({ tx, isPending }) => (
+              <li key={tx.id} className="type-body flex items-center justify-between gap-2 py-2 text-ink">
+                <span className="flex min-w-0 items-center gap-2">
+                  <Badge tone={isPending ? 'attention' : 'neutral'}>{isPending ? 'Pending' : 'Booked'}</Badge>
+                  <span className="truncate">{tx.merchant || tx.description}</span>
+                </span>
+                <Amount value={tx.amount} currency={tx.currency} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {selected === todayStr && overdue.length > 0 && (
         <div className="mt-3 border-t border-line pt-3">
           <h3 className="type-label flex items-center gap-2 text-ink">Overdue <Badge tone="attention">{overdue.length}</Badge></h3>
-          <ul className="divide-y divide-line">{overdue.map(item => <OccurrenceRow key={item.key} occurrence={item} accountName={accountName} showDate isCompact {...actions} />)}</ul>
+          <ul className="divide-y divide-line">{overdue.map(item => <OccurrenceRow key={item.key} occurrence={item} accountName={accountName} transactionDate={transactionDate} showDate isCompact {...actions} />)}</ul>
         </div>
       )}
       <Button className="mt-3 w-full" variant="secondary" icon="add-01" onPress={() => openForm('recurring', selected)}>Add to this day</Button>
@@ -309,14 +586,16 @@ const SchedulePage: React.FC = () => {
         title="Calendar"
         stats={pageStats}
         actions={
-          <Menu
-            title="Add"
-            trigger={<Button icon="add-01">Add</Button>}
-            items={[
-              { id: 'recurring', label: 'Recurring item', icon: 'repeat-one-01', onAction: () => openForm('recurring') },
-              { id: 'one-time', label: 'One-time bill', icon: 'receipt', onAction: () => openForm('one-time') },
-            ]}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Menu
+              title="Add"
+              trigger={<Button icon="add-01">Add</Button>}
+              items={[
+                { id: 'recurring', label: 'Recurring item', icon: 'repeat-one-01', onAction: () => openForm('recurring') },
+                { id: 'one-time', label: 'One-time bill', icon: 'receipt', onAction: () => openForm('one-time') },
+              ]}
+            />
+          </div>
         }
       />
 
@@ -371,7 +650,23 @@ const SchedulePage: React.FC = () => {
 
       {tab === 'calendar' && (
         <>
-          <DayBars days={days} yearDays={yearDays} onSelect={date => { setSelected(date); const d = parseLocalDate(date); setMonth({ year: d.getFullYear(), month: d.getMonth() }); }} />
+          <div className="flex flex-wrap items-start gap-3">
+          <TextInput className="w-52 max-sm:w-full" label="Find" placeholder="Item, category, account" value={search} onChange={setSearch} />
+          <Select className="w-44 max-sm:w-full" label="Show" options={STATUS_LAYERS} value={statusLayer} onChange={id => setStatusLayer(id as StatusLayer)} />
+          <Select className="w-44 max-sm:w-full" label="Source" options={SOURCE_OPTIONS} value={sourceFilter} onChange={setSourceFilter} />
+          <MultiSelect
+            className="w-64 max-sm:w-full"
+            label="Balances for"
+            help="Opening and closing cash use these accounts. Every scheduled item still shows."
+            options={sortAccountsByType(accounts.filter(account => account.status !== 'closed')).map(account => ({ id: account.id, label: account.name, description: account.type, group: account.type }))}
+            value={scopeIds}
+            onChange={setScopeIds}
+            placeholder="Choose accounts"
+          />
+          <Button className="mt-7 max-sm:mt-0" variant="secondary" onPress={() => setShowCalendarFeed(true)}>Private calendar feed</Button>
+          <Switch className="mt-7 max-sm:mt-0" isSelected={showActuals} onChange={setShowActuals}>Booked and pending</Switch>
+          </div>
+          {yearDays.length > 0 && <DayBars days={yearDays.slice(0, 30)} yearDays={yearDays} onSelect={date => { setSelected(date); const d = parseLocalDate(date); setMonth({ year: d.getFullYear(), month: d.getMonth() }); }} />}
           {isPhone ? (
             <>
               <CalendarWeek
@@ -385,19 +680,42 @@ const SchedulePage: React.FC = () => {
             </>
           ) : (
             <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-              <CalendarMonth
-                label={new Date(month.year, month.month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
-                days={grid}
-                today={todayStr}
-                selected={selected}
-                goals={goalDays}
-                onSelect={setSelected}
-                onMonth={offset => setMonth(current => {
-                  const next = new Date(current.year, current.month + offset, 1);
-                  return { year: next.getFullYear(), month: next.getMonth() };
-                })}
-                onToday={() => { setMonth({ year: today.getFullYear(), month: today.getMonth() }); setSelected(todayStr); }}
-              />
+              <div className="min-w-0 space-y-3">
+                <SegmentedControl items={CALENDAR_VIEWS} activeId={calendarView} onChange={id => setCalendarView(id as 'month' | 'week')} />
+                {calendarView === 'month' ? (
+                  <CalendarMonth
+                    label={new Date(month.year, month.month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+                    days={grid}
+                    today={todayStr}
+                    selected={selected}
+                    goals={goalDays}
+                    actuals={gridActuals}
+                    onSelect={setSelected}
+                    onMonth={offset => setMonth(current => {
+                      const next = new Date(current.year, current.month + offset, 1);
+                      return { year: next.getFullYear(), month: next.getMonth() };
+                    })}
+                    onToday={() => { setMonth({ year: today.getFullYear(), month: today.getMonth() }); setSelected(todayStr); }}
+                  />
+                ) : (
+                  <CalendarMonth
+                    unit="week"
+                    label={`Week of ${parseLocalDate(week[0]?.date ?? selected).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`}
+                    days={week}
+                    today={todayStr}
+                    selected={selected}
+                    goals={goalDays}
+                    actuals={weekActuals}
+                    onSelect={setSelected}
+                    onMonth={offset => {
+                      const next = addDays(parseLocalDate(selected), offset * 7);
+                      setSelected(iso(next));
+                      setMonth({ year: next.getFullYear(), month: next.getMonth() });
+                    }}
+                    onToday={() => { setMonth({ year: today.getFullYear(), month: today.getMonth() }); setSelected(todayStr); }}
+                  />
+                )}
+              </div>
               <div className="self-start">{dayPanel}</div>
             </div>
           )}
@@ -461,6 +779,7 @@ const SchedulePage: React.FC = () => {
                         key={item.key}
                         occurrence={item}
                         accountName={accountName}
+                        transactionDate={transactionDate}
                         showDate
                         {...actions}
                       />
@@ -600,6 +919,118 @@ const SchedulePage: React.FC = () => {
         </div>
       )}
 
+      {tab === 'commitments' && (
+        <section aria-label="Commitments register" className="surface-card space-y-5 rounded-[var(--radius-xl)] p-5 max-md:p-4">
+          <div>
+            <h2 className="type-card-title text-ink">Commitments register</h2>
+            <p className="type-caption text-muted">Older items stay available for review outside the cash forecast. Each recurring series shows its oldest unresolved item in that group.</p>
+          </div>
+          {(commitments.some(group => group.items.length > 0) || undatedCommitments.length > 0) && (
+            <TextInput className="max-w-md" label="Search commitments" value={commitmentSearch} onChange={value => {
+              setCommitmentSearch(value);
+              setCommitmentLimits({});
+            }} />
+          )}
+          {visibleCommitments.every(group => !group.rows.length) && !visibleUndated.length && (
+            <EmptyState icon="calendar-03"
+              title={commitmentSearch.trim() ? 'No matching commitments' : 'No open commitments'}
+              description={commitmentSearch.trim() ? 'Try another name, account or date.' : 'Open bills and scheduled payments appear here.'}
+            />
+          )}
+          {visibleUndated.length > 0 && (
+            <div>
+              <h3 className="type-body-strong text-ink">No expected date</h3>
+              <p className="type-caption text-muted">Recorded amounts without a usable date.</p>
+              <ul className="divide-y divide-line">
+                {visibleUndated.slice(0, commitmentLimits.undated ?? COMMITMENT_ROWS).map(({ bill, amount, occurrence }) => (
+                  <li key={bill.id} className="flex items-center justify-between gap-2 py-2">
+                    <div className="min-w-0">
+                      <p className="type-body-strong text-ink">{bill.description}</p>
+                      <p className="type-caption text-muted">{accountName(occurrence.accountId) ?? 'No account assigned'}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Amount value={-amount} currency={bill.currency} />
+                      <Button variant="ghost" size="sm" onPress={() => setOverrideItem(occurrence)}>Adjust in forecast</Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {visibleUndated.length > (commitmentLimits.undated ?? COMMITMENT_ROWS) && (
+                <Button variant="secondary" size="sm" onPress={() => setCommitmentLimits(current => ({
+                  ...current, undated: (current.undated ?? COMMITMENT_ROWS) + COMMITMENT_ROWS,
+                }))}>Show more undated commitments</Button>
+              )}
+            </div>
+          )}
+          {visibleCommitments.filter(group => group.rows.length > 0).map(group => (
+            <div key={group.id}>
+              <h3 className="type-body-strong text-ink">{group.label}</h3>
+              <ul className="divide-y divide-line">
+                {group.rows.map(({ occurrence, ageDays, exposureOnly }) => (
+                  <li key={occurrence.key} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+                    <div className="min-w-0">
+                      <Button variant="ghost" size="sm" onPress={() => setDetailItem(occurrence)}>{occurrence.description}</Button>
+                      <p className="type-caption text-muted">
+                        {occurrence.invoiceId ? 'Issued invoice' : SOURCE_LABEL[occurrence.source]}
+                        {occurrence.date ? ` · Expected ${shortDay(occurrence.date)}` : (occurrence.override?.date || occurrence.sourceValues?.date) ? ' · Receiving account needed' : ' · No expected date'}
+                        {ageDays > 0 && ` · ${ageDays} ${ageDays === 1 ? 'day' : 'days'} past expected`}
+                        {exposureOnly && ' · Review only'}
+                        {occurrence.bill?.currencyUnverified && ' · Unverified currency'}
+                      </p>
+                    </div>
+                    <Amount value={occurrence.flow === 'out' ? -occurrence.amount : occurrence.amount} currency={occurrence.currency} />
+                  </li>
+                ))}
+              </ul>
+              {group.remaining > 0 && (
+                <Button variant="secondary" size="sm" onPress={() => setCommitmentLimits(current => ({
+                  ...current, [group.id]: (current[group.id] ?? COMMITMENT_ROWS) + COMMITMENT_ROWS,
+                }))}>Show more ({group.remaining} remaining)</Button>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
+      {tab === 'commitments' && incomePatterns.length > 0 && (
+        <section aria-label="Possible recurring income" className="surface-card space-y-3 rounded-[var(--radius-xl)] p-5 max-md:p-4">
+          <div>
+            <h2 className="type-card-title text-ink">Possible recurring income</h2>
+            <p className="type-caption text-muted">Review the last three booked payments. These patterns are for reference and have no cash forecast impact.</p>
+          </div>
+          <ul className="divide-y divide-line">
+            {incomePatterns.map(pattern => (
+              <li key={pattern.id}>
+                <details className="py-2">
+                  <summary className="min-h-11 cursor-pointer py-2 type-body-strong text-ink">
+                    {pattern.description} · {accountName(pattern.accountId)} · {{ weekly: 'Weekly', biweekly: 'Every two weeks', monthly: 'Monthly' }[pattern.cadence]}
+                    {' · '}<Amount value={pattern.amountLow} currency={pattern.currency} />
+                    {pattern.amountHigh !== pattern.amountLow && <>–<Amount value={pattern.amountHigh} currency={pattern.currency} /></>}
+                  </summary>
+                  <ul className="pb-2 pl-4">
+                    {pattern.payments.map(payment => (
+                      <li key={payment.id} className="flex items-center justify-between gap-2 py-1 type-caption text-muted">
+                        {shortDay(payment.date.slice(0, 10))} · {payment.description}
+                        <Amount value={payment.amount} currency={payment.currency} />
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {tab === 'archive' && (
+        <ForecastChangesList
+          overrides={recurringTransactionOverrides}
+          sourceOf={id => sourceNames.get(id)}
+          onRestore={restoreOverride}
+          onForget={o => deleteRecurringOverride(o.recurringTransactionId, o.originalDate)}
+        />
+      )}
+
       {tab === 'archive' && (
         <section aria-label="Archive" className="surface-card rounded-[var(--radius-xl)] p-5 max-md:p-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
@@ -623,21 +1054,25 @@ const SchedulePage: React.FC = () => {
               </Button>
             )}
           </div>
-          {expiredBills.length === 0 ? (
+          {expiredBills.length > 0 && (
+            <TextInput className="mt-4 max-w-md" label="Search archived bills" value={archiveSearch} onChange={setArchiveSearch} />
+          )}
+          {visibleArchivedBills.length === 0 ? (
             <EmptyState
               icon="archive-01"
-              title="Archive is clear"
-              description="One-time bills that expire or get archived will be kept here for reference."
+              title={expiredBills.length ? 'No matching archived bills' : 'Archive is clear'}
+              description={expiredBills.length ? 'Try another name, account, date or status.' : 'One-time bills that expire or get archived will be kept here for reference.'}
             />
           ) : (
             <ul className="mt-3 divide-y divide-line">
-              {expiredBills.map(bill => (
+              {visibleArchivedBills.map(bill => (
                 <li key={bill.id} className="group -mx-2 flex min-h-14 flex-wrap items-center gap-3 rounded-[var(--radius-md)] px-2 py-2.5 transition-colors hover:bg-inset/30">
                   <MerchantLogo name={bill.description} size={36} className="shrink-0" />
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-[1_1_10rem]">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="type-body-strong truncate text-ink">{bill.description}</p>
-                      <Badge tone="neutral">Archived</Badge>
+                      <Badge tone="neutral">{bill.status === 'withheld' ? 'Withheld' : bill.status === 'cancelled' ? 'Cancelled' : bill.status === 'waived' ? 'Waived' : 'Archived'}</Badge>
+                      {bill.currencyUnverified && <Badge tone="attention">Unverified currency</Badge>}
                     </div>
                     {(() => {
                       const billAccount = accounts.find(a => a.id === bill.accountId);
@@ -691,11 +1126,7 @@ const SchedulePage: React.FC = () => {
       {formMode && (
         <RecurringTransactionModal
           onClose={() => { setFormMode(null); setEditingSeries(null); setPendingEndedSeries(null); setEditingBill(null); }}
-          onSave={data => {
-            if (pendingEndedSeries) saveRecurringTransaction(pendingEndedSeries);
-            saveRecurringTransaction(data);
-            setPendingEndedSeries(null);
-          }}
+          onSave={data => saveSeriesEdit(data, pendingEndedSeries)}
           onSaveBill={data => {
             saveBillPayment(data);
             setPendingEndedSeries(null);
@@ -707,6 +1138,12 @@ const SchedulePage: React.FC = () => {
           billToEdit={editingBill}
           initialMode={formMode}
           initialDate={formDate}
+          previewSeries={editingSeries && forecastAccounts.length ? draft => previewSeriesEdit(
+            recurringTransactions, draft, pendingEndedSeries, projection, recurring => forecastFromData(
+              { recurring, overrides: recurringTransactionOverrides, bills: allBills, invoices, accounts, transactions, loanPaymentOverrides },
+              forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
+            ),
+          ) : undefined}
         />
       )}
 
@@ -716,17 +1153,55 @@ const SchedulePage: React.FC = () => {
           onClose={() => setEditChoice(null)}
           onEditSingle={() => { setOverrideItem(editChoice); setEditChoice(null); }}
           onEditFuture={editFuture}
-          onEditSeries={() => { setEditingSeries(editChoice.series ?? null); setFormMode('recurring'); setEditChoice(null); }}
+          counts={recurrenceScopeCounts(projection.events, editChoice)}
+          onEditSeries={() => {
+            setEditingSeries(editChoice.series ?? null);
+            setFormMode('recurring');
+            setEditChoice(null);
+          }}
+        />
+      )}
+
+      {showCalendarFeed && <CalendarFeedDialog
+        dates={calendarFeedDates(projection.events, todayStr, iso(addDays(today, HORIZON_DAYS - 1)))}
+        accountNames={forecastAccounts.map(account => account.name)}
+        onClose={() => setShowCalendarFeed(false)}
+      />}
+
+      {reviewDialog}
+
+      {goalDetail && <GoalEventDetailSheet event={goalDetail} accountName={accountName} onClose={() => setGoalDetail(null)} onAdjust={occurrence => { setGoalDetail(null); setOverrideItem(occurrence); }} />}
+
+      {detailItem && (
+        <EventDetailSheet
+          occurrence={detailItem}
+          accountName={accountName}
+          transactionDate={transactionDate}
+          balanceAfter={detailProjectionEvent?.balanceAfter}
+          fx={detailProjectionEvent?.fx}
+          onClose={() => setDetailItem(null)}
+          onAdjust={o => { setDetailItem(null); setOverrideItem(o); }}
+          onEditSource={o => {
+            setDetailItem(null);
+            actions.onEdit(o);
+          }}
+          onPost={occurrences.some(item => item.key === detailItem.key) ? o => { setDetailItem(null); setPosting(o); } : undefined}
+          payments={invoiceTermPayments ?? detailPayments}
         />
       )}
 
       {overrideItem && (
         <RecurringOverrideModal
-          item={scheduledItemOf(overrideItem, accountName(overrideItem.accountId) ?? '')}
+          occurrence={overrideItem}
+          accounts={accounts}
           recurringTransactionOverrides={recurringTransactionOverrides}
           onClose={() => setOverrideItem(null)}
           onSave={saveRecurringOverride}
           onDelete={deleteRecurringOverride}
+          preview={draft => projectionImpact(projection, forecastFromData(
+            { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
+            forecastAccounts, financialGoals, activeGoalIds, today, rangeEnd, convert,
+          ))}
         />
       )}
 

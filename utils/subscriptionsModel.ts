@@ -1,22 +1,30 @@
-import type { Currency, Membership, RecurrenceFrequency, RecurringTransaction, Transaction } from '../types';
+import type { Account, Currency, Membership, RecurrenceFrequency, RecurringTransaction, RecurringTransactionOverride, Transaction } from '../types';
 import { advanceRecurrenceDate, convertCurrency, parseLocalDate, round2, safeAdd, toLocalISOString } from '../utils';
-import { addDays, iso, monthlyEquivalent, nextDates, type Converter } from './scheduleModel';
+import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
+import { addDays, buildOccurrences, isOpen, iso, monthlyEquivalent, type Converter, type Occurrence } from './scheduleModel';
 
 /*
  * Subscriptions model: spotting subscriptions in your transactions, and the figures on the page.
  * Pure, and tested in tests/unit/subscriptionsModel.test.ts.
  */
 
+const calendarDayIndex = (dateStr: string): number => {
+  const d = parseLocalDate(dateStr.slice(0, 10));
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+};
+
 export interface DetectedSubscription {
-  key: string; // Normalized name
+  key: string; // Identity-scoped candidate key (prevents one service dismissal from hiding sibling services)
   merchant: string;
   amount: number;
   frequency: RecurrenceFrequency;
+  frequencyInterval?: number;
   confidence: 'high' | 'medium';
   averageDay: number;
   lastDate: string;
   occurrences: number;
   accountId: string;
+  accountChangedFrom?: string;
   currency: Currency;
 }
 
@@ -43,162 +51,203 @@ export const normalizeString = (str: string) => {
     return clean.trim();
 };
 
-const calculateFrequency = (intervals: number[]): RecurrenceFrequency | null => {
-    if (intervals.length === 0) return null;
-    
-    const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
-    // Standard deviation to ensure consistency
-    const variance = intervals.reduce((a, b) => a + Math.pow(b - avg, 2), 0) / intervals.length;
-    const stdDev = Math.sqrt(variance);
+interface DetectedCadence {
+  frequency: RecurrenceFrequency;
+  frequencyInterval: number;
+  expectedCycleDays: number;
+  timingToleranceDays: number;
+}
 
-    // Set variable tolerances based on subscription frequency average interval (in days)
-    // - Daily: avg ~1 day, max stdDev = 0.5
-    // - Weekly: avg ~7 days, max stdDev = 2.5 (allows 1-2 days weekend shifts)
-    // - Biweekly: avg ~14 days, max stdDev = 3.5 (allows weekend shifts)
-    // - Monthly: avg ~30 days, max stdDev = 6.0 (allows variable month lengths + weekends)
-    // - Yearly: avg ~365 days, max stdDev = 15.0
-    let maxStdDev = 5;
-    if (avg >= 0.8 && avg <= 1.5) maxStdDev = 0.5;
-    else if (avg >= 5 && avg <= 9) maxStdDev = 2.5;
-    else if (avg >= 12 && avg <= 16) maxStdDev = 3.5;
-    else if (avg >= 25 && avg <= 35) maxStdDev = 6.0;
-    else if (avg >= 350 && avg <= 380) maxStdDev = 15.0;
+const calculateFrequency = (intervals: number[]): DetectedCadence | null => {
+  if (intervals.length === 0) return null;
 
-    if (stdDev > maxStdDev) return null;
+  const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+  const variance = intervals.reduce((a, b) => a + Math.pow(b - avg, 2), 0) / intervals.length;
+  const stdDev = Math.sqrt(variance);
 
-    if (avg >= 0.8 && avg <= 1.5) return 'daily';
-    if (avg >= 5.5 && avg <= 8.5) return 'weekly';
-    if (avg >= 12 && avg <= 16) return 'biweekly';
-    if (avg >= 25 && avg <= 35) return 'monthly';
-    if (avg >= 350 && avg <= 380) return 'yearly';
-    
-    return null;
+  if (avg >= 0.8 && avg <= 1.5 && stdDev <= 0.5) {
+    return { frequency: 'daily', frequencyInterval: 1, expectedCycleDays: 1, timingToleranceDays: 0.5 };
+  }
+  if (avg >= 5.5 && avg <= 8.5 && stdDev <= 2.5) {
+    return { frequency: 'weekly', frequencyInterval: 1, expectedCycleDays: 7, timingToleranceDays: 1.0 };
+  }
+  if (avg >= 12 && avg <= 16 && stdDev <= 3.5) {
+    return { frequency: 'biweekly', frequencyInterval: 1, expectedCycleDays: 14, timingToleranceDays: 2.0 };
+  }
+  if (avg >= 25 && avg <= 35 && stdDev <= 6.0) {
+    return { frequency: 'monthly', frequencyInterval: 1, expectedCycleDays: 30, timingToleranceDays: 3.0 };
+  }
+  if (avg >= 56 && avg <= 66 && stdDev <= 6.0) {
+    return { frequency: 'monthly', frequencyInterval: 2, expectedCycleDays: 60, timingToleranceDays: 5.0 };
+  }
+  if (avg >= 84 && avg <= 97 && stdDev <= 9.0) {
+    return { frequency: 'monthly', frequencyInterval: 3, expectedCycleDays: 91, timingToleranceDays: 7.0 };
+  }
+  if (avg >= 175 && avg <= 190 && stdDev <= 12.0) {
+    return { frequency: 'monthly', frequencyInterval: 6, expectedCycleDays: 182, timingToleranceDays: 10.0 };
+  }
+  if (avg >= 350 && avg <= 380 && stdDev <= 15.0) {
+    return { frequency: 'yearly', frequencyInterval: 1, expectedCycleDays: 365, timingToleranceDays: 12.0 };
+  }
+  return null;
 };
 
-/** Finds repeating payments that aren't tracked or ignored yet (SUB-02). */
-export const detectSubscriptions = (transactions: Transaction[], recurring: RecurringTransaction[], ignored: string[], today: Date): DetectedSubscription[] => {
-  const groups: Record<string, Transaction[]> = {};
-  const expenseTransactions = transactions.filter(t => t.type === 'expense' && !t.transferId && !t.isBalanceAdjustment && !t.isSplitParent && !t.isCombinedParent);
+const serviceBaseKey = (tx: Pick<Transaction, 'merchant' | 'description'>): string => {
+  const raw = (tx.merchant || tx.description || '').trim();
+  const stripped = normalizeString(raw);
+  // Keep merchant discriminator when stripping gateway/bill prefixes leaves too short a token (e.g. "APPLE BILL TV" -> "applebilltv").
+  if (stripped.length >= 3 && !/^apple\s+bill\s+\S{1,4}$/i.test(raw)) return stripped;
+  const compact = raw.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24);
+  if (compact.length >= 3) return compact;
+  return (tx.description || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24);
+};
 
-  // Group by normalized merchant/description
-  expenseTransactions.forEach(tx => {
-      const targetStr = tx.merchant || tx.description;
-      let key = normalizeString(targetStr);
-      if (key.length < 3) {
-          // Fallback to simpler normalization of description if it was too aggressively cleaned
-          key = tx.description.toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, 12);
+/** Splits a merchant bucket into distinct price/currency/cadence clusters so sibling plans are never merged (PLN-18 / A58). */
+const splitMerchantClusters = (txs: Transaction[]): Transaction[][] => {
+  const byCurrency = new Map<string, Transaction[]>();
+  for (const tx of txs) {
+    const c = tx.currency || 'EUR';
+    byCurrency.set(c, [...(byCurrency.get(c) ?? []), tx]);
+  }
+  const clusters: Transaction[][] = [];
+  for (const group of byCurrency.values()) {
+    const sorted = [...group].sort((a, b) => Math.abs(a.amount) - Math.abs(b.amount));
+    let bucket: Transaction[] = [];
+    let anchor = 0;
+    for (const tx of sorted) {
+      const mag = Math.abs(tx.amount);
+      if (!bucket.length) {
+        bucket = [tx];
+        anchor = mag;
+      } else if (anchor > 0 && Math.abs(mag - anchor) / anchor <= 0.25) {
+        bucket.push(tx);
+      } else {
+        clusters.push(bucket);
+        bucket = [tx];
+        anchor = mag;
       }
-      if (key.length >= 3) {
-          if (!groups[key]) groups[key] = [];
-          groups[key].push(tx);
-      }
-  });
+    }
+    if (bucket.length) clusters.push(bucket);
+  }
+  return clusters;
+};
+
+/** Finds repeating settled payments that aren't tracked or ignored yet (SUB-02, P4-06, A58-A60). */
+export const detectSubscriptions = (transactions: Transaction[], recurring: RecurringTransaction[], ignored: string[], today: Date): DetectedSubscription[] => {
+  const todayStr = iso(today);
+  const splitParents = collectSplitParentIds(transactions);
+  const reversed = collectReversedTransactionIds(transactions);
+  const settledExpenses = transactions.filter(t =>
+    t.type === 'expense'
+    && t.date.slice(0, 10) <= todayStr
+    && !t.isPending
+    && !t.isReversed
+    && !reversed.has(t.id)
+    && !t.transferId
+    && !t.isBalanceAdjustment
+    && !t.isMarketAdjustment
+    && !isRestatedForBalance(t, splitParents)
+  );
+
+  const groups = new Map<string, Transaction[]>();
+  for (const tx of settledExpenses) {
+    const base = serviceBaseKey(tx);
+    if (base.length < 3) continue;
+    groups.set(base, [...(groups.get(base) ?? []), tx]);
+  }
 
   const candidates: DetectedSubscription[] = [];
 
-  Object.entries(groups).forEach(([key, groupTxs]) => {
-      // Need at least 2 occurrences to detect a pattern
-      if (groupTxs.length < 2) return;
+  for (const [baseKey, merchantTxs] of groups) {
+    const subClusters = splitMerchantClusters(merchantTxs);
+    const hasSiblings = subClusters.length > 1;
 
-      // Check if already tracked or ignored
-      const isTracked = recurring.some(rt => {
-          const rtStr = rt.merchant || rt.description;
-          let rtKey = normalizeString(rtStr);
-          if (rtKey.length < 3) {
-              rtKey = rt.description.toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, 12);
-          }
-          return rtKey.includes(key) || key.includes(rtKey);
-      });
-      if (isTracked || ignored.includes(key)) return;
+    for (const rawCluster of subClusters) {
+      if (rawCluster.length < 2) continue;
 
-      // Sort by date ascending
-      groupTxs.sort((a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime());
-
-      // Calculate intervals
+      const groupTxs = [...rawCluster].sort((a, b) => a.date.localeCompare(b.date));
       const intervals: number[] = [];
-      let lastDate = parseLocalDate(groupTxs[0].date);
-      
       for (let i = 1; i < groupTxs.length; i++) {
-          const currentDate = parseLocalDate(groupTxs[i].date);
-          const diffTime = Math.abs(currentDate.getTime() - lastDate.getTime());
-          const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-          intervals.push(diffDays);
-          lastDate = currentDate;
+        intervals.push(calendarDayIndex(groupTxs[i].date) - calendarDayIndex(groupTxs[i - 1].date));
       }
-      
-      const frequency = calculateFrequency(intervals);
-      
-      if (frequency) {
-          const lastTx = groupTxs[groupTxs.length - 1];
-          const targetCurrency = (lastTx.currency || 'EUR') as Currency;
-          // Calculate amounts normalized to the latest transaction's currency
-          const amounts = groupTxs.map(t => {
-            const raw = Math.abs(t.amount);
-            return t.currency && t.currency !== targetCurrency ? convertCurrency(raw, t.currency, targetCurrency) : raw;
-          });
-          const totalAmount = amounts.reduce((sum, a) => sum + a, 0);
-          const avgAmount = totalAmount / amounts.length;
-          
-          // Amount consistency check: real subscriptions have predictable recurring pricing.
-          // Discard random shopping / variable spending clustered at the same merchant.
-          const minAmount = Math.min(...amounts);
-          const maxAmount = Math.max(...amounts);
-          const amountVariance = amounts.reduce((sum, a) => sum + Math.pow(a - avgAmount, 2), 0) / amounts.length;
-          const amountStdDev = Math.sqrt(amountVariance);
-          
-          // Allow up to 20% stdDev or <=25% max/min spread (for slight FX or tier adjustments)
-          const isAmountAcceptable = amountStdDev <= (avgAmount * 0.20) || ((maxAmount - minAmount) / (avgAmount || 1) <= 0.25);
-          if (!isAmountAcceptable && groupTxs.length > 2) return;
 
-          // Recency check: only detect actively ongoing subscriptions.
-          // If the service hasn't billed in > 2.5 cycles, it was likely cancelled/abandoned.
-          const lastTxDate = parseLocalDate(lastTx.date);
-          const daysSinceLast = Math.round((today.getTime() - lastTxDate.getTime()) / (1000 * 60 * 60 * 24));
-          
-          const maxDaysSinceLast = 
-              frequency === 'daily' ? 7 :
-              frequency === 'weekly' ? 21 :
-              frequency === 'biweekly' ? 35 :
-              frequency === 'monthly' ? 65 : 400;
+      const detectedCadence = calculateFrequency(intervals);
+      if (!detectedCadence) continue;
 
-          if (daysSinceLast > maxDaysSinceLast) return;
+      const { frequency, frequencyInterval, expectedCycleDays, timingToleranceDays } = detectedCadence;
+      const lastTx = groupTxs[groupTxs.length - 1];
+      const targetCurrency = (lastTx.currency || 'EUR') as Currency;
+      const amounts = groupTxs.map(t => {
+        const raw = Math.abs(t.amount);
+        return t.currency && t.currency !== targetCurrency ? convertCurrency(raw, t.currency, targetCurrency) : raw;
+      });
+      const avgAmount = amounts.reduce((sum, a) => sum + a, 0) / amounts.length;
+      const minAmount = Math.min(...amounts);
+      const maxAmount = Math.max(...amounts);
+      const amountVariance = amounts.reduce((sum, a) => sum + Math.pow(a - avgAmount, 2), 0) / amounts.length;
+      const amountStdDev = Math.sqrt(amountVariance);
 
-          const isAmountConsistent = amountStdDev <= (avgAmount * 0.06); // <=6% variation
-          const hasManyOccurrences = groupTxs.length >= 3;
-          
-          // Timing consistency check based on standard deviation of intervals
-          const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length;
-          const intervalVariance = intervals.reduce((a, b) => a + Math.pow(b - avgInterval, 2), 0) / intervals.length;
-          const intervalStdDev = Math.sqrt(intervalVariance);
-          const isTimingConsistent = intervalStdDev <= (frequency === 'weekly' ? 1.0 : frequency === 'biweekly' ? 2.0 : frequency === 'monthly' ? 3.0 : 7.0);
+      const isAmountAcceptable = amountStdDev <= avgAmount * 0.20 || ((maxAmount - minAmount) / (avgAmount || 1) <= 0.25);
+      if (!isAmountAcceptable && groupTxs.length > 2) continue;
 
-          const confidence = (isAmountConsistent && hasManyOccurrences && isTimingConsistent) ? 'high' : 'medium';
+      const daysSinceLast = calendarDayIndex(todayStr) - calendarDayIndex(lastTx.date);
+      const maxDaysSinceLast = Math.max(7, Math.round(expectedCycleDays * 2.5));
+      if (daysSinceLast > maxDaysSinceLast) continue;
 
-          // Use the latest transaction amount to reflect current subscription tier/pricing
-          const detectedAmount = Math.round(Math.abs(lastTx.amount) * 100) / 100;
+      const candidateKey = hasSiblings
+        ? `${baseKey}:${targetCurrency}:${round2(avgAmount)}:${frequency}x${frequencyInterval}`
+        : baseKey;
+      const isTracked = recurring.some(rt => {
+        const rtBase = serviceBaseKey(rt);
+        const nameMatch = rtBase === baseKey || (!hasSiblings && (rtBase.includes(baseKey) || baseKey.includes(rtBase)));
+        if (!nameMatch) return false;
+        if (!hasSiblings) return true;
+        const rtAmt = Math.abs(rt.amount);
+        return (rt.currency || 'EUR') === targetCurrency && rtAmt > 0 && Math.abs(rtAmt - avgAmount) / rtAmt <= 0.25;
+      });
+      const isDismissed = ignored.includes(candidateKey) || (!hasSiblings && ignored.includes(baseKey));
+      if (isTracked || isDismissed) continue;
 
-          candidates.push({
-              key,
-              merchant: lastTx.merchant || lastTx.description, // Use the most recent description
-              amount: detectedAmount,
-              frequency,
-              confidence,
-              averageDay: lastDate.getDate(),
-              lastDate: lastTx.date,
-              occurrences: groupTxs.length,
-              accountId: lastTx.accountId,
-              currency: lastTx.currency
-          });
-      }
-  });
+      const isAmountConsistent = amountStdDev <= avgAmount * 0.06;
+      const hasManyOccurrences = groupTxs.length >= 3;
+      const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+      const intervalVariance = intervals.reduce((a, b) => a + Math.pow(b - avgInterval, 2), 0) / intervals.length;
+      const intervalStdDev = Math.sqrt(intervalVariance);
+      const isTimingConsistent = intervalStdDev <= timingToleranceDays;
+      const confidence = isAmountConsistent && hasManyOccurrences && isTimingConsistent ? 'high' : 'medium';
+
+      const distinctAccounts = [...new Set(groupTxs.map(t => t.accountId).filter(Boolean))];
+      const accountChangedFrom = distinctAccounts.length > 1 && distinctAccounts[distinctAccounts.length - 1] === lastTx.accountId
+        ? distinctAccounts[distinctAccounts.length - 2]
+        : undefined;
+
+      candidates.push({
+        key: candidateKey,
+        merchant: lastTx.merchant || lastTx.description,
+        amount: round2(Math.abs(lastTx.amount)),
+        frequency,
+        ...(frequencyInterval > 1 ? { frequencyInterval } : {}),
+        confidence,
+        averageDay: parseLocalDate(lastTx.date).getDate(),
+        lastDate: lastTx.date,
+        occurrences: groupTxs.length,
+        accountId: lastTx.accountId,
+        ...(accountChangedFrom ? { accountChangedFrom } : {}),
+        currency: lastTx.currency || 'EUR',
+      });
+    }
+  }
+
   return candidates;
 };
 
 /** A found subscription as a draft series, due next on or after today. */
 export const seriesFromDetected = (candidate: DetectedSubscription, today: Date): Omit<RecurringTransaction, 'id'> => {
+  const interval = candidate.frequencyInterval ?? 1;
+  const anchor = parseLocalDate(candidate.lastDate).getDate();
   const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  let next = advanceRecurrenceDate(parseLocalDate(candidate.lastDate), candidate.frequency, 1, parseLocalDate(candidate.lastDate).getDate());
-  for (let i = 0; next < midnight && i < 36; i++) next = advanceRecurrenceDate(next, candidate.frequency, 1, parseLocalDate(candidate.lastDate).getDate());
+  let next = advanceRecurrenceDate(parseLocalDate(candidate.lastDate), candidate.frequency, interval, anchor);
+  for (let i = 0; next < midnight && i < 36; i++) next = advanceRecurrenceDate(next, candidate.frequency, interval, anchor);
   return {
     accountId: candidate.accountId,
     description: candidate.merchant,
@@ -208,7 +257,7 @@ export const seriesFromDetected = (candidate: DetectedSubscription, today: Date)
     category: 'Subscriptions',
     currency: candidate.currency || 'EUR',
     frequency: candidate.frequency,
-    frequencyInterval: 1,
+    frequencyInterval: interval,
     startDate: candidate.lastDate,
     nextDueDate: toLocalISOString(next),
     weekendAdjustment: 'after',
@@ -232,7 +281,7 @@ export const serviceStatus = (rt: Pick<RecurringTransaction, 'pausedAt' | 'endDa
   return rt.endDate && rt.endDate < iso(today) ? 'cancelled' : 'active';
 };
 
-/** Recurring payments you've added yourself, soonest first. */
+/** Recurring payments you've added yourself (excluding spending allowances), soonest first. */
 export const services = (recurring: RecurringTransaction[]) => recurring
   .filter(rt => rt.type === 'expense' && !rt.isSynthetic)
   .sort((a, b) => (a.nextDueDate < b.nextDueDate ? -1 : 1));
@@ -250,27 +299,239 @@ export const resumeService = (rt: RecurringTransaction, today: Date): RecurringT
 
 export const cancelService = (rt: RecurringTransaction, today: Date): RecurringTransaction => ({ ...rt, endDate: iso(addDays(today, -1)) });
 
-export interface ServiceTotals { monthly: number; yearly: number; count: number; dueSoon: number; renewing: number; renewingCount: number }
-
-export interface Renewal { service: RecurringTransaction; date: string; amount: number }
-
-/** Every payment in the next `days` days, soonest first (D-028). */
-export const renewals = (active: RecurringTransaction[], today: Date, convert: Converter, days = 30): Renewal[] => {
-  const end = iso(addDays(today, days));
-  return active
-    .flatMap(service => nextDates(service, today, 40).filter(date => date <= end).map(date => ({ service, date, amount: convert(Math.abs(service.amount), service.currency) })))
-    .sort((a, b) => (a.date < b.date ? -1 : 1));
+/**
+ * Ends future renewals on a prepaid or contracted subscription while preserving paid access end date
+ * without inventing an immediate refund or current-period savings (P4-07, A62).
+ */
+export const cancelServiceAtPeriodEnd = (
+  rt: RecurringTransaction,
+  today: Date,
+  options: { accessEndsOn?: string; endDate?: string; prepaidNonRefundable?: boolean; cancellationDeadline?: string } = {},
+): RecurringTransaction => {
+  const todayStr = iso(today);
+  const renewalBefore = rt.nextDueDate && rt.nextDueDate > todayStr
+    ? iso(addDays(parseLocalDate(rt.nextDueDate), -1))
+    : iso(addDays(today, -1));
+  const accessEndsOn = options.accessEndsOn || rt.subscriptionDetails?.accessEndsOn || (rt.nextDueDate > todayStr ? rt.nextDueDate : undefined);
+  return {
+    ...rt,
+    endDate: options.endDate ?? renewalBefore,
+    subscriptionDetails: {
+      ...(rt.subscriptionDetails ?? {}),
+      ...(accessEndsOn ? { accessEndsOn } : {}),
+      ...(options.cancellationDeadline ? { cancellationDeadline: options.cancellationDeadline } : {}),
+      prepaidNonRefundable: options.prepaidNonRefundable ?? rt.subscriptionDetails?.prepaidNonRefundable ?? true,
+    },
+  };
 };
 
-export const serviceTotals = (active: RecurringTransaction[], today: Date, convert: Converter): ServiceTotals => {
+export interface SubscriptionCashProjection {
+  monthlyEquivalent: number;
+  annualizedEquivalent: number;
+  charges30d: number;
+  charges90d: number;
+  charges365d: number;
+  count: number;
+}
+
+export const subscriptionCashProjection = (
+  active: RecurringTransaction[],
+  today: Date,
+  convert: Converter,
+  options: RenewalOptions = {},
+): SubscriptionCashProjection => {
+  const monthlyEquivalentTotal = round2(active.reduce((sum, rt) => safeAdd(sum, convert(monthlyEquivalent(rt), rt.currency)), 0));
+  const r30 = renewals(active, today, convert, 30, options).reduce((s, r) => safeAdd(s, r.amount), 0);
+  const r90 = renewals(active, today, convert, 90, options).reduce((s, r) => safeAdd(s, r.amount), 0);
+  const r365 = renewals(active, today, convert, 365, options).reduce((s, r) => safeAdd(s, r.amount), 0);
+  return {
+    monthlyEquivalent: monthlyEquivalentTotal,
+    annualizedEquivalent: round2(monthlyEquivalentTotal * 12),
+    charges30d: round2(r30),
+    charges90d: round2(r90),
+    charges365d: round2(r365),
+    count: active.length,
+  };
+};
+
+export interface SubscriptionAccountScopeRow {
+  accountId: string;
+  accountName: string;
+  currency: Currency;
+  serviceCount: number;
+  monthlyEquivalent: number;
+  charges30d: number;
+  charges365d: number;
+}
+
+export const subscriptionAccountSummary = (
+  active: RecurringTransaction[],
+  accounts: Account[],
+  today: Date,
+  convert: Converter,
+  options: RenewalOptions = {},
+): SubscriptionAccountScopeRow[] => {
+  const accMap = new Map(accounts.map(a => [a.id, a]));
+  const byAcc = new Map<string, RecurringTransaction[]>();
+  for (const rt of active) {
+    const id = rt.accountId || 'unassigned';
+    byAcc.set(id, [...(byAcc.get(id) ?? []), rt]);
+  }
+  return [...byAcc.entries()].map(([accountId, items]) => {
+    const proj = subscriptionCashProjection(items, today, convert, options);
+    const acc = accMap.get(accountId);
+    return {
+      accountId,
+      accountName: acc?.name ?? 'Unassigned',
+      currency: acc?.currency ?? 'EUR',
+      serviceCount: items.length,
+      monthlyEquivalent: proj.monthlyEquivalent,
+      charges30d: proj.charges30d,
+      charges365d: proj.charges365d,
+    };
+  }).sort((a, b) => b.monthlyEquivalent - a.monthlyEquivalent);
+};
+
+export type SubscriptionScenarioAction =
+  | { serviceId: string; kind: 'cancel'; prepaidNonRefundable?: boolean }
+  | { serviceId: string; kind: 'pause' }
+  | { serviceId: string; kind: 'downgrade'; newAmount: number }
+  | { serviceId: string; kind: 'frequency'; frequency: RecurrenceFrequency; frequencyInterval?: number; newAmount?: number };
+
+export interface SubscriptionScenarioComparison {
+  before: SubscriptionCashProjection;
+  after: SubscriptionCashProjection;
+  datedCashSaved30d: number;
+  datedCashSaved90d: number;
+  datedCashSaved365d: number;
+  monthlyEquivalentDelta: number;
+  prepaidNoticeCount: number;
+}
+
+/**
+ * Pure isolated scenario comparison (cancel / pause / downgrade / frequency) respecting
+ * prepaid access and dated renewal timing (P4-08, A62). Never mutates series or external state.
+ */
+export const simulateSubscriptionScenario = (
+  active: RecurringTransaction[],
+  today: Date,
+  convert: Converter,
+  actions: readonly SubscriptionScenarioAction[],
+  options: RenewalOptions = {},
+): SubscriptionScenarioComparison => {
+  const before = subscriptionCashProjection(active, today, convert, options);
+  const actionMap = new Map(actions.map(a => [a.serviceId, a]));
+  let prepaidNoticeCount = 0;
+
+  const modified: RecurringTransaction[] = [];
+  for (const rt of active) {
+    const action = actionMap.get(rt.id);
+    if (!action) {
+      modified.push(rt);
+      continue;
+    }
+    if (action.kind === 'pause') {
+      continue;
+    }
+    if (action.kind === 'cancel') {
+      const isPrepaid = action.prepaidNonRefundable ?? !!rt.subscriptionDetails?.prepaidNonRefundable;
+      if (isPrepaid || rt.frequency === 'yearly') prepaidNoticeCount += 1;
+      const cancelled = cancelServiceAtPeriodEnd(rt, today, { prepaidNonRefundable: isPrepaid });
+      modified.push(cancelled);
+      continue;
+    }
+    if (action.kind === 'downgrade') {
+      modified.push({ ...rt, amount: round2(Math.max(0, action.newAmount)) });
+      continue;
+    }
+    if (action.kind === 'frequency') {
+      modified.push({
+        ...rt,
+        frequency: action.frequency,
+        frequencyInterval: action.frequencyInterval ?? 1,
+        ...(action.newAmount !== undefined ? { amount: round2(Math.max(0, action.newAmount)) } : {}),
+      });
+    }
+  }
+
+  const after = subscriptionCashProjection(modified, today, convert, options);
+  return {
+    before,
+    after,
+    datedCashSaved30d: round2(before.charges30d - after.charges30d),
+    datedCashSaved90d: round2(before.charges90d - after.charges90d),
+    datedCashSaved365d: round2(before.charges365d - after.charges365d),
+    monthlyEquivalentDelta: round2(after.monthlyEquivalent - before.monthlyEquivalent),
+    prepaidNoticeCount,
+  };
+};
+
+export interface ServiceTotals { monthly: number; yearly: number; count: number; dueSoon: number; renewing: number; renewingCount: number }
+
+export interface Renewal { service: RecurringTransaction; date: string; amount: number; /** The engine's occurrence, for the shared event sheet (P2-02). */ occurrence?: Occurrence }
+
+export interface RenewalOptions {
+  transactions?: Transaction[];
+  overrides?: RecurringTransactionOverride[];
+  accounts?: Account[];
+}
+
+/**
+ * Every open upcoming renewal in the next `days` days, soonest first (D-028, AUD-006).
+ * Derived from the canonical occurrence & reconciliation engine so already-paid cycles,
+ * skipped overrides, and overridden amounts/dates are accurately reflected.
+ */
+export const renewals = (
+  active: RecurringTransaction[],
+  today: Date,
+  convert: Converter,
+  days = 30,
+  options: RenewalOptions = {},
+): Renewal[] => {
+  const to = addDays(today, days);
+  const byId = new Map(active.map(rt => [rt.id, rt]));
+  const occurrences = buildOccurrences({
+    recurring: active,
+    overrides: options.overrides ?? [],
+    bills: [],
+    accounts: options.accounts ?? [],
+    transactions: options.transactions ?? [],
+    from: today,
+    to,
+    today,
+    overdueDays: 0,
+    includeSynthetic: false,
+  });
+
+  const todayStr = iso(today);
+  const endStr = iso(to);
+  return occurrences
+    .filter(o => isOpen(o) && o.date >= todayStr && o.date <= endStr)
+    .map(o => ({
+      service: o.series ?? byId.get(o.sourceId)!,
+      date: o.date,
+      amount: convert(o.amount, o.currency),
+      occurrence: o,
+    }))
+    .filter(item => !!item.service)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.service.id.localeCompare(b.service.id)));
+};
+
+export const serviceTotals = (
+  active: RecurringTransaction[],
+  today: Date,
+  convert: Converter,
+  options: RenewalOptions = {},
+): ServiceTotals => {
   const monthly = round2(active.reduce((sum, rt) => safeAdd(sum, convert(monthlyEquivalent(rt), rt.currency)), 0));
   const soon = iso(addDays(today, 7));
-  const coming = renewals(active, today, convert);
+  const coming = renewals(active, today, convert, 30, options);
+  const dueSoonIds = new Set(coming.filter(item => item.date <= soon).map(item => item.service.id));
   return {
     monthly,
     yearly: round2(monthly * 12),
     count: active.length,
-    dueSoon: active.filter(rt => rt.nextDueDate >= iso(today) && rt.nextDueDate <= soon).length,
+    dueSoon: dueSoonIds.size,
     renewing: round2(coming.reduce((sum, item) => safeAdd(sum, item.amount), 0)),
     renewingCount: coming.length,
   };
@@ -374,8 +635,12 @@ export const matchesSubscriptionDetail = (rt: RecurringTransaction, tx: Transact
 export const priceChanges = (
   active: RecurringTransaction[],
   transactions: Transaction[],
-  dismissedKeys: string[] = []
+  dismissedKeys: string[] = [],
+  today: Date = new Date(),
 ): SubscriptionPriceChange[] => {
+  const todayIso = iso(today);
+  const reversed = collectReversedTransactionIds(transactions);
+  const splitParents = collectSplitParentIds(transactions);
   const changes: SubscriptionPriceChange[] = [];
   for (const rt of active) {
     const expected = round2(Math.abs(rt.amount));
@@ -385,10 +650,14 @@ export const priceChanges = (
       .filter(
         tx =>
           tx.type === 'expense' &&
+          tx.date.slice(0, 10) <= todayIso &&
+          !tx.isPending &&
+          !tx.isReversed &&
+          !reversed.has(tx.id) &&
           !tx.transferId &&
           !tx.isBalanceAdjustment &&
-          !tx.isSplitParent &&
-          !tx.isCombinedParent
+          !tx.isMarketAdjustment &&
+          !isRestatedForBalance(tx, splitParents)
       )
       .filter(tx => matchesSubscriptionDetail(rt, tx))
       .sort((a, b) => b.date.localeCompare(a.date));

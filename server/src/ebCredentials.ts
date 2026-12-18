@@ -1,29 +1,31 @@
 import { db } from './database';
-import { decryptSecret, encryptSecret } from './crypto';
+import { decryptSecretStrict, encryptSecret } from './crypto';
 
 export interface EnableBankingCredentials { applicationId: string; clientCertificate: string }
 
-export const loadCredentials = async (userId: number | string, applicationId?: string): Promise<EnableBankingCredentials | null> => {
+type Queryable = { query: (text: string, params?: any[]) => Promise<any> };
+
+export const loadCredentials = async (userId: number | string, applicationId?: string, executor: Queryable = db): Promise<EnableBankingCredentials | null> => {
     const cleanAppId = applicationId?.trim();
     const result = cleanAppId
-        ? await db.query(
+        ? await executor.query(
             `SELECT application_id, encrypted_key FROM enable_banking_credentials
              WHERE user_id = $1
              ORDER BY CASE WHEN application_id = $2 THEN 0 ELSE 1 END, updated_at DESC
              LIMIT 1`,
             [userId, cleanAppId]
           )
-        : await db.query(
+        : await executor.query(
             `SELECT application_id, encrypted_key FROM enable_banking_credentials WHERE user_id = $1`,
             [userId]
           );
     const row = result.rows?.[0];
     if (!row) return null;
-    return { applicationId: row.application_id, clientCertificate: decryptSecret(row.encrypted_key) };
+    return { applicationId: row.application_id, clientCertificate: decryptSecretStrict(row.encrypted_key) };
 };
 
-export const saveCredentials = async (userId: number | string, applicationId: string, clientCertificate: string) => {
-    await db.query(
+export const saveCredentials = async (userId: number | string, applicationId: string, clientCertificate: string, executor: Queryable = db) => {
+    await executor.query(
         `INSERT INTO enable_banking_credentials (user_id, application_id, encrypted_key)
          VALUES ($1, $2, $3)
          ON CONFLICT (user_id) DO UPDATE
@@ -40,8 +42,8 @@ export const deleteCredentials = async (userId: number | string) => {
  * Removes `clientCertificate` from every stored connection and pending connection of the user's blob, in one
  * atomic statement that touches only those two keys. Returns true when something was removed.
  */
-export const scrubStoredKeys = async (userId: number | string): Promise<void> => {
-    await db.query(
+export const scrubStoredKeys = async (userId: number | string, executor: Queryable = db): Promise<void> => {
+    await executor.query(
         `UPDATE financial_data SET data =
             CASE WHEN jsonb_typeof(data->'enableBankingConnections') = 'array' THEN
                 jsonb_set(data, '{enableBankingConnections}',
@@ -51,7 +53,7 @@ export const scrubStoredKeys = async (userId: number | string): Promise<void> =>
          WHERE user_id = $1`,
         [userId]
     );
-    await db.query(
+    await executor.query(
         `UPDATE financial_data SET data =
             jsonb_set(data, '{enableBankingPendingConnections}',
                 COALESCE((SELECT jsonb_object_agg(t.k, t.v - 'clientCertificate' - 'encryptedClientCertificate')

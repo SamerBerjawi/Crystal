@@ -1,9 +1,15 @@
+import { useInvoicesContext } from '../contexts/DomainProviders';
 import React, { useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import type { Suggestion } from '../hooks/useTransactionMatcher';
-import type { SyncedBillMatchSuggestion } from '../hooks/useSyncedBillMatcher';
+import { previewBillMatch, type SyncedBillMatchSuggestion } from '../hooks/useSyncedBillMatcher';
 import type { Account, Transaction } from '../types';
-import { parseLocalDate } from '../utils';
-import { useAccountsContext } from '../contexts/DomainProviders';
+import { convertToMain, getMainCurrency, parseLocalDate } from '../utils';
+import { useAccountsContext, useTransactionsContext, useWarrantsContext } from '../contexts/DomainProviders';
+import { useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
+import { useInsightsView } from '../contexts/InsightsViewContext';
+import { useLocalDate } from '../hooks/useLocalDay';
+import { defaultForecastAccounts, forecastFromData, horizonEnd, mergeWarrantTaxBills, type ForecastData, type ProjectionImpact } from '../utils/forecastModel';
 import { useReview } from '../contexts/ReviewContext';
 import MatcherConfigPanel from './MatcherConfigPanel';
 import { Button, IconButton, SelectionBar } from './ui/Actions';
@@ -11,9 +17,10 @@ import { Badge } from './ui/Display';
 import { Checkbox, controlStyles } from './ui/Fields';
 import Icon from './ui/Icon';
 import { Amount } from './ui/Money';
-import { Dialog } from './ui/Overlays';
+import { ConfirmDialog, Dialog } from './ui/Overlays';
 import SegmentedControl from './ui/SegmentedControl';
 import { EmptyState } from './ui/States';
+import { currentApprovalItems } from '../utils/reviewApproval';
 import { cn } from '../lib/utils';
 
 export interface PendingMatchesModalProps {
@@ -21,13 +28,27 @@ export interface PendingMatchesModalProps {
   onClose: () => void;
   initialFilter?: 'all' | 'transfer' | 'bill';
   onOpenFullQueue?: () => void;
+  /** Open straight on the "Approve likely" preview (the Dashboard's quick approve goes through it too). */
+  previewLikely?: boolean;
+  approvalOnly?: { title: string; items: MatchItem[] };
+  onApproved?: () => void;
 }
 
-type MatchItem =
+export type MatchItem =
   | { kind: 'transfer'; id: string; score: number; match: Suggestion }
   | { kind: 'bill'; id: string; score: number; match: SyncedBillMatchSuggestion };
 
 const day = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+/** What bulk "Approve likely" takes: likely, and never a payment that fits two planned items (P2-03). */
+export const isBulkLikely = (item: MatchItem) => item.score >= 80 && !(item.kind === 'bill' && item.match.alternatives?.length);
+
+const PREVIEW_ROWS = 8;
+
+/** One line per match in the bulk preview: the payment and what it will be matched to. */
+const previewLine = (item: MatchItem) => item.kind === 'transfer'
+  ? { key: item.id, date: item.match.expenseTx.date, label: `${item.match.expenseTx.description} → transfer`, amount: item.match.expenseTx.amount, currency: item.match.expenseTx.currency, note: '' }
+  : { key: item.id, date: item.match.transaction.date, label: `${item.match.transaction.merchant || item.match.transaction.description} → ${item.match.matchedName}`, amount: item.match.transaction.amount, currency: item.match.transaction.currency, note: item.match.alternatives?.length ? 'ambiguous' : '' };
 
 const confidence = (score: number) => (
   score >= 80
@@ -53,14 +74,66 @@ const TxCard: React.FC<{ tx: Transaction; account?: Account; label: string; tone
   </div>
 );
 
+const BillMatchEvidence = ({ match, account, impact }: { match: SyncedBillMatchSuggestion; account?: Account; impact?: ProjectionImpact }) => {
+  const tx = match.transaction;
+  const currency = getMainCurrency();
+  return (
+    <div className="space-y-1 type-caption text-muted">
+      <p className="break-words">
+        {tx.isReversed ? 'Reversed ledger entry' : tx.isPending ? 'Pending ledger entry' : 'Ledger entry'} · {tx.description}
+        {' · '}{account?.name ?? 'Unknown account'} · {day(tx.date)} · <Amount value={tx.amount} currency={tx.currency} />
+      </p>
+      {impact && (
+        <div>
+          <p>Forecast impact if matched individually · Default accounts · Next 12 months</p>
+          {impact.lowestBefore && impact.lowestAfter && (
+            <p>Lowest cash <Amount value={impact.lowestBefore.value} currency={currency} /> ({day(impact.lowestBefore.date)}) → <Amount value={impact.lowestAfter.value} currency={currency} /> ({day(impact.lowestAfter.date)})</p>
+          )}
+          <p>Closing cash <Amount value={impact.endBefore} currency={currency} /> → <Amount value={impact.endAfter} currency={currency} /></p>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   isOpen,
   onClose,
   initialFilter = 'all',
   onOpenFullQueue,
+  previewLikely = false,
+  approvalOnly,
+  onApproved,
 }) => {
   const review = useReview();
   const { accounts } = useAccountsContext();
+  const { transactions } = useTransactionsContext();
+  const { warrants } = useWarrantsContext();
+  const { financialGoals } = useGoalsContext();
+  const { activeGoalIds } = useInsightsView();
+  const { recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides } = useScheduleContext();
+  const today = useLocalDate();
+  const { invoices } = useInvoicesContext();
+  const impacts = useMemo(() => {
+    const results = new Map<string, ProjectionImpact>();
+    if (!isOpen || !review.billMatches.length) return results;
+    const selected = defaultForecastAccounts(accounts);
+    if (!selected.length) return results;
+    const data: ForecastData = {
+      accounts, transactions, recurring: recurringTransactions, overrides: recurringTransactionOverrides,
+      bills: billsAndPayments, invoices, loanPaymentOverrides,
+    };
+    const end = horizonEnd('1Y', today);
+    const project = (input: ForecastData) => forecastFromData(
+      { ...input, bills: mergeWarrantTaxBills(input.bills, warrants, selected, accounts) },
+      selected, financialGoals, activeGoalIds, today, end, convertToMain,
+    );
+    const before = project(data);
+    for (const match of review.billMatches) results.set(match.id, previewBillMatch(match, data, today, before, project));
+    return results;
+  }, [isOpen, review.billMatches, accounts, transactions, recurringTransactions, recurringTransactionOverrides,
+    billsAndPayments, invoices, loanPaymentOverrides, warrants, financialGoals, activeGoalIds, today]);
+
   const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts]);
 
   const [filter, setFilter] = useState<'all' | 'transfer' | 'bill'>(initialFilter);
@@ -126,15 +199,83 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
   const selectedTransfers = selectedItems.flatMap(item => (item.kind === 'transfer' ? [item.match] : []));
   const selectedBills = selectedItems.flatMap(item => (item.kind === 'bill' ? [item.match] : []));
 
-  const handleConfirmSelected = () => {
-    review.confirmMatches(selectedTransfers, selectedBills);
-    setSelected(new Set());
+  // Bulk approval always goes through a preview of exactly what will be applied (P2-03).
+  const [bulk, setBulk] = useState<{ title: string; items: MatchItem[]; clearSelection: boolean } | null>(null);
+  const likelyItems = allItems.filter(isBulkLikely);
+  const approval = approvalOnly ?? bulk;
+  const closeApproval = () => {
+    if (approvalOnly) onClose();
+    else setBulk(null);
   };
+  const applyBulk = () => {
+    if (!approval) return;
+    const items = currentApprovalItems(approval.items, allItems);
+    if (!items) {
+      toast.info('These suggestions changed. Review them again before approving.');
+      closeApproval();
+      return;
+    }
+    const undo = review.confirmMatches(
+      items.flatMap(item => (item.kind === 'transfer' ? [item.match] : [])),
+      items.flatMap(item => (item.kind === 'bill' ? [item.match] : [])),
+    );
+    const n = items.length;
+    toast.success(`Approved ${n} ${n === 1 ? 'match' : 'matches'}`, { action: { label: 'Undo', onClick: undo } });
+    if (bulk?.clearSelection) setSelected(new Set());
+    onApproved?.();
+    closeApproval();
+  };
+  const openLikelyPreview = () => setBulk({ title: `Approve ${likelyItems.length} likely ${likelyItems.length === 1 ? 'match' : 'matches'}?`, items: likelyItems, clearSelection: false });
+  useEffect(() => {
+    if (isOpen && previewLikely && likelyItems.length) openLikelyPreview();
+    // Only when the modal opens: the list changing under an open preview must not reopen it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, previewLikely]);
+  const handleConfirmSelected = () => setBulk({ title: `Approve ${selectedItems.length} selected?`, items: selectedItems, clearSelection: true });
 
   const handleDismissSelected = () => {
     review.dismissMatches(selectedTransfers, selectedBills);
     setSelected(new Set());
   };
+
+  const approvalDialog = (
+      <ConfirmDialog
+        isOpen={isOpen && !!approval}
+        onClose={closeApproval}
+        onConfirm={applyBulk}
+        title={approval?.title ?? ''}
+        confirmLabel="Approve"
+        message={approval && (
+          <div className="flex flex-col gap-3" aria-label="Matches to approve">
+            <p className="type-body text-muted">
+              {[
+                approval.items.some(item => item.kind === 'bill') && 'Bank payments are linked to planned items. Partially covered items can remain open.',
+                approval.items.some(item => item.kind === 'transfer') && 'Transfer pairs are joined into one transfer.',
+              ].filter(Boolean).join(' ')}
+            </p>
+            <ul className="divide-y divide-line">
+              {approval.items.filter((item, index) => index < PREVIEW_ROWS || item.kind === 'bill').map(item => {
+                const line = previewLine(item);
+                return (
+                  <li key={line.key} className="flex items-start justify-between gap-3 py-1.5">
+                    <div className="min-w-0">
+                      <span className="type-body block break-words text-ink">{day(line.date)} · {line.label}</span>
+                      {line.note && <span className="type-caption block text-attention-text">Also fits another planned item</span>}
+                      {item.kind === 'bill' && <BillMatchEvidence match={item.match} account={accountMap.get(item.match.transaction.accountId)} impact={impacts.get(item.match.id)} />}
+                    </div>
+                    <span className="shrink-0 whitespace-nowrap"><Amount value={line.amount} currency={line.currency} /></span>
+                  </li>
+                );
+              })}
+            </ul>
+            {approval.items.slice(PREVIEW_ROWS).some(item => item.kind === 'transfer') && <p className="type-caption text-muted">and {approval.items.slice(PREVIEW_ROWS).filter(item => item.kind === 'transfer').length} more transfers.</p>}
+          </div>
+        )}
+      />
+
+  );
+
+  if (approvalOnly) return approvalDialog;
 
   return (
     <Dialog
@@ -164,9 +305,9 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
             )}
           </div>
           <div className="flex items-center gap-2">
-            {review.likelyCount > 0 && (
-              <Button size="sm" variant="soft" onPress={() => { review.confirmLikely(); }}>
-                Approve likely ({review.likelyCount})
+            {likelyItems.length > 0 && (
+              <Button size="sm" variant="soft" onPress={openLikelyPreview}>
+                Approve likely ({likelyItems.length})
               </Button>
             )}
             <Button size="sm" variant="secondary" onPress={onClose}>
@@ -303,7 +444,18 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
                             />
                           </span>
                         </div>
+                        {item.match.alternatives?.length ? (
+                          <p className="type-caption mt-2 text-attention-text" role="note">
+                            Also fits {item.match.alternatives.map(alt => `the ${alt.itemType === 'bill' ? 'bill' : 'recurring item'} ${alt.name} (${day(alt.date)})`).join(', ')}. Not included in Approve likely: check it, or dismiss it and match it from the Calendar.
+                          </p>
+                        ) : null}
                       </div>
+                    </div>
+                  )}
+
+                  {item.kind === 'bill' && (
+                    <div className="mt-3">
+                      <BillMatchEvidence match={item.match} account={accountMap.get(item.match.transaction.accountId)} impact={impacts.get(item.match.id)} />
                     </div>
                   )}
 
@@ -323,7 +475,7 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
                         <Button size="sm" variant="ghost" onPress={() => review.dismissBill(item.match)}>
                           Not this bill
                         </Button>
-                        <Button size="sm" variant="primary" onPress={() => review.confirmBill(item.match)}>
+                        <Button size="sm" variant="primary" onPress={() => { const undo = review.confirmBill(item.match); toast.success('Matched as paid', { action: { label: 'Undo', onClick: undo } }); }}>
                           Match as paid
                         </Button>
                       </>
@@ -347,6 +499,8 @@ export const PendingMatchesModal: React.FC<PendingMatchesModalProps> = ({
           </SelectionBar>
         )}
       </div>
+
+      {approvalDialog}
 
       <Dialog isOpen={isSettingsOpen} onClose={() => setSettingsOpen(false)} title="Matching settings">
         <MatcherConfigPanel

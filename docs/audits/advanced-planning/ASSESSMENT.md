@@ -1,0 +1,26 @@
+# Advanced planning review
+
+| Finding | Disposition | Independent evidence and decision |
+|---|---|---|
+| PLAN-001 | Confirmed, high | Both the simulation and the planner dropped a positive balance with no minimum. A €1,000 liability at 0% stays outstanding under minimums, clears in ten months with €100 extra, or in four payments of €300, €300, €300 and €100. A €1,000 lump clears at month zero. At 12% the first €100 payment leaves €910. |
+| PLAN-002 | Confirmed, high | A €500 ledger including a €100 correction and a future pending debit of €50 should show €400 before the correction and €500 today. Accounts and FIRE now share balance effects, ownership dates and monthly history. A $500 balance after a $100 receipt at €0.50/USD gives €200 then €250. A split €100 debit and €25 recorded market gain take €1,000 to €925. |
+| PLAN-003 | Confirmed, high | €1,000 salary, €500 mortgage payment including €100 interest, €20 expense refund, €900 pending debit and one inactive finished month yield €80 net spending and €460 average monthly savings. Use Phase 05 booked eligibility, economic loan rows and expense-category ancestry. |
+| PLAN-004 | Confirmed, medium | Day seven counted in statistics but had a muted label. The filter also included late items and used a UTC cutoff. Open tasks from local today through day seven inclusive now share one predicate. Day eight, overdue and completed tasks fall outside it. |
+
+## Debt scenarios
+
+Open loans, cards with debt and other liabilities are eligible. Lending, credit balances, closed accounts and user exclusions stay outside the plan. Scheduled principal comes from the Accounts breakdown. After paying €100 principal and €300 interest on a €100,000 mortgage, €99,900 principal remains. The shared breakdown previously retained the full installment components on partial payments. Accounts also includes accrued interest in its displayed liability. Scenario overrides retain their account currency. Extra and lump sums use the reporting currency.
+
+Minimums end individually. Avalanche and snowball retain the monthly budget and redistribute freed payments by APR or balance. A €1,000 debt at 12% and €100 at 0% with €10 minima and €90 extra total €1,000 after month one under either strategy. Month two closes at €899.10 or €900 respectively. Interest is monthly APR/12 rounded to cents. Month zero reflects the lump. Comparisons accumulate interest through payoff or 600 months. A null payoff means unpaid at cutoff. A missing minimum is modeled as zero and flagged. Rates and payments are constant approximations from current details or overrides. Future rate resets, deferred installments, fees and card statement cycles require the contractual schedule. Extreme rates and balances can exceed numeric precision. No scenario posts payments.
+
+## Independence assumptions
+
+Default and custom sets draw from open analytics-enabled checking, savings, investments and cash assets. Explicit empty selection is preserved. Property, vehicles, liabilities and pension assets are outside the liquid portfolio. The page consumes today's point only. The history helper describes ledger movements at current FX, including booked market adjustments. Missing dated quotes cannot establish historical returns. Use Investments for security-level history. The FIRE chart shows simulated future values.
+
+Average up to twelve completed calendar months since first eligible activity, including gaps. The first observed month may have incomplete coverage. Current month is excluded. Income less net economic spending can differ from cash available after principal repayments. Nonpositive income has no savings rate. Negative saving defaults to zero for projections. Missing positive spending uses a labeled editable placeholder. Settings persist as preferences. Monetary custom assumptions should be reviewed after a reporting currency change.
+
+The page uses 1,500 seeded paths, monthly lognormal returns in real terms, monthly contributions until stopping, annual spending divided by twelve thereafter, and monthly pension after both retirement and the selected delay. Sequence matters. A shortfall during retirement fails a path. The 85% threshold searches up to 35 years. The 25× milestone assumes pension availability and a 4% withdrawal rule. The path model handles the bridge to pension. No age, eligibility, tax or separate inflation forecast is inferred. €100k plus €1k monthly at zero return and volatility reaches €112k in year one. €25k annual spending without pension gives €625k. Past events are ignored, including earlier days this month. Results are conditional on input assumptions.
+
+## Tasks and persistence
+
+Tasks list and board share labels. Home's “Tasks due” includes today and overdue. Its agenda spans seven days late through fourteen days ahead. Notifications prioritize a reminder date, otherwise start three days before due, through seven days late. Midnight and visibility refresh local dates. Completion suppresses urgency. Reopening returns to To Do. Priority, manual order and due sorting retain existing semantics. Linked names are snapshots and may remain stale after entity deletion. No recurrence or new Calendar integration was introduced. Existing revision checks protect concurrent task writes. No schema migration or historical rewrite is required.

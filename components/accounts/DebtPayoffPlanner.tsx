@@ -1,11 +1,24 @@
+import { useLocalDate } from '../../hooks/useLocalDay';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { curveNatural } from '@visx/curve';
-import type { Account, DebtPlanSettings, Transaction } from '../../types';
+import type { Account, DebtContractTerms, DebtPlanSettings, Transaction } from '../../types';
 import { comparePlans, type PlanResult, type Strategy } from '../../utils/debtPlan';
 import { debtsFromAccounts, type PlanDebt } from '../../utils/debtPlanInputs';
-import { currencySign, formatCurrency, getMainCurrency } from '../../utils';
-import { useScheduleContext } from '../../contexts/FinancialDataContext';
-import { usePreferencesContext } from '../../contexts/DomainProviders';
+import {
+  buildContractAwareDebts,
+  integrateDebtPlanWithForecast,
+  simulateAdvancedDebtPlan,
+  type ContractAwareDebt,
+  type ExtendedDebtStrategy,
+} from '../../utils/debtCashFlow';
+import { forecastFromData, forecastScopeAccounts, isForecastCashAccount, NO_ASSUMPTIONS, rangeEnd } from '../../utils/forecastModel';
+import { makeConverter } from '../../utils/scheduleModel';
+import { currencySign, formatCurrency, getMainCurrency, round2 } from '../../utils';
+import { useCategoryContext, useGoalsContext, useScheduleContext } from '../../contexts/FinancialDataContext';
+import { useInvoicesContext, usePreferencesContext } from '../../contexts/DomainProviders';
+import { useInsightsView } from '../../contexts/InsightsViewContext';
+import { Select } from '../ui/Pickers';
+import { toast } from 'sonner';
 import { ChartTooltip, Grid, Line, LineChart, XAxis, YAxis } from '../../src/components/charts';
 import { useChartStable, useYScale } from '../../src/components/charts/chart-context';
 import { SpotlightIndicator } from '../../src/components/charts/spotlight-indicator';
@@ -29,6 +42,14 @@ const HOW: Record<Strategy, string> = {
   avalanche: 'Extra and freed minimums go to the highest rate first. Least interest.',
 };
 const PRESET_EXTRAS = [50, 100, 250, 500];
+const ADVANCED_MODES: { id: ExtendedDebtStrategy; label: string }[] = [
+  { id: 'avalanche', label: 'Standard' },
+  { id: 'periodic-lump', label: 'Periodic lump' },
+  { id: 'cash-surplus', label: 'Cash surplus' },
+  { id: 'target-date', label: 'Target date' },
+  { id: 'refinance', label: 'Refinance' },
+  { id: 'custom', label: 'Custom order' },
+];
 
 const num = (text: string) => {
   const n = Number(text.replace(',', '.'));
@@ -254,33 +275,51 @@ const BalanceChart: React.FC<{
   );
 };
 
-/** Editable row for each debt, supporting rate/payment overrides and inclusion toggle. */
+/** Editable row for each debt, supporting rate/payment overrides, contractual metadata, and inclusion toggle. */
 const DebtRow: React.FC<{
-  debt: PlanDebt;
+  debt: ContractAwareDebt;
   account?: Account;
   currency: string;
   override?: { rate?: number; payment?: number };
+  contract?: DebtContractTerms;
   onOverride: (patch: { rate?: number; payment?: number }) => void;
+  onContractChange: (contract?: DebtContractTerms) => void;
   onResetOverride: () => void;
   onToggleExclude: (excluded: boolean) => void;
-}> = ({ debt, account, currency, override, onOverride, onResetOverride, onToggleExclude }) => {
+}> = ({ debt, account, currency, override, contract, onOverride, onContractChange, onResetOverride, onToggleExclude }) => {
   const [editing, setEditing] = useState(debt.needsDetails);
   const [rateDraft, setRateDraft] = useState(String(override?.rate ?? (debt.rate ? Number(debt.rate.toFixed(2)) : '')));
-  const [payDraft, setPayDraft] = useState(String(override?.payment ?? (debt.minimum ? Number(debt.minimum.toFixed(2)) : '')));
+  const [payDraft, setPayDraft] = useState(String(override?.payment ?? (debt.minimum ? Number(debt.nativePayment.toFixed(2)) : '')));
+  const [feePctDraft, setFeePctDraft] = useState(String(contract?.earlyRepaymentFeePct ?? ''));
+  const [holidayMonthDraft, setHolidayMonthDraft] = useState(String(contract?.paymentHolidays?.[0] ?? ''));
+  const [rateStepMonthDraft, setRateStepMonthDraft] = useState(String(contract?.effectiveRateChanges?.[0]?.effectiveMonth ?? ''));
+  const [rateStepAprDraft, setRateStepAprDraft] = useState(String(contract?.effectiveRateChanges?.[0]?.newRate ?? ''));
 
   useEffect(() => {
     setRateDraft(String(override?.rate ?? (debt.rate ? Number(debt.rate.toFixed(2)) : '')));
-    setPayDraft(String(override?.payment ?? (debt.minimum ? Number(debt.minimum.toFixed(2)) : '')));
+    setPayDraft(String(override?.payment ?? (debt.minimum ? Number(debt.nativePayment.toFixed(2)) : '')));
     if (debt.needsDetails) setEditing(true);
-  }, [override?.rate, override?.payment, debt.rate, debt.minimum, debt.needsDetails]);
+  }, [override?.rate, override?.payment, debt.rate, debt.minimum, debt.nativePayment, debt.needsDetails]);
 
   const commit = () => {
     const r = Number(rateDraft.replace(',', '.'));
     const p = Number(payDraft.replace(',', '.'));
     onOverride({
       rate: Number.isFinite(r) && r >= 0 ? r : undefined,
-      payment: Number.isFinite(p) && p > 0 ? p : undefined,
+      payment: Number.isFinite(p) && payDraft.trim() && p >= 0 ? p : undefined,
     });
+    const feePct = Number(feePctDraft.replace(',', '.'));
+    const hMonth = Math.round(Number(holidayMonthDraft));
+    const stepM = Math.round(Number(rateStepMonthDraft));
+    const stepApr = Number(rateStepAprDraft.replace(',', '.'));
+    const nextContract: DebtContractTerms = {
+      ...(Number.isFinite(feePct) && feePct > 0 ? { earlyRepaymentFeePct: feePct } : {}),
+      ...(Number.isFinite(hMonth) && hMonth > 0 ? { paymentHolidays: [hMonth] } : {}),
+      ...(Number.isFinite(stepM) && stepM > 0 && Number.isFinite(stepApr) && stepApr >= 0
+        ? { effectiveRateChanges: [{ effectiveMonth: stepM, newRate: stepApr }] }
+        : {}),
+    };
+    onContractChange(Object.keys(nextContract).length ? nextContract : undefined);
   };
 
   return (
@@ -298,7 +337,10 @@ const DebtRow: React.FC<{
             <div className="flex flex-wrap items-center gap-2">
               <span className="type-body-strong truncate text-ink">{debt.name}</span>
               <Badge tone="neutral">{debt.type}</Badge>
-              {debt.needsDetails && !debt.excluded && <Badge tone="attention">Needs payment</Badge>}
+              <Badge tone={debt.basis === 'contract-schedule' ? 'positive' : 'neutral'}>
+                {debt.basis === 'contract-schedule' ? 'Contract schedule' : debt.basis === 'zero-minimum' ? 'No minimum' : 'APR approx.'}
+              </Badge>
+              {debt.needsDetails && !debt.excluded && <Badge tone="attention">Stays outstanding unless targeted</Badge>}
               {debt.hasOverride && <Badge tone="blue">Custom terms</Badge>}
             </div>
             <p className="type-caption mt-0.5 text-muted">
@@ -320,31 +362,67 @@ const DebtRow: React.FC<{
       </div>
 
       {editing && (
-        <div className="mt-3 grid grid-cols-1 items-end gap-3 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3 sm:grid-cols-[10rem_12rem_auto]">
-          <TextInput
-            label="APR (%)"
-            inputMode="decimal"
-            value={rateDraft}
-            placeholder="0"
-            onChange={setRateDraft}
-            onBlur={commit}
-          />
-          <AmountInput
-            label="Monthly payment"
-            currency={currency}
-            value={payDraft}
-            onChange={setPayDraft}
-            onBlur={commit}
-          />
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="secondary" onPress={() => { commit(); if (!debt.needsDetails) setEditing(false); }}>
-              Apply
-            </Button>
-            {debt.hasOverride && (
-              <Button size="sm" variant="ghost" onPress={onResetOverride}>
-                Reset
+        <div className="mt-3 space-y-3 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3">
+          <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[10rem_12rem_auto]">
+            <TextInput
+              label="APR (%)"
+              inputMode="decimal"
+              value={rateDraft}
+              placeholder="0"
+              onChange={setRateDraft}
+              onBlur={commit}
+            />
+            <AmountInput
+              label="Monthly payment"
+              currency={account?.currency ?? currency}
+              value={payDraft}
+              onChange={setPayDraft}
+              onBlur={commit}
+            />
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="secondary" onPress={() => { commit(); if (!debt.needsDetails) setEditing(false); }}>
+                Apply
               </Button>
-            )}
+              {(debt.hasOverride || contract) && (
+                <Button size="sm" variant="ghost" onPress={() => { onResetOverride(); onContractChange(undefined); }}>
+                  Reset
+                </Button>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 border-t border-line pt-2.5 sm:grid-cols-4">
+            <TextInput
+              label="Early payoff fee (%)"
+              inputMode="decimal"
+              placeholder="0"
+              value={feePctDraft}
+              onChange={setFeePctDraft}
+              onBlur={commit}
+            />
+            <TextInput
+              label="Payment holiday (mo #)"
+              inputMode="numeric"
+              placeholder="None"
+              value={holidayMonthDraft}
+              onChange={setHolidayMonthDraft}
+              onBlur={commit}
+            />
+            <TextInput
+              label="Rate reset month #"
+              inputMode="numeric"
+              placeholder="None"
+              value={rateStepMonthDraft}
+              onChange={setRateStepMonthDraft}
+              onBlur={commit}
+            />
+            <TextInput
+              label="New APR after reset (%)"
+              inputMode="decimal"
+              placeholder="0"
+              value={rateStepAprDraft}
+              onChange={setRateStepAprDraft}
+              onBlur={commit}
+            />
           </div>
         </div>
       )}
@@ -355,15 +433,35 @@ const DebtRow: React.FC<{
 /** Pay your debts off with one budget: the order, the date, and the interest, for three ways of splitting the money. */
 const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transaction[] }> = ({ accounts, transactions }) => {
   const isPrivate = useContext(PrivacyContext);
-  const { loanPaymentOverrides } = useScheduleContext();
+  const {
+    recurringTransactions, recurringTransactionOverrides, billsAndPayments, loanPaymentOverrides,
+  } = useScheduleContext();
+  const { invoices } = useInvoicesContext();
+  const { financialGoals, goalOrder } = useGoalsContext();
+  const { expenseCategories } = useCategoryContext();
+  const { activeGoalIds } = useInsightsView();
   const { preferences, setPreferences } = usePreferencesContext();
   const settings: DebtPlanSettings = preferences.debtPlan ?? {};
   const currency = getMainCurrency();
-  const today = useMemo(() => new Date(), []);
+  const today = useLocalDate();
+  const convert = useMemo(() => makeConverter(currency, preferences.conversionRates), [currency, preferences.conversionRates]);
 
   const [extraText, setExtraText] = useState(settings.extra ? String(settings.extra) : '');
   const [lumpText, setLumpText] = useState(settings.lumpSum ? String(settings.lumpSum) : '');
   const [chartView, setChartView] = useState<'chart' | 'table'>('chart');
+  const [advancedMode, setAdvancedMode] = useState<ExtendedDebtStrategy>('avalanche');
+  const [periodicAmountText, setPeriodicAmountText] = useState(settings.periodicLumpAmount ? String(settings.periodicLumpAmount) : '500');
+  const [periodicMonthsText, setPeriodicMonthsText] = useState(settings.periodicLumpEveryMonths ? String(settings.periodicLumpEveryMonths) : '6');
+  const [surplusPctText, setSurplusPctText] = useState('50');
+  const [targetMonthsText, setTargetMonthsText] = useState(settings.targetPayoffMonths ? String(settings.targetPayoffMonths) : '24');
+  const [refinanceAprText, setRefinanceAprText] = useState('4.5');
+  const [refinanceFeeText, setRefinanceFeeText] = useState('400');
+  const [customOrderIds, setCustomOrderIds] = useState<string[]>([]);
+
+  const cashAccounts = useMemo(() => accounts.filter(a => a.status !== 'closed' && isForecastCashAccount(a)), [accounts]);
+  const [fundingAccountId, setFundingAccountId] = useState<string>(
+    settings.fundingAccountId || cashAccounts.find(a => a.isPrimary)?.id || cashAccounts[0]?.id || '',
+  );
 
   const extra = num(extraText);
   const lumpSum = num(lumpText);
@@ -381,13 +479,104 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
   }, [extra, lumpSum]);
 
   const debts = useMemo(
-    () => debtsFromAccounts({ accounts, transactions, loanPaymentOverrides, settings, conversionRates: preferences.conversionRates }),
-    [accounts, transactions, loanPaymentOverrides, settings, preferences.conversionRates],
+    () => buildContractAwareDebts({
+      baseDebts: debtsFromAccounts({ accounts, transactions, loanPaymentOverrides, settings, referenceDate: today, conversionRates: preferences.conversionRates }),
+      accounts,
+      transactions,
+      loanPaymentOverrides,
+      settings,
+      today,
+      conversionRates: preferences.conversionRates,
+    }),
+    [accounts, transactions, loanPaymentOverrides, settings, preferences.conversionRates, today, currency],
   );
   const accountMap = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts]);
-  const planned = debts.filter(d => !d.needsDetails && !d.excluded);
+  const planned = debts.filter(d => !d.excluded);
   const comparison = useMemo(() => comparePlans(planned, extra, today, lumpSum), [planned, extra, today, lumpSum]);
   const strategies: Strategy[] = ['minimums', 'snowball', 'avalanche'];
+
+  const activeStrategy: Strategy = settings.strategy ?? comparison.cheapest;
+  const effectivePriority: 'avalanche' | 'snowball' | 'custom' = advancedMode === 'custom'
+    ? 'custom'
+    : activeStrategy === 'snowball'
+      ? 'snowball'
+      : 'avalanche';
+
+  const forecastEnd1Y = useMemo(() => rangeEnd('1Y', today), [today]);
+  const scopeAccounts = useMemo(() => forecastScopeAccounts(accounts), [accounts]);
+  const cushion = preferences.safeToSpendCushion ?? 0;
+  const forecastData = useMemo(
+    () => ({
+      recurring: recurringTransactions,
+      overrides: recurringTransactionOverrides,
+      bills: billsAndPayments,
+      invoices,
+      categories: expenseCategories,
+      accounts,
+      transactions,
+      loanPaymentOverrides,
+    }),
+    [recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides],
+  );
+  const baselineForecast1Y = useMemo(
+    () => forecastFromData(forecastData, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, NO_ASSUMPTIONS, {
+      goalOrder,
+      globalCushion: cushion,
+    }),
+    [forecastData, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y, convert, goalOrder, cushion],
+  );
+
+  const effectiveExtendedStrategy: ExtendedDebtStrategy =
+    advancedMode === 'avalanche' ? activeStrategy : advancedMode;
+
+  const advancedPlan = useMemo(
+    () => simulateAdvancedDebtPlan({
+      debts: planned,
+      strategy: effectiveExtendedStrategy,
+      priorityOrder: effectivePriority,
+      customOrderIds: customOrderIds.length ? customOrderIds : planned.map(d => d.id),
+      fixedExtra: extra,
+      lumpSumToday: lumpSum,
+      periodicLump: advancedMode === 'periodic-lump'
+        ? { amount: num(periodicAmountText), everyMonths: Math.max(1, Math.round(num(periodicMonthsText))) }
+        : undefined,
+      cashSurplusProjection: advancedMode === 'cash-surplus' ? baselineForecast1Y : undefined,
+      cashSurplusMaxSharePct: Number(surplusPctText) || 50,
+      reserveFloor: cushion,
+      targetPayoffMonths: advancedMode === 'target-date' ? Math.max(1, Math.round(num(targetMonthsText))) : undefined,
+      refinanceOffer: advancedMode === 'refinance'
+        ? { newApr: Math.max(0, Number(refinanceAprText.replace(',', '.')) || 0), closingFee: num(refinanceFeeText) }
+        : undefined,
+      fundingAccountId: fundingAccountId || undefined,
+      today,
+    }),
+    [
+      planned, effectiveExtendedStrategy, effectivePriority, customOrderIds, extra, lumpSum,
+      advancedMode, periodicAmountText, periodicMonthsText, baselineForecast1Y, surplusPctText,
+      cushion, targetMonthsText, refinanceAprText, refinanceFeeText, fundingAccountId, today,
+    ],
+  );
+
+  const cashFlowIntegration = useMemo(
+    () => integrateDebtPlanWithForecast({
+      data: forecastData,
+      selectedAccounts: scopeAccounts,
+      goals: financialGoals,
+      activeGoalIds,
+      today,
+      end: forecastEnd1Y,
+      convert,
+      planResult: advancedPlan,
+      replaceDebtIds: new Set(planned.map(d => d.id)),
+      fundingAccountId: fundingAccountId || cashAccounts[0]?.id || '',
+      globalCushion: cushion,
+      goalOrder,
+    }),
+    [
+      forecastData, scopeAccounts, financialGoals, activeGoalIds, today, forecastEnd1Y,
+      convert, advancedPlan, planned, fundingAccountId, cashAccounts, cushion, goalOrder,
+    ],
+  );
 
   // Table checkpoints (every 6 months + final month)
   const tableRows = useMemo(() => {
@@ -417,6 +606,13 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
   const setOverride = (id: string, patch: { rate?: number; payment?: number }) =>
     save({ ...settings, overrides: { ...settings.overrides, [id]: { ...settings.overrides?.[id], ...patch } } });
 
+  const setContract = (id: string, contract?: DebtContractTerms) => {
+    const next = { ...(settings.contracts ?? {}) };
+    if (contract) next[id] = contract;
+    else delete next[id];
+    save({ ...settings, contracts: Object.keys(next).length ? next : undefined });
+  };
+
   const resetOverride = (id: string) => {
     const nextOverrides = { ...(settings.overrides ?? {}) };
     delete nextOverrides[id];
@@ -433,9 +629,17 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
 
   const totalOwed = planned.reduce((sum, d) => sum + d.balance, 0);
   const totalPayments = planned.reduce((sum, d) => sum + d.minimum, 0);
-  const activeStrategy: Strategy = settings.strategy ?? comparison.cheapest;
   const activePlan = comparison[activeStrategy];
   const sliderMax = Math.max(2000, Math.ceil((totalPayments + 500) / 500) * 500, Math.ceil((extra + 500) / 500) * 500);
+
+  const moveCustomPriority = (debtId: string, dir: -1 | 1) => {
+    const orderList = customOrderIds.length ? [...customOrderIds] : planned.map(d => d.id);
+    const idx = orderList.indexOf(debtId);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= orderList.length) return;
+    [orderList[idx], orderList[targetIdx]] = [orderList[targetIdx], orderList[idx]];
+    setCustomOrderIds(orderList);
+  };
 
   const bestSaved = Math.max(comparison.saved.avalanche, comparison.saved.snowball);
   const bestMonthsSaved =
@@ -448,7 +652,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
       {comparison.minimums.stuck.length > 0 && (
         <Banner tone="attention">
           {planned.filter(d => comparison.minimums.stuck.includes(d.id)).map(d => d.name).join(', ')}{' '}
-          {comparison.minimums.stuck.length === 1 ? 'is' : 'are'} paid less each month than the interest it adds, so on minimums alone{' '}
+          {comparison.minimums.stuck.length === 1 ? 'is' : 'are'} making no progress on principal, so on minimums alone{' '}
           {comparison.minimums.stuck.length === 1 ? 'it never clears' : 'they never clear'}.
         </Banner>
       )}
@@ -473,13 +677,13 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
             <span className="type-label text-muted">Debt-free ({NAMES[activeStrategy]})</span>
             <p className="type-figure-lg mt-1 text-ink">{activePlan.payoff ? monthName(activePlan.payoff) : 'Never'}</p>
             <p className="type-caption mt-1 text-muted">
-              {activePlan.months === null ? 'Payments below monthly interest' : duration(activePlan.months)}
+              {activePlan.months === null ? 'Unpaid after 50 years' : duration(activePlan.months)}
             </p>
           </div>
           <div className={CARD}>
             <span className="type-label text-muted">Interest saved vs. minimums</span>
             <p className="type-figure-lg mt-1 text-money-in">
-              <Amount value={activeStrategy === 'minimums' ? bestSaved : comparison.saved[activeStrategy]} currency={currency} />
+              <Amount value={activeStrategy === 'minimums' ? 0 : comparison.saved[activeStrategy]} currency={currency} />
             </p>
             <p className="type-caption mt-1 text-muted">
               {bestMonthsSaved > 0 ? `${bestMonthsSaved} months faster at best` : 'Rollover speeds payoff automatically'}
@@ -552,7 +756,152 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
             )}
           </div>
         </div>
+
+        {/* Extended Debt Strategies (P6-02): Periodic Lump, Cash Surplus, Target Date, Refinance, Custom Order */}
+        <div className="mt-5 space-y-4 border-t border-line pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="type-body-strong text-ink">Advanced strategy &amp; funding mode</h3>
+              <p className="type-caption text-muted">Explore periodic lumps, cash-surplus sweeps above reserves, target payoff dates, or refinancing without altering contracts.</p>
+            </div>
+            <SegmentedControl
+              items={ADVANCED_MODES}
+              activeId={advancedMode}
+              onChange={id => setAdvancedMode(id as ExtendedDebtStrategy)}
+              scrollable
+            />
+          </div>
+
+          {advancedMode === 'periodic-lump' && (
+            <div className="grid grid-cols-1 gap-3 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3 sm:grid-cols-2">
+              <AmountInput label="Periodic lump amount" currency={currency} value={periodicAmountText} onChange={setPeriodicAmountText} />
+              <TextInput label="Every N months" inputMode="numeric" value={periodicMonthsText} onChange={setPeriodicMonthsText} />
+            </div>
+          )}
+
+          {advancedMode === 'cash-surplus' && (
+            <div className="grid grid-cols-1 gap-3 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3 sm:grid-cols-2">
+              <Select
+                label="Funding cash account"
+                value={fundingAccountId}
+                onChange={v => { setFundingAccountId(String(v)); save({ ...settings, fundingAccountId: String(v) }); }}
+                options={cashAccounts.map(a => ({ id: a.id, label: a.name }))}
+              />
+              <TextInput
+                label="Max share of surplus above reserve (%)"
+                inputMode="numeric"
+                value={surplusPctText}
+                onChange={setSurplusPctText}
+              />
+            </div>
+          )}
+
+          {advancedMode === 'target-date' && (
+            <div className="flex flex-wrap items-end justify-between gap-3 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3">
+              <TextInput className="w-48" label="Target payoff horizon (months)" inputMode="numeric" value={targetMonthsText} onChange={setTargetMonthsText} />
+              <div className="text-right">
+                <span className="type-caption block text-muted">Required monthly extra</span>
+                <span className="type-figure-row text-primary">
+                  <Amount value={advancedPlan.requiredExtraForTarget ?? 0} currency={currency} />/mo
+                </span>
+                {advancedPlan.infeasibleReason && (
+                  <p className="type-caption text-attention-text">{advancedPlan.infeasibleReason}</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {advancedMode === 'refinance' && (
+            <div className="grid grid-cols-1 gap-3 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3 sm:grid-cols-2">
+              <TextInput label="Refinance offer APR (%)" inputMode="decimal" value={refinanceAprText} onChange={setRefinanceAprText} />
+              <AmountInput label="Refinance closing / origination fee" currency={currency} value={refinanceFeeText} onChange={setRefinanceFeeText} />
+            </div>
+          )}
+
+          {advancedMode === 'custom' && planned.length > 0 && (
+            <ul className="divide-y divide-line rounded-[var(--radius-lg)] border border-line bg-inset/40 px-3">
+              {(customOrderIds.length ? customOrderIds.filter(id => planned.some(d => d.id === id)) : planned.map(d => d.id)).map((id, idx, arr) => {
+                const d = planned.find(x => x.id === id);
+                if (!d) return null;
+                return (
+                  <li key={id} className="flex items-center justify-between py-2">
+                    <span className="type-body text-ink">{idx + 1}. {d.name} ({d.rate.toFixed(1)}% · <Amount value={d.balance} currency={currency} />)</span>
+                    <div className="flex gap-1">
+                      <Button size="sm" variant="ghost" isDisabled={idx === 0} onPress={() => moveCustomPriority(id, -1)}>Up</Button>
+                      <Button size="sm" variant="ghost" isDisabled={idx === arr.length - 1} onPress={() => moveCustomPriority(id, 1)}>Down</Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       </section>
+
+      {/* Cash-Flow Integration & Proposed Payment Legs (P6-03, A63, A65) */}
+      {planned.length > 0 && (
+        <section className={CARD} aria-label="Cash-flow integration">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="type-card-title text-ink">12-month cash-flow &amp; Forecast impact</h2>
+                <Badge tone={cashFlowIntegration.isLiquiditySafe ? 'positive' : 'attention'}>
+                  {cashFlowIntegration.isLiquiditySafe ? 'Within cash buffer' : `Buffer breach ${cashFlowIntegration.firstBreachDate}`}
+                </Badge>
+                <Badge tone="neutral">Replaces baseline minimums in scenario (A63)</Badge>
+              </div>
+              <p className="type-caption mt-0.5 text-muted">
+                Simulates dated payoff legs on your cash projection without double-counting minimums or posting any real repayment.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {cashAccounts.length > 0 && (
+                <Select
+                  className="w-48"
+                  label="Funding account"
+                  value={fundingAccountId}
+                  onChange={v => { setFundingAccountId(String(v)); save({ ...settings, fundingAccountId: String(v) }); }}
+                  options={cashAccounts.map(a => ({ id: a.id, label: a.name }))}
+                />
+              )}
+            </div>
+          </div>
+
+          <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-[var(--radius-md)] bg-inset/50 px-3 py-2">
+              <dt className="type-caption text-muted">Strategy payoff</dt>
+              <dd className="type-figure-row text-ink">{advancedPlan.payoff ? monthName(advancedPlan.payoff) : 'Open'}</dd>
+            </div>
+            <div className="rounded-[var(--radius-md)] bg-inset/50 px-3 py-2">
+              <dt className="type-caption text-muted">Total interest &amp; fees</dt>
+              <dd className="type-figure-row text-ink">
+                <Amount value={round2(advancedPlan.totalInterest + advancedPlan.totalFees)} currency={currency} />
+              </dd>
+            </div>
+            <div className="rounded-[var(--radius-md)] bg-inset/50 px-3 py-2">
+              <dt className="type-caption text-muted">Lowest cash (1Y scenario)</dt>
+              <dd className={cn('type-figure-row', (cashFlowIntegration.scenarioLowest?.value ?? 0) < cushion ? 'text-attention-text' : 'text-ink')}>
+                {cashFlowIntegration.scenarioLowest ? <Amount value={cashFlowIntegration.scenarioLowest.value} currency={currency} /> : '—'}
+              </dd>
+            </div>
+            <div className="rounded-[var(--radius-md)] bg-inset/50 px-3 py-2">
+              <dt className="type-caption text-muted">Released cash after payoff (1Y)</dt>
+              <dd className="type-figure-row text-money-in">
+                <Amount value={cashFlowIntegration.releasedAnnualCash} currency={currency} />
+              </dd>
+            </div>
+          </dl>
+
+          {advancedPlan.noMinimumOutstandingIds.length > 0 && (
+            <p className="type-caption mt-3 text-attention-text">
+              Debt(s) with zero minimum payment remain outstanding until an extra/lump payment targets them.
+            </p>
+          )}
+          {advancedPlan.assumptions.length > 0 && (
+            <p className="type-caption mt-2 text-muted">{advancedPlan.assumptions.join(' ')}</p>
+          )}
+        </section>
+      )}
 
       {planned.length > 0 && (
         <>
@@ -587,7 +936,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
                   </div>
                   <p className="type-figure-lg mt-2 text-ink">{plan.payoff ? monthName(plan.payoff) : 'Never'}</p>
                   <p className="type-caption text-muted">
-                    {plan.months === null ? 'The payments do not keep up with the interest.' : `Debt-free in ${duration(plan.months)}.`}
+                    {plan.months === null ? 'Balance remains after 50 years.' : `Debt-free in ${duration(plan.months)}.`}
                   </p>
                   <p className="type-body mt-3 text-ink">
                     Interest <Amount value={plan.interest} currency={currency} className="type-body-strong" />
@@ -755,14 +1104,16 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
               account={accountMap.get(d.id)}
               currency={currency}
               override={settings.overrides?.[d.id]}
+              contract={settings.contracts?.[d.id]}
               onOverride={patch => setOverride(d.id, patch)}
+              onContractChange={contract => setContract(d.id, contract)}
               onResetOverride={() => resetOverride(d.id)}
               onToggleExclude={ex => toggleExclude(d.id, ex)}
             />
           ))}
         </ul>
         <p className="type-caption mt-4 text-muted">
-          Loans use the rate and payment from their schedule unless overridden. Credit cards are included when carrying a balance; toggle off any card you pay in full each month. Amounts are in {currency} at today&apos;s exchange rates.
+          This scenario holds rates and payments constant for up to 50 years. Missing rates and payments default to zero. Future deferrals and fees are omitted. Interest comparisons stop at payoff or the 50-year cutoff. Credit cards are included when carrying a balance; toggle off any card you pay in full each month. Amounts are in {currency} at today&apos;s exchange rates.
         </p>
       </section>
     </div>

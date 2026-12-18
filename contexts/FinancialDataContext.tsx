@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useMemo, ReactNode } from 'react';
-import { Category, Tag, Budget, FinancialGoal, RecurringTransaction, RecurringTransactionOverride, LoanPaymentOverrides, BillPayment, ScheduledPayment, Membership, LifeEvent } from '../types';
+import { Category, Tag, Budget, FinancialGoal, RecurringTransaction, RecurringTransactionOverride, LoanPaymentOverrides, BillPayment, ScheduledPayment, Membership, LifeEvent, ForecastScenario } from '../types';
 import { AccountsContextValue, AccountsProvider, PreferencesContextValue, PreferencesProvider, TransactionsContextValue, TransactionsProvider, WarrantsContextValue, WarrantsProvider, InvoicesContextValue, InvoicesProvider } from './DomainProviders';
 
 interface CategoryContextValue {
@@ -37,6 +37,7 @@ interface ScheduleContextValue {
   recurringTransactionOverrides: RecurringTransactionOverride[];
   loanPaymentOverrides: LoanPaymentOverrides;
   billsAndPayments: BillPayment[];
+  forecastScenarios: ForecastScenario[];
   memberships: Membership[];
   saveRecurringTransaction: (recurringData: Omit<RecurringTransaction, 'id'> & { id?: string }) => void;
   deleteRecurringTransaction: (recurringId: string) => void;
@@ -46,6 +47,8 @@ interface ScheduleContextValue {
   saveBillPayment: (bill: Omit<BillPayment, 'id'> & { id?: string }) => void;
   deleteBillPayment: (billId: string) => void;
   markBillAsPaid: (billId: string, paymentAccountId: string, paymentDate: string) => void;
+  saveForecastScenario: (scenario: Omit<ForecastScenario, 'id'> & { id?: string }) => ForecastScenario;
+  deleteForecastScenario: (scenarioId: string) => void;
   saveMembership: (membership: Omit<Membership, 'id'> & { id?: string }) => void;
   deleteMembership: (membershipId: string) => void;
 }

@@ -58,8 +58,8 @@ export function heatmapRectCells<ColumnDatum, BinDatum>({
   ColumnDatum,
   BinDatum
 >[][] {
-  const width = binWidth - gap;
-  const height = binHeight - gap;
+  const width = Math.max(0, binWidth - gap);
+  const height = Math.max(0, binHeight - gap);
   return data.map((datum, column) => {
     const x = xScale(column);
     return bins(datum).map((bin, row) => {

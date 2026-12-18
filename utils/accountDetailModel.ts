@@ -1,4 +1,6 @@
+import type { Invoice } from '../types';
 import { assetForLoan, loansForAsset } from './accountLinks';
+import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from './balanceEngine';
 import {
   Account,
   BillPayment,
@@ -16,12 +18,8 @@ import {
   calculateStatementPeriods,
   calculateTrendLine,
   convertCurrency,
-  expandRecurringOccurrences,
   flattenCategories,
   generateAmortizationSchedule,
-  generateSyntheticCreditCardPayments,
-  generateSyntheticLoanPayments,
-  generateSyntheticPropertyTransactions,
   parseLocalDate,
   safeAdd,
   safeDivide,
@@ -30,7 +28,8 @@ import {
   toLocalISOString,
   toLocalISOYearMonth,
 } from '../utils';
-import { accountForecast } from './forecastModel';
+import { addDays, makeConverter } from './scheduleModel';
+import { forecastFromData, forecastRateGaps } from './forecastModel';
 
 export interface TxWithMeta {
   tx: Transaction;
@@ -114,16 +113,24 @@ export function resolveRealTodayBalance(
 
   const ref = options?.referenceDate ?? new Date();
   const todayStr = toLocalISOString(new Date(ref.getFullYear(), ref.getMonth(), ref.getDate()));
+  const rawTxs = (transactions || []).filter((item): item is Transaction | TxWithMeta => !!item && typeof item === 'object').map(item => ('tx' in item ? item.tx : item));
+  const splitParentIds = collectSplitParentIds(rawTxs);
+  const effectiveRates = options?.rates ?? options?.conversionRates;
+  const accountForEffect = isAccountObj ? (accountOrBalance as Account) : undefined;
   const normalized = normalizeAccountTransactions(transactions || [], targetCurrency, options);
 
   let realBalance: number = startingBalance;
   for (const { tx, dateStr, amountInAccountCurrency } of normalized) {
     if (filterId && tx.accountId !== filterId) continue;
+    if (isRestatedForBalance(tx, splitParentIds)) continue;
     if (dateStr > todayStr) {
-      realBalance = safeSubtract(realBalance, amountInAccountCurrency);
+      const effect = accountForEffect
+        ? effectiveBalanceEffect(tx, accountForEffect, effectiveRates)
+        : amountInAccountCurrency;
+      realBalance = safeSubtract(realBalance, effect);
     }
   }
-  return safeRound(realBalance, 2);
+  return roundForCurrency(realBalance, targetCurrency);
 }
 
 /**
@@ -168,8 +175,8 @@ export function resolveLoanOutstanding(
     const schedule = generateAmortizationSchedule(loan, filteredTxs, overrides);
     const totalScheduledPrincipal = schedule.reduce((s, p) => safeAdd(s, p.principal), 0);
     const totalScheduledInterest = schedule.reduce((s, p) => safeAdd(s, p.interest), 0);
-    paidPrincipal = schedule.reduce((s, p) => (p.status === 'Paid' ? safeAdd(s, p.principal) : s), 0);
-    paidInterest = schedule.reduce((s, p) => (p.status === 'Paid' ? safeAdd(s, p.interest) : s), 0);
+    paidPrincipal = schedule.reduce((s, p) => (p.status === 'Paid' ? safeAdd(s, p.principal) : p.status === 'Partial' ? safeAdd(s, p.actualPrincipal ?? 0) : s), 0);
+    paidInterest = schedule.reduce((s, p) => (p.status === 'Paid' ? safeAdd(s, p.interest) : p.status === 'Partial' ? safeAdd(s, p.actualInterest ?? 0) : s), 0);
     outstandingPrincipal = Math.max(0, safeSubtract(totalScheduledPrincipal, paidPrincipal));
     outstandingInterest = Math.max(0, safeSubtract(totalScheduledInterest, paidInterest));
   } else {
@@ -255,6 +262,20 @@ export interface SavingsMonthYieldPoint {
  * Monthly rate for an APY (effective annual yield, in %): (1 + APY)^(1/12) − 1.
  * APY / 12 compounded monthly overstates growth (5 % → 5.12 % a year).
  */
+/** AT-405: the rate in effect on a day: the latest dated entry on or before it, else today's `apy`. */
+export const apyOn = (account: Pick<Account, 'apy' | 'rateHistory'>, day: string): number => {
+  const entries = (account.rateHistory ?? []).filter(entry => entry.from <= day).sort((a, b) => a.from.localeCompare(b.from));
+  return entries.length ? entries[entries.length - 1].apy : (account.apy ?? 0);
+};
+
+/** Today's rate becomes a dated entry when it changes, so earlier months keep the rate they earned. */
+export const withRateChange = (previous: Pick<Account, 'apy' | 'rateHistory'> | undefined, nextApy: number | undefined, today: string) => {
+  const before = previous?.apy;
+  if (!previous || nextApy === undefined || nextApy === before) return previous?.rateHistory;
+  const history = previous.rateHistory?.length ? previous.rateHistory : before !== undefined ? [{ from: '0000-01-01', apy: before }] : [];
+  return [...history.filter(entry => entry.from !== today), { from: today, apy: nextApy }];
+};
+
 export function monthlyRateFromApy(apyPct: number): number {
   const apy = Math.max(0, apyPct || 0) / 100;
   return apy > 0 ? Math.pow(1 + apy, 1 / 12) - 1 : 0;
@@ -377,8 +398,10 @@ export function computeSavingsAccountMetrics(
 
     const avgActiveBalance = activeDays > 0 ? sumDailyBal / activeDays : 0;
     const activeMonthFraction = activeDays / daysInMonth;
-    const accruedInterest = apy > 0 && activeDays > 0
-      ? safeRound(avgActiveBalance * monthlyRate * activeMonthFraction, 2)
+    // AT-405: each month earns at the rate it had, not today's.
+    const monthApy = apyOn(account, toLocalISOString(monthStart));
+    const accruedInterest = monthApy > 0 && activeDays > 0
+      ? safeRound(avgActiveBalance * monthlyRateFromApy(monthApy) * activeMonthFraction, 2)
       : 0;
 
     // Full-month projected interest for the current month (or historical month if active)
@@ -1282,6 +1305,7 @@ export interface OperatingAccountOptions extends DetailModelOptions {
   recurringTransactions?: RecurringTransaction[];
   recurringTransactionOverrides?: RecurringTransactionOverride[];
   billsAndPayments?: BillPayment[];
+  invoices?: Invoice[];
   financialGoals?: FinancialGoal[];
   /** Goals counted in the forecast, as chosen on Forecast. Every goal when left out. */
   activeGoalIds?: string[];
@@ -1321,103 +1345,29 @@ export function computeOperatingAccountMetrics(
     }, 0);
   const avgMonthlySpend = safeRound(totalSpend3Months / 3, 2);
 
-  // Full-context synthetic recurring items (BUG-06 fix)
   const contextAccounts = allAccounts.length > 0 ? allAccounts : [account];
-  const syntheticLoans = generateSyntheticLoanPayments(
-    contextAccounts,
-    allTransactions,
-    options.loanPaymentOverrides || {}
-  );
-  const syntheticCC = generateSyntheticCreditCardPayments(contextAccounts, allTransactions);
-  const syntheticProperty = generateSyntheticPropertyTransactions(contextAccounts);
-  const allRecurringItems = [
-    ...(options.recurringTransactions || []),
-    ...syntheticLoans,
-    ...syntheticCC,
-    ...syntheticProperty,
-  ];
+  const goals = options.financialGoals ?? [];
+  const forecast = forecastFromData({
+    recurring: options.recurringTransactions ?? [],
+    overrides: options.recurringTransactionOverrides ?? [],
+    bills: options.billsAndPayments ?? [],
+    invoices: options.invoices,
+    accounts: contextAccounts,
+    transactions: allTransactions,
+    loanPaymentOverrides: options.loanPaymentOverrides,
+  }, [account], goals, options.activeGoalIds ?? goals.map(g => g.id), todayStart,
+    addDays(todayStart, 30), makeConverter(account.currency, effectiveRates));
 
-  // Upcoming 14-day obligations & Safe-to-Spend buffer
-  const horizon14d = new Date(todayStart);
-  horizon14d.setDate(horizon14d.getDate() + 14);
-  let upcomingOutflows14d = 0;
-  const upcomingPayments: Array<{
-    date: string;
-    description: string;
-    amount: number;
-    isRecurring: boolean;
-  }> = [];
-
-  const relevantRecurring = allRecurringItems.filter(
-    (rt) => rt.accountId === account.id && (rt.type === 'expense' || rt.type === 'transfer')
-  );
-  // Shared expander: every frequency (biweekly included), weekend rules, end dates, overrides.
-  relevantRecurring.forEach((rt) => {
-    const occurrences = expandRecurringOccurrences(
-      rt,
-      todayStart,
-      horizon14d,
-      options.recurringTransactionOverrides || []
-    );
-    for (const occ of occurrences) {
-      const amtNative = safeRound(
-        convertCurrency(occ.amount, rt.currency, account.currency, effectiveRates),
-        2
-      );
-      upcomingOutflows14d = safeAdd(upcomingOutflows14d, amtNative);
-      upcomingPayments.push({
-        date: occ.date,
-        description: occ.description,
-        amount: amtNative,
-        isRecurring: true,
-      });
-    }
+  const cutoff = toLocalISOString(addDays(todayStart, 14));
+  const upcomingPayments = forecast.events.flatMap(event => {
+    const leg = event.legs.find(l => l.accountId === account.id && l.amount < 0);
+    if (!leg || event.date > cutoff || event.kind === 'goal') return [];
+    return [{ date: event.date, description: event.description, amount: -leg.amount,
+      isRecurring: event.kind !== 'bill' && event.kind !== 'ledger' }];
   });
-
-  (options.billsAndPayments || []).forEach((bill) => {
-    if (bill.accountId === account.id && bill.status === 'unpaid' && bill.type === 'payment') {
-      const due = parseLocalDate(bill.dueDate);
-      if (due >= todayStart && due <= horizon14d) {
-        const amtNative = safeRound(
-          convertCurrency(Math.abs(bill.amount), bill.currency || account.currency, account.currency, effectiveRates),
-          2
-        );
-        upcomingOutflows14d = safeAdd(upcomingOutflows14d, amtNative);
-        upcomingPayments.push({
-          date: bill.dueDate,
-          description: bill.description,
-          amount: amtNative,
-          isRecurring: false,
-        });
-      }
-    }
-  });
-
-  upcomingPayments.sort((a, b) => a.date.localeCompare(b.date));
+  const upcomingOutflows14d = upcomingPayments.reduce((sum, p) => safeAdd(sum, p.amount), 0);
   const safeToSpend = safeRound(safeSubtract(realTodayBalance, upcomingOutflows14d), 2);
-
-  // 30-day lowest balance in account.currency, from the same forecast as Overview and Forecast (D-111)
-  const forecastEndDate = new Date(todayStart);
-  forecastEndDate.setDate(forecastEndDate.getDate() + 30);
-  const goals = options.financialGoals || [];
-  const forecast = accountForecast(
-    {
-      recurring: options.recurringTransactions || [],
-      overrides: options.recurringTransactionOverrides || [],
-      bills: options.billsAndPayments || [],
-      accounts: contextAccounts,
-      transactions: allTransactions,
-      loanPaymentOverrides: options.loanPaymentOverrides,
-    },
-    account,
-    realTodayBalance,
-    goals,
-    options.activeGoalIds ?? goals.map((goal) => goal.id),
-    todayStart,
-    forecastEndDate,
-    effectiveRates
-  );
-  const lowestBalanceForecast = safeRound(Math.min(realTodayBalance, ...forecast.map((day) => day.value)), 2);
+  const lowestBalanceForecast = safeRound(Math.min(realTodayBalance, ...forecast.days.map(day => day.byAccount[account.id])), 2);
 
   // 6-month inflow vs outflow bar chart
   const inflowOutflow6m: Array<{ name: string; income: number; expense: number; net: number }> = [];
@@ -1483,6 +1433,7 @@ export function computeOperatingAccountMetrics(
   return {
     realTodayBalance,
     safeToSpend,
+    missingForecastRates: forecastRateGaps(forecast, [account], effectiveRates, account.currency),
     upcomingOutflows14d: safeRound(upcomingOutflows14d, 2),
     lowestBalanceForecast,
     avgMonthlySpend,
@@ -1564,11 +1515,11 @@ export function computeLoanAccountMetrics(
   const totalScheduledInterest = schedule.reduce((sum, p) => safeAdd(sum, p.interest), 0);
 
   const totalPaidPrincipal = schedule.reduce(
-    (acc, p) => (p.status === 'Paid' ? safeAdd(acc, p.principal) : acc),
+    (acc, p) => (p.status === 'Paid' ? safeAdd(acc, p.principal) : p.status === 'Partial' ? safeAdd(acc, p.actualPrincipal ?? 0) : acc),
     0
   );
   const totalPaidInterest = schedule.reduce(
-    (acc, p) => (p.status === 'Paid' ? safeAdd(acc, p.interest) : acc),
+    (acc, p) => (p.status === 'Paid' ? safeAdd(acc, p.interest) : p.status === 'Partial' ? safeAdd(acc, p.actualInterest ?? 0) : acc),
     0
   );
 
@@ -2337,5 +2288,41 @@ export function buildSpareChangeGamification(
     nextMilestone,
     activeMonthStreak,
     projectedYearlySavings,
+  };
+}
+
+/**
+ * ACC-03: today's value after a valuation is added or removed. It changes only when the latest valuation dated today or
+ * earlier changes; an older or future-dated entry joins the history and leaves today's value alone (including a value
+ * you set without a history entry). When the latest one is removed and none is left, `fallback` stands.
+ */
+export const valueAfterValuationChange = (
+  before: readonly { date: string; price: number }[],
+  after: readonly { date: string; price: number }[],
+  current: number,
+  today: string,
+  fallback = current,
+): number => {
+  const latest = (history: readonly { date: string; price: number }[]) =>
+    [...history].filter(entry => entry.date.slice(0, 10) <= today).sort((a, b) => a.date.localeCompare(b.date)).pop();
+  const was = latest(before);
+  const now = latest(after);
+  if (was?.date === now?.date && was?.price === now?.price) return current;
+  return now ? now.price : fallback;
+};
+
+/**
+ * AT-405: a monthly interest income for the forecast, to confirm in the usual form, or null when there is no rate or
+ * one is already planned for this account (a recurring income that reads as interest), so interest is never counted twice.
+ */
+export function plannedInterestDraft(account: Account, monthlyInterest: number, recurring: readonly RecurringTransaction[], today: Date) {
+  if (!(account.apy && account.apy > 0) || monthlyInterest <= 0) return null;
+  const planned = recurring.some(rt => rt.type === 'income' && rt.accountId === account.id && /interest|yield|zinsen|intérêts|rente/i.test(`${rt.description} ${rt.category ?? ''}`));
+  if (planned) return null;
+  const first = new Date(today.getFullYear(), today.getMonth() + 1, 1);
+  const start = toLocalISOString(first);
+  return {
+    accountId: account.id, description: 'Interest', category: 'Interest', type: 'income' as const, amount: Math.round(monthlyInterest * 100) / 100,
+    currency: account.currency, frequency: 'monthly' as const, startDate: start, nextDueDate: start, weekendAdjustment: 'on' as const,
   };
 }

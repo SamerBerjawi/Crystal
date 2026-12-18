@@ -17,6 +17,7 @@ import {
 } from '../src/components/bklit';
 import { Amount } from './ui/Money';
 import { useWidgetBox } from './ui/WidgetGrid';
+import { isCorrection } from '../utils/balanceEngine';
 
 interface SpendingCalendarWidgetProps {
   /** Transactions to count, already limited to the accounts in view. */
@@ -50,7 +51,7 @@ const SpendingCalendarWidget: React.FC<SpendingCalendarWidgetProps> = ({ transac
   const { data, spend, stats } = useMemo(() => {
     const spend = new Map<string, DaySpend>();
     for (const tx of transactions) {
-      if (tx.type !== 'expense' || tx.transferId || tx.isSplitParent || tx.isCombinedParent || tx.isBalanceAdjustment) continue;
+      if (tx.type !== 'expense' || tx.transferId || tx.isSplitParent || tx.isCombinedParent || isCorrection(tx)) continue;
       const prev = spend.get(tx.date) ?? { out: 0, count: 0 };
       prev.count += 1;
       prev.out += Math.abs(toDisplay(convertToMain(tx.amount, tx.currency)));

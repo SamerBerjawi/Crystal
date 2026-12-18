@@ -69,3 +69,8 @@ test('markTransactionsReviewedPatch produces minimal patches and clears needsRev
   assert.equal(patches[0].id, 't1');
   assert.equal(patches[0].needsReview, false);
 });
+
+test('mixed queue currencies use account units at the supplied rate', () => {
+  const rows = [tx('a', 'chk', { needsReview: true, amount: 100 }), tx('b', 'chk', { needsReview: true, amount: 110, currency: 'USD' })];
+  assert.equal(groupUnreviewedByAccount(rows, [account('chk', 'Checking')], { EUR: 1, USD: 0.9 }).groups[0].netAmount, 199);
+});

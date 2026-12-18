@@ -2,6 +2,7 @@ import React, { useContext, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { formatCurrency, getMainCurrency } from '../utils';
 import { buildWrapped, wrappedDate, wrappedYears, type Wrapped as WrappedData } from '../utils/wrappedModel';
+import { buildYearbookExportPayload } from '../utils/wrappedYearbook';
 import { useAccountSelector, useTransactionSelector } from '../contexts/DomainProviders';
 import { useCategoryContext, useGoalsContext } from '../contexts/FinancialDataContext';
 import { lifeEventKind } from '../utils/lifeEvents';
@@ -16,6 +17,7 @@ import { EntityGlyph, MerchantLogo } from '../components/EntityIcon';
 import { WrappedStoryModal, getFinancialArchetype } from '../components/WrappedStoryModal';
 import { fireConfetti } from '../components/ui/Confetti';
 import type { Category } from '../types';
+import { accountIdsIn } from '../utils/accountScope';
 
 const CARD = 'surface-card min-w-0 rounded-[var(--radius-xl)] p-5 border border-line transition-all duration-200 hover:border-line-strong';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -177,7 +179,7 @@ const Wrapped: React.FC = () => {
   }, [allCategories]);
 
   const inAnalytics = useMemo(() => {
-    const ids = new Set(accounts.filter(acc => acc.includeInAnalytics ?? true).map(acc => acc.id));
+    const ids = accountIdsIn(accounts, 'reports');
     return ids.size === 0 ? transactions : transactions.filter(tx => ids.has(tx.accountId));
   }, [transactions, accounts]);
   const years = useMemo(() => wrappedYears(inAnalytics), [inAnalytics]);
@@ -198,6 +200,30 @@ const Wrapped: React.FC = () => {
     }
   };
 
+  const exportPrivateYearbook = () => {
+    const payload = buildYearbookExportPayload({
+      wrapped,
+      privacy: {
+        hideAmounts: isPrivate,
+        hideMerchants: isPrivate,
+        hideNames: isPrivate,
+        hideAccounts: isPrivate,
+      },
+      reportingCurrency: currency,
+      generatedAtIso: new Date().toISOString(),
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `crystal-yearbook-${year}${isPrivate ? '-redacted' : ''}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast.success(isPrivate ? 'Redacted yearbook exported' : 'Private yearbook exported');
+  };
+
   const openStory = () => {
     setStoryOpen(true);
   };
@@ -211,12 +237,17 @@ const Wrapped: React.FC = () => {
       <PageHeader
         title="Annual Wrapped"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {picker}
             {wrapped.hasData && (
-              <Button icon="copy-01" variant="ghost" onPress={share}>
-                Copy summary
-              </Button>
+              <>
+                <Button icon="download" variant="secondary" onPress={exportPrivateYearbook}>
+                  {isPrivate ? 'Export redacted' : 'Export private'}
+                </Button>
+                <Button icon="copy-01" variant="ghost" onPress={share}>
+                  Copy summary
+                </Button>
+              </>
             )}
           </div>
         }

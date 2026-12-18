@@ -45,7 +45,8 @@ export type OtherLiabilitySubType = 'Tax' | 'Private Debt' | 'Legal Settlement' 
 
 // Vehicle Specific Types
 export type FuelType = 'Gasoline' | 'Diesel' | 'Electric' | 'Hybrid' | 'LPG';
-export type VehicleOwnership = 'Owned' | 'Leased';
+/** Company: provided by an employer; not yours, so it counts as nothing (A90). */
+export type VehicleOwnership = 'Owned' | 'Leased' | 'Company';
 
 export interface AssetClosureDetails {
   closureType: 'Sold' | 'Returned' | 'Gifted' | 'Written Off' | 'Retired';
@@ -54,6 +55,10 @@ export interface AssetClosureDetails {
   incomeAccountId?: string; // Where the money goes if sold
   notes?: string;
   transactionId?: string; // Linked income transaction
+  /** AT-605: selling costs you entered, for the result only; never booked. */
+  fees?: number;
+  /** AT-605: the asset's value just before it was closed, restored by undo. */
+  valueBefore?: number;
 }
 
 export interface MileageLog {
@@ -62,9 +67,27 @@ export interface MileageLog {
   reading: number;
 }
 
+export interface QuoteObservation {
+  date: string; // ISO Date YYYY-MM-DD
+  price: number;
+  source?: 'twelvedata' | 'web' | 'manual' | 'zero_terminal' | 'broker_statement' | 'last_trade' | 'cost_fallback';
+  status?: 'verified' | 'delayed' | 'stale' | 'manual' | 'locked' | 'estimated_last_trade' | 'estimated_cost' | 'zero_valued' | 'unknown';
+  locked?: boolean;
+  adjusted?: boolean;
+  timestamp?: string;
+  currency?: Currency;
+  unitScale?: number;
+}
+
 export interface PriceHistoryEntry {
   date: string; // ISO Date YYYY-MM-DD
   price: number;
+  source?: QuoteObservation['source'];
+  status?: QuoteObservation['status'];
+  locked?: boolean;
+  adjusted?: boolean;
+  timestamp?: string;
+  currency?: Currency;
 }
 
 export interface Account {
@@ -83,12 +106,26 @@ export interface Account {
   accountNumber?: string; // IBAN or local account number
   routingNumber?: string; // BIC, SWIFT, Sort Code, or Routing Number
   apy?: number; // Annual Percentage Yield for savings
+  /** AT-405: the rate from each date on, oldest first; `apy` is the latest. Recorded when you change the rate. */
+  rateHistory?: { from: string; apy: number }[];
+  /** D-AT-09: the day this property's tax/insurance/HOA/rent stopped being generated from its details (converted to
+   * ordinary recurring items, or created after the change). Set: nothing is generated from its details. */
+  propertySeriesConvertedOn?: string;
   openingDate?: string; // Date account was opened
   /** A fixed term (a bill, bond or term deposit) ends on this date, and the money is paid out or rolled into a new term. */
   maturityDate?: string;
+  /** AT-405: days of notice the bank needs before you can take money out of this savings account. */
+  noticeDays?: number;
   rollsOver?: boolean;
   balanceLastSyncedAt?: string;
   balanceSource?: 'enable_banking' | 'manual';
+  /**
+   * Who sets the balance of a bank-linked account (D-AT-10). Unset or `bank`: a balance sync replaces it (the long-standing
+   * behaviour). `manual`: your balance is kept and the bank's figure is only recorded in `bankObservation`.
+   */
+  balancePolicy?: 'bank' | 'manual';
+  /** The last balance the bank reported. Neutral information: it is never compared with the effective balance or used to correct it. */
+  bankObservation?: { amount: number; currency: Currency; type?: string; observedAt: string };
 
   // Card specific
   expirationDate?: string; // MM/YY
@@ -102,6 +139,14 @@ export interface Account {
   // Investment specific
   subType?: InvestmentSubType;
   expectedRetirementYear?: number; // For Pension Funds
+  /** Optional brokerage cash model: 'direct_settlement' (simplified) or 'cash_account' (explicit settlement cash). */
+  brokerCashModel?: 'direct_settlement' | 'cash_account';
+  /** Linked checking/cash account for direct settlement or funding. */
+  brokerCashAccountId?: string;
+  /** Optional dated opening quantity for untraded holdings without trade history (IR-102). */
+  openingQuantity?: number;
+  openingCostBasis?: number;
+  openingBasisKnown?: boolean;
 
   // Other Assets/Liabilities specific
   otherSubType?: OtherAssetSubType | OtherLiabilitySubType;
@@ -203,9 +248,19 @@ export interface Account {
 
   isPrimary?: boolean;
   includeInAnalytics?: boolean;
+  /** AT-402: separate inclusion; each unset value falls back to includeInAnalytics (utils/accountScope.ts). */
+  inNetWorth?: boolean;
+  inReports?: boolean;
+  inForecast?: boolean;
+  /** Your part of the account, 1-100 percent; unset means all of it. Scales net worth only. */
+  ownershipShare?: number;
   sureId?: string;
   status?: 'open' | 'closed';
   closureDetails?: AssetClosureDetails;
+  /** AT-406: the day the account was closed (status 'closed'); cleared on reopen. */
+  closedOn?: string;
+  /** AT-406: a closed account at zero tucked away in Archived; its history stays. Cleared on reopen. */
+  archivedOn?: string;
 }
 
 export type RecurrenceFrequency = 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly';
@@ -229,6 +284,8 @@ export interface EnableBankingAccount {
   lastSyncedAt?: string;
   /** The bank's ids of synced transactions you deleted; sync skips them (utils/deletedSync.ts). */
   deletedTransactionIds?: string[];
+  /** What the last sync of this account did (AT-201/204): counts, or why it failed. Failed data never advances lastSyncedAt. */
+  lastResult?: { at: string; added: number; updated: number; skippedDeleted: number; error?: string; balanceError?: string };
 }
 
 export interface EnableBankingConnection {
@@ -268,7 +325,71 @@ export type EnableBankingLinkPayload =
   | { linkedAccountId: string; syncStartDate: string }
   | { newAccount: Omit<Account, 'id'>; syncStartDate: string };
 
+export type SpendingAllowanceMode = 'manual' | 'auto';
+export type AllowanceCarryPolicy = 'none' | 'carry-unused';
+
+export interface AllowanceAccountAllocation {
+  accountId: string;
+  amount: number;
+}
+
+export interface AllowanceSeasonalAmount {
+  id: string;
+  fromDate: string;
+  toDate: string;
+  amount: number;
+  label?: string;
+}
+
+export interface SpendingAllowanceConfig {
+  kind: 'allowance';
+  mode: SpendingAllowanceMode;
+  accountAllocations?: AllowanceAccountAllocation[];
+  eligibleAccountIds?: string[];
+  eligibleCategories?: string[];
+  excludedTransactionIds?: string[];
+  carryPolicy?: AllowanceCarryPolicy;
+  /** Optional auto-reconciliation setting to also deduct same-currency pending authorizations. */
+  includePendingInAuto?: boolean;
+  seasonalAmounts?: AllowanceSeasonalAmount[];
+  originBudgetCategory?: string;
+}
+
+export type ScheduledIncomeKind = 'salary' | 'bonus' | 'holiday-pay' | 'additional-salary' | 'benefit' | 'reimbursement' | 'rent' | 'refund' | 'dividend' | 'sale-proceeds' | 'credited-interest';
+export interface ScheduledIncomeDetails {
+  kind?: ScheduledIncomeKind;
+  conditional?: boolean;
+}
+
+export interface SubscriptionPriceRevision {
+  id: string;
+  effectiveDate: string;
+  amount: number;
+  status: 'confirmed' | 'estimated';
+  note?: string;
+}
+
+export interface SubscriptionLifecycleDetails {
+  cancellationDeadline?: string;
+  accessEndsOn?: string;
+  noticeDays?: number;
+  billingTerm?: 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'custom';
+  prepaidNonRefundable?: boolean;
+  priceHistory?: SubscriptionPriceRevision[];
+}
+
 export interface RecurringTransaction {
+  /** Evidence for an existing occurrence when its explicitly linked booked receipt disappears. */
+  deletedReceiptIds?: Record<string, string>;
+  /** Original native amounts of explicitly linked receipts that were reduced, by date and ledger ID. */
+  reducedReceiptAmounts?: Record<string, Record<string, number>>;
+  /** Keep this scheduled payment out of automatic date suggestions. */
+  fixedPaymentDate?: boolean;
+  incomeDetails?: ScheduledIncomeDetails;
+  /** Optional subscription lifecycle metadata & effective-dated price revisions (P4-07, A61, A62). */
+  subscriptionDetails?: SubscriptionLifecycleDetails;
+  /** Optional explicit spending allowance semantics (P3-03 / P3-04). */
+  spendingAllowance?: SpendingAllowanceConfig;
   id: string;
   accountId: string; // from account for transfers
   toAccountId?: string; // to account for transfers
@@ -285,6 +406,7 @@ export interface RecurringTransaction {
   nextDueDate: string;
   dueDateOfMonth?: number; // Day of month (1-31) for monthly/yearly recurrences
   weekendAdjustment: WeekendAdjustment;
+  nonBusinessDates?: string[]; // Additional user-configured closure dates for expected payments.
   isSynthetic?: boolean;
   /** The day you paused it. A paused item leaves totals and forecasts until you resume it (D-093). */
   pausedAt?: string;
@@ -299,6 +421,12 @@ export interface RecurringTransaction {
   overdueGraceDays?: number;
   /** When a free trial ends and the first charge lands; you get a reminder. */
   trialEndsOn?: string;
+  /** For synthetic loan/lending installments: principal and interest breakdown in `currency`. */
+  principalAmount?: number;
+  interestAmount?: number;
+  loanInstallmentNumber?: number;
+  /** For synthetic credit card payments: stable statement period ID (`cardId:start:end`). */
+  statementId?: string;
 }
 
 export interface RecurringTransactionOverride {
@@ -308,6 +436,25 @@ export interface RecurringTransactionOverride {
   amount?: number; // New amount if overridden (signed)
   description?: string; // New description if overridden
   isSkipped?: boolean;
+  /**
+   * Planning 3.0 occurrence override (ADR-001 §2). The key `recurringTransactionId|originalDate` also addresses
+   * derived loan/card/property installments and bills (incl. warrant tax). All fields are forecast-only: they never
+   * change a contract, a bill record or the Ledger.
+   */
+  /** Expected paying account for this occurrence only. */
+  accountId?: string;
+  /** Left out of the forecast and never regenerated as open (distinct from a user skip). */
+  suppressed?: boolean;
+  /** Marked resolved by hand, without a ledger transaction. No cash movement is created. */
+  manualResolution?: boolean;
+  /** Manually closed spending-allowance period without carry-forward debt (P3-03/P3-04). */
+  closedPeriod?: boolean;
+  reason?: string;
+  /** Increases on every write; a stale write or undo with an older revision is a conflict. */
+  revision?: number;
+  updatedAt?: string;
+  /** The source values when the override was first written, to show originals and detect source changes. */
+  source?: { amount: number; date: string; accountId?: string };
 }
 
 export type LoanPaymentOverrides = Record<string, Record<number, Partial<ScheduledPayment>>>;
@@ -330,6 +477,8 @@ export interface Transaction {
   sureId?: string;
   principalAmount?: number;
   interestAmount?: number;
+  /** Optional explicit installment number on the loan's amortization schedule (1-based). */
+  loanInstallmentNumber?: number;
   tagIds?: string[];
   notes?: string;
   /** A property or vehicle this money was for: rent received, repairs, fuel, insurance. Feeds the asset's page. */
@@ -358,10 +507,26 @@ export interface Transaction {
   excludeFromBudget?: boolean;
   /** Newly synced from a bank connection and awaiting quick review. */
   needsReview?: boolean;
+  /** True when a bank-synced transaction is still pending/authorized rather than booked. */
+  isPending?: boolean;
+  /** True when this transaction has been explicitly reversed/returned. */
+  isReversed?: boolean;
+  /** You confirmed this row reverses (refunds) that transaction (AT-305). */
+  reversesTransactionId?: string;
+  /** Your edits, oldest first, at most 20 (utils/transactionHistory.ts, AT-302). */
+  revisions?: import('./utils/transactionHistory').TransactionRevision[];
   /** ISO timestamp when this transaction arrived from a bank sync. */
   syncedAt?: string;
   /** Fields you edited on a bank-synced transaction. Sync leaves them alone (utils/lockedFields.ts). */
-  lockedFields?: ('merchant' | 'description')[];
+  lockedFields?: ('merchant' | 'description' | 'category' | 'amount' | 'date')[];
+  /** A row from a file import that you changed afterwards; undoing the import keeps it (AT-207). */
+  editedAfterImport?: boolean;
+  /** Synced booked row that may be the settled version of this pending row (AT-203). A suggestion, never merged by itself. */
+  settlesPendingId?: string;
+  /** Synced rows: the bank's own values, kept as evidence apart from the values you edit (AT-105). */
+  bankSource?: { merchant: string; description: string; amount: number; date: string };
+  /** TXN-13 / A70: 'inferred' when the location was filled in from a merchant branch, not recorded at purchase. */
+  locationSource?: 'inferred';
 }
 
 export interface DisplayTransaction extends Transaction {
@@ -384,6 +549,39 @@ export interface DisplayTransaction extends Transaction {
   isExpanded?: boolean;
 }
 
+export type InvestmentEventType =
+  | 'buy'
+  | 'sell'
+  | 'deposit'
+  | 'withdrawal'
+  | 'dividend'
+  | 'interest'
+  | 'reinvestment'
+  | 'fee'
+  | 'withholding'
+  | 'grant'
+  | 'vest'
+  | 'split'
+  | 'reverse_split'
+  | 'spinoff'
+  | 'merger'
+  | 'transfer_in'
+  | 'transfer_out'
+  | 'redemption'
+  | 'exercise'
+  | 'expiry'
+  | 'valuation'
+  | 'opening_position'
+  | 'correction';
+
+export type InvestmentEventStatus = 'booked' | 'pending' | 'future' | 'reversed' | 'unresolved';
+
+export interface InvestmentLotAllocation {
+  lotId: string;
+  quantity: number;
+  unitCostReporting?: number;
+}
+
 export interface InvestmentTransaction {
   id: string;
   symbol: string;
@@ -392,8 +590,127 @@ export interface InvestmentTransaction {
   price: number; // Price per unit
   date: string;
   type: 'buy' | 'sell';
+  /** Additive event classification for Investments 3.0 (buy/sell preserved for compatibility). */
+  eventType?: InvestmentEventType;
+  /** Account/broker holding this position. */
+  accountId?: string;
+  /** Canonical instrument ID and exchange-qualified listing ID. */
+  instrumentId?: string;
+  listingId?: string;
+  positionId?: string;
+  /** Explicit trade, settlement, and effective dates. */
+  tradeDate?: string;
+  settlementDate?: string;
+  effectiveDate?: string;
   /** The currency of `price`. Older trades have none and count as EUR (D-026). */
   currency?: Currency;
+  fee?: number;
+  feeCurrency?: Currency;
+  withholding?: number;
+  withholdingCurrency?: Currency;
+  grossAmount?: number;
+  netAmount?: number;
+  /** Explicit settled cash leg in settlement currency. */
+  settlementAmount?: number;
+  settlementCurrency?: Currency;
+  fxRate?: number;
+  fxSource?: string;
+  linkedTransactionId?: string;
+  linkedTransferId?: string;
+  targetAccountId?: string;
+  splitRatio?: number;
+  /** Explicit basis override/known flag (e.g. for opening_position or transfer_in). */
+  basisKnown?: boolean;
+  /** Personal out-of-pocket cash cost per unit (distinct from grant FMV). */
+  personalCashCost?: number;
+  /** Taxable acquisition basis per unit when distinct from economic cost. */
+  taxableBasis?: number;
+  lotAllocations?: InvestmentLotAllocation[];
+  status?: InvestmentEventStatus;
+  lockedFields?: string[];
+  sourceEvidence?: Record<string, unknown>;
+  notes?: string;
+}
+
+export interface InvestmentInstrument {
+  id: string;
+  name: string;
+  isin?: string;
+  assetClass: 'equity' | 'etf' | 'crypto' | 'warrant' | 'pension' | 'spare_change' | 'bond' | 'other';
+  subType?: InvestmentSubType;
+  primaryListingId?: string;
+  economicCurrency?: Currency;
+  aliases: string[];
+  sectorExposure?: Record<string, number>;
+  geographyExposure?: Record<string, number>;
+  fundDisclosures?: { asOfDate: string; underlyingHoldings?: Record<string, number>; accumulating?: boolean };
+  isListed?: boolean;
+}
+
+export interface InvestmentListing {
+  id: string;
+  instrumentId: string;
+  ticker: string;
+  exchangeMic?: string;
+  exchangeName?: string;
+  quoteCurrency: Currency;
+  unitScale?: number;
+  providerMappings?: {
+    twelveDataSymbol?: string;
+    twelveDataExchange?: string;
+    smartPriceUrl?: string;
+  };
+}
+
+export interface InvestmentPosition {
+  id: string;
+  accountId: string;
+  instrumentId: string;
+  listingId?: string;
+  openingDate?: string;
+  openingQuantity?: number;
+  openingCostBasis?: number;
+  openingBasisCurrency?: Currency;
+  basisKnown?: boolean;
+  status: 'open' | 'closed';
+}
+
+export interface InstrumentCollision {
+  id: string;
+  symbol: string;
+  reason: 'multiple_accounts' | 'multiple_currencies' | 'multiple_exchanges' | 'ambiguous_legacy';
+  accountIds: string[];
+  currencies: Currency[];
+  exchanges: string[];
+  resolvedInstrumentId?: string;
+  resolvedAt?: string;
+}
+
+export interface InvestmentLibrary {
+  instruments: InvestmentInstrument[];
+  listings: InvestmentListing[];
+  positions: InvestmentPosition[];
+  unresolvedCollisions: InstrumentCollision[];
+  migrationVersion?: number;
+}
+
+export interface HistoricalFxRateEntry {
+  date: string; // YYYY-MM-DD
+  currency: Currency;
+  rateToEur: number;
+  source: 'ecb' | 'twelvedata' | 'manual' | 'settlement';
+  recordedAt: string;
+  locked?: boolean;
+  note?: string;
+}
+
+export interface HistoricalFxStore {
+  /** Keyed by `${YYYY-MM-DD}:${CURRENCY}` -> entry. */
+  rates: Record<string, HistoricalFxRateEntry>;
+  /** Manual historical overrides keyed by `${YYYY-MM-DD}:${CURRENCY}` that survive provider refresh. */
+  manualOverrides: Record<string, HistoricalFxRateEntry>;
+  lastSyncedFrom?: string;
+  lastSyncedTo?: string;
 }
 
 export interface HoldingSummary {
@@ -408,6 +725,18 @@ export interface HoldingSummary {
   currency?: Currency;
   /** True when no live or manual price exists, so currentValue falls back to the last trade price or cost basis. */
   priceUnavailable?: boolean;
+  /** Quote status & provenance (IR-104/IR-206). */
+  priceStatus?: QuoteObservation['status'];
+  priceSource?: QuoteObservation['source'];
+  priceDate?: string;
+  priceLocked?: boolean;
+  /** Whether all open lots have known acquisition basis (IR-102). */
+  basisComplete?: boolean;
+  /** Canonical identity & optional account scope (IR-101/IR-102). */
+  instrumentId?: string;
+  listingId?: string;
+  accountId?: string;
+  accountIds?: string[];
   type: 'Standard' | 'Warrant';
   subType?: InvestmentSubType;
   warrantId?: string;
@@ -430,6 +759,8 @@ export interface HoldingsOverview {
   unpricedValue?: number;
   investedCapital: number;
   grantedCapital: number;
+  /** Personal cash invested vs grant FMV (IR-102/IR-305). */
+  personalCashInvested?: number;
   distributionData: HoldingDistribution[];
   typeBreakdown: HoldingDistribution[];
 }
@@ -491,11 +822,57 @@ export type GoalType = 'one-time' | 'recurring';
 
 export type GoalCategory = 'savings' | 'expense' | 'income';
 
+export type GoalKind =
+  | 'virtual-reserve'
+  | 'transfer'
+  | 'expense-milestone'
+  | 'expected-income'
+  | 'investment'
+  | 'debt-reduction'
+  | 'ongoing'
+  | 'project';
+
+export type GoalPriority = 'mandatory' | 'protected' | 'flexible';
+
+export interface GoalFundingSource {
+  accountId: string;
+  /** Share of each contribution sourced from this account (0-100). */
+  sharePct?: number;
+  /** Optional explicit contribution cap/amount per period from this account. */
+  amount?: number;
+}
+
+export interface GoalSourceLink {
+  kind: 'bill' | 'invoice' | 'trip' | 'recurring';
+  id: string;
+  label?: string;
+}
+
+export interface GoalMilestone {
+  id: string;
+  name: string;
+  kind: 'deposit' | 'installment' | 'final-payment' | 'income';
+  amount: number;
+  date: string;
+  accountId?: string;
+  currency?: Currency;
+  priority?: GoalPriority;
+  sourceLink?: GoalSourceLink;
+  paid?: boolean;
+  paidTransactionId?: string;
+}
+
 export type GoalProjectionStatus = 'on-track' | 'at-risk' | 'off-track';
 
 export interface GoalProjection {
   projectedDate: string;
   status: GoalProjectionStatus;
+}
+
+export interface GoalContributionLink {
+  transactionId: string;
+  /** Part of the saved manual baseline explicitly attributed to this receipt. */
+  manualOverlap: number;
 }
 
 export interface FinancialGoal {
@@ -505,7 +882,8 @@ export interface FinancialGoal {
   goalCategory?: GoalCategory;
   transactionType: 'income' | 'expense';
   amount: number; // This is the TARGET amount
-  currentAmount: number; // This is the current saved amount
+  currentAmount: number; // Manual progress baseline, before explicit booked contribution reconciliation.
+  bookedContributions?: GoalContributionLink[];
   currency: Currency;
   parentId?: string;
   isBucket?: boolean;
@@ -522,6 +900,28 @@ export interface FinancialGoal {
   dueDateOfMonth?: number;
   completed?: boolean;
   disabled?: boolean;
+  /** Explicit Goal 3.0 lifecycle classification (P4-01). Legacy records derive a display kind without altering semantics. */
+  goalKind?: GoalKind;
+  /** Priority used for reserve allocation and funding optimization (mandatory > protected > flexible). */
+  priority?: GoalPriority;
+  /** Explicitly earmarks funded savings as a virtual account reserve without moving bank cash (P4-01/P4-03). */
+  isVirtualReserve?: boolean;
+  /** Account whose cash balance holds this virtual reserve (defaults to destinationAccountId or paymentAccountId). */
+  reserveAccountId?: string;
+  /** Marks this reserve as part of the user's emergency cushion (for global cushion overlap checks). */
+  isEmergencyCushion?: boolean;
+  /** Multiple funding accounts for contributions/sinking funds (P4-03). */
+  fundingSources?: GoalFundingSource[];
+  /** Links to external planning obligations (bills, invoices, trips, recurring series) so milestones never double-count. */
+  sourceLinks?: GoalSourceLink[];
+  /** Booked expense ledger transaction IDs that consumed/settled a reserved expense goal (A52). */
+  expenseTransactionIds?: string[];
+  /** Explicit manual expense settled override when a reserved expense has been spent. */
+  expenseSettledAmount?: number;
+  /** Project milestones for phased or multi-date project goals (P4-04). */
+  milestones?: GoalMilestone[];
+  /** User notes on the goal. */
+  notes?: string;
   // For UI display, calculated dynamically
   projection?: GoalProjection;
 }
@@ -541,6 +941,12 @@ export interface Budget {
   amount: number;
   period: 'monthly'; // For now, only monthly
   currency: Currency;
+  /** Optional month-specific target overrides keyed by month number '1'..'12' (P3-02). */
+  seasonalAmounts?: Record<string, number>;
+  /** Optional analytics tag distinguishing essential vs discretionary spending limits (P3-02). */
+  classification?: 'essential' | 'discretionary';
+  /** Optional per-budget rollover of unused/overspent delta from previous month (P3-02). */
+  rollover?: boolean;
 }
 
 export interface BudgetSuggestion {
@@ -620,6 +1026,8 @@ export interface TransactionRuleCondition {
   field: RuleFieldCondition;
   operator: RuleOperator;
   value: string;
+  /** TXN-05: amount conditions only. Set: matches only transactions in this currency. Unset (older rules): any currency. */
+  currency?: string;
 }
 
 export interface TransactionRuleAction {
@@ -664,6 +1072,8 @@ export interface RuleRunBackup {
     originalDescription: string;
     /** Only on runs that could set a property or vehicle. Older runs never changed it. */
     originalAssetId?: string;
+    /** What the run set, per field (AT-107). Undo only reverts a field that still holds this value. Older runs lack it. */
+    applied?: Partial<Record<'category' | 'merchant' | 'description' | 'assetId', string>>;
   }[];
 }
 
@@ -704,6 +1114,10 @@ export interface InvestmentPriceConfig {
   binding?: SmartPriceBinding;
   lastFetchedPrice?: number;
   lastFetchedAt?: string;
+  /** Manual price lock preserved across batch provider refreshes (AT-015). */
+  locked?: boolean;
+  lockedAt?: string;
+  lockedPrice?: number;
 }
 
 export interface TripSettings {
@@ -738,6 +1152,12 @@ export interface AppPreferences {
   ignoredSubscriptions?: string[];
   ignoredBillMatches?: string[];
   ignoredTransferMatches?: string[];
+  /** Reversal suggestions you said are unrelated: `${reversalId}:${originalId}`. */
+  ignoredReversalMatches?: string[];
+  /** Manual-vs-bank duplicates you said are different (AT-306). */
+  ignoredDuplicateMatches?: string[];
+  /** Saved Ledger filters (utils/ledgerViews.ts, AT-301). */
+  ledgerViews?: import('./utils/ledgerViews').LedgerView[];
   /** Financial independence plan (utils/fireCone.ts). Missing values use your own figures or the defaults. */
   fire?: import('./utils/fireCone').FireSettings;
   /** Trip mode (utils/trips.ts): the home country, if detecting it is wrong, and which map tiles to use. */
@@ -745,7 +1165,15 @@ export interface AppPreferences {
   dismissedBillNotifications?: string[];
   /** Insight card ids you dismissed on the Overview (utils/insightsModel.ts). */
   dismissedInsights?: string[];
+  /** Dismissed historical spending-allowance suggestions (P3-05). */
+  dismissedAllowanceSuggestions?: string[];
+  /** A66: rule suggestions you dismissed on Rules (suggestion ids are built from the evidence, so new evidence shows again). */
+  dismissedRuleSuggestions?: string[];
+  /** AT-802: Data checks you dismissed on All accounts (ids come from the evidence). */
+  dismissedDataIssues?: string[];
   matcherConfig?: import('./utils/matcherConfig').MatcherConfig;
+  /** Import column choices per file layout (utils/importReview.ts). */
+  importMappings?: Record<string, import('./utils/importReview').SavedImportMapping>;
   /** Goals counted in the forecast. Unset until the first time goals are known. */
   activeGoalIds?: string[];
   knownGoalIds?: string[];
@@ -794,6 +1222,22 @@ export interface AppPreferences {
   dashboardQuickActionIds?: string[];
   /** Held back from Safe to spend, in EUR. */
   safeToSpendCushion?: number;
+  /** Financial Action Center (P7-01) user dismissals: issueKey -> ISO timestamp when dismissed. */
+  actionIssueDismissals?: Record<string, string>;
+  /** Financial Action Center (P7-01) user snoozes: issueKey -> wake YYYY-MM-DD date. */
+  actionIssueSnoozes?: Record<string, string>;
+  /** Optional recurring planning workflow configurations (P7-02). */
+  recurringWorkflows?: RecurringWorkflowConfig[];
+  /** Completion history for recurring planning workflows (P7-02). */
+  workflowCompletionHistory?: WorkflowCompletionRecord[];
+  /** Privacy default for workflow/action notifications: false (no monetary amounts in banners by default, P7-02). */
+  actionNotificationShowAmounts?: boolean;
+  /** Immutable, versioned as-of forecast snapshots (P7-03). */
+  forecastSnapshots?: ForecastSnapshot[];
+  /** Explicit auto-snapshot cadence and retention configuration (P7-03). */
+  forecastSnapshotConfig?: ForecastSnapshotConfig;
+  /** How goal virtual reserves combine with global `safeToSpendCushion`: stack both or avoid double-counting emergency overlap. */
+  goalReserveCushionPolicy?: 'stack' | 'overlap';
   /** Account-level flag (kept with the data, not the browser) so onboarding does not reappear on a new device. */
   onboardingCompleted?: boolean;
   /** Savings sprints the user started; synced across devices. */
@@ -809,21 +1253,38 @@ export interface AppPreferences {
   lastRuleRunBackup?: RuleRunBackup;
   ruleExecutionHistory?: RuleRunBackup[];
   ruleExecutionLogs?: RuleExecutionLog[];
+  /** Canonical instrument library, exchange listings, account positions, and unresolved symbol collisions (IR-101). */
+  investmentLibrary?: InvestmentLibrary;
+  /** Date-specific FX rates and manual historical overrides (IR-103). */
+  historicalFx?: HistoricalFxStore;
 }
 
 // New types for Bills & Payments
-export type BillPaymentStatus = 'unpaid' | 'paid' | 'expired';
+export type BillPaymentStatus = 'unpaid' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled' | 'waived';
 
 export interface BillPayment {
+  /** Keep this scheduled payment out of automatic date suggestions. */
+  fixedPaymentDate?: boolean;
+  incomeDetails?: ScheduledIncomeDetails;
+  /** Derived legacy tax amount whose currency has not been confirmed. */
+  currencyUnverified?: boolean;
+  /** Display history for a linked ledger payment that stopped covering this bill. */
+  reopeningReason?: 'deleted' | 'reversed' | 'coverage-reduced';
   id: string;
   description: string;
   amount: number; // positive for deposit, negative for payment
+  paidAmount?: number; // settled portion when status === 'partial'
   type: 'deposit' | 'payment' | 'transfer';
   currency: Currency;
   dueDate: string;
   status: BillPaymentStatus;
+  resolvedDate?: string;
+  linkedTransactionId?: string;
+  /** Further payments that settle this bill with the first (P2-03, A28). */
+  linkedTransactionIds?: string[];
   accountId?: string; // The account it was paid from/to
   toAccountId?: string; // Destination account when type === 'transfer'
+  tripId?: string; // Explicit one-time payment created from Trips.
   warrantId?: string;
   merchant?: string;
   category?: string;
@@ -867,14 +1328,25 @@ export interface InvoiceItem {
   total: number;
 }
 
+export type PaymentTermStatus = 'pending' | 'partial' | 'paid' | 'withheld' | 'expired' | 'cancelled' | 'waived';
+
 export interface PaymentTerm {
+  /** Native currency for warrant-tax terms. Older terms may have no recorded currency. */
+  currency?: Currency;
   id: string;
   label: string; // e.g. "Deposit", "Completion"
   percentage: number; // % of total
   amount: number;
+  paidAmount?: number; // Settled amount when status === 'partial'
   dueDate: string;
-  status: 'pending' | 'paid';
+  /** Optional deferred forecast payment date; contractual `dueDate` remains unchanged (AT-035). */
+  effectiveForecastDate?: string;
+  status: PaymentTermStatus;
   accountId?: string;
+  resolvedDate?: string;
+  linkedTransactionId?: string;
+  linkedTransactionIds?: string[]; // Additional booked installments for a warrant tax term.
+  reopeningReason?: BillPayment['reopeningReason'];
 }
 
 export interface Invoice {
@@ -966,6 +1438,60 @@ export interface CleanupProposal {
   changes: CleanupChange[];
 }
 
+export type ForecastScenarioChangeKind =
+  | 'income-shift'
+  | 'add-event'
+  | 'defer-bill'
+  | 'override-bill-amount'
+  | 'suppress-bill'
+  | 'adjust-allowance'
+  | 'toggle-goal'
+  | 'pause-series';
+
+export interface ForecastScenarioChange {
+  id: string;
+  kind: ForecastScenarioChangeKind;
+  label: string;
+  targetId?: string;
+  accountId?: string;
+  amount?: number;
+  date?: string;
+  endDate?: string;
+  cadence?: 'one-time' | 'monthly';
+  pctDelta?: number;
+  delayDays?: number;
+  goalActive?: boolean;
+  /** Captured target revision/value at authoring time for conflict checks during apply (A73). */
+  snapshotValue?: string;
+}
+
+export interface ForecastScenarioAssumptions {
+  incomeChange: number;
+  excludeConditionalIncome?: boolean;
+  excludeSpendingAllowances?: boolean;
+  allowanceChange?: number;
+  marketReturn: number;
+  inflation: number;
+  creditedInterestOnly?: boolean;
+  fxShockPct?: number;
+  incomeDelayDays?: number;
+  extraMonthlyDebtCost?: number;
+}
+
+export interface ForecastScenario {
+  id: string;
+  name: string;
+  description?: string;
+  version: number;
+  baselineRevision: string;
+  createdAt: string;
+  updatedAt: string;
+  assumptions: ForecastScenarioAssumptions;
+  changes: ForecastScenarioChange[];
+  suppressDebtAccountIds?: string[];
+  isStressPreset?: boolean;
+}
+
 export interface FinancialData {
   accounts: Account[];
   transactions: Transaction[];
@@ -985,6 +1511,7 @@ export interface FinancialData {
   expenseCategories: Category[];
   preferences: AppPreferences;
   billsAndPayments: BillPayment[];
+  forecastScenarios?: ForecastScenario[];
   accountOrder?: string[];
   tags?: Tag[];
   manualWarrantPrices?: Record<string, number | undefined>;
@@ -1015,6 +1542,80 @@ export interface Task {
   linkedEntityType?: 'goal' | 'bill' | 'account';
   linkedEntityId?: string;
   linkedEntityName?: string;
+  /** Optional reference to a deterministic Financial Action Center issue key (P7-01). Completing the task never marks the financial obligation settled (A79). */
+  sourceIssueKey?: string;
+}
+
+export type RecurringWorkflowTemplateId =
+  | 'monthly-review'
+  | 'annual-plan'
+  | 'tax-prep'
+  | 'insurance-renewal'
+  | 'subscription-review'
+  | 'loan-verification';
+
+export type RecurringWorkflowCadence = 'monthly' | 'quarterly' | 'semi-annual' | 'yearly';
+
+export interface RecurringWorkflowConfig {
+  id: RecurringWorkflowTemplateId;
+  title: string;
+  cadence: RecurringWorkflowCadence;
+  targetPage: Page;
+  enabled: boolean;
+  nextDueDate: string; // YYYY-MM-DD
+  lastCompletedAt?: string;
+}
+
+export interface WorkflowCompletionRecord {
+  id: string;
+  workflowId: RecurringWorkflowTemplateId;
+  completedDate: string; // YYYY-MM-DD
+  completedAt: string; // ISO timestamp
+  periodKey: string;
+}
+
+export type ForecastSnapshotCadence = 'off' | 'weekly' | 'monthly';
+
+export interface ForecastSnapshotConfig {
+  cadence: ForecastSnapshotCadence;
+  maxRetained: number;
+  lastAutoSnapshotDate?: string;
+}
+
+export interface ForecastSnapshot {
+  id: string;
+  version: number;
+  createdAt: string;
+  asOfDate: string;
+  targetEndDate: string;
+  horizonDays: number;
+  scopeAccountIds: string[];
+  currency: Currency;
+  scenarioId: string;
+  scenarioName: string;
+  modeLabel: string;
+  assumptions: {
+    incomeChange: number;
+    excludeConditionalIncome?: boolean;
+    excludeSpendingAllowances?: boolean;
+    allowanceChange?: number;
+    marketReturn: number;
+    inflation: number;
+    creditedInterestOnly?: boolean;
+  };
+  conversionRatesSnapshot: Record<string, number>;
+  baselineRevision: string;
+  openingCash: number;
+  projectedClosingCash: number;
+  projectedLowestCash: number;
+  projectedLowestDate: string;
+  committedInflows: number;
+  committedOutflows: number;
+  estimatedAllowancesTotal: number;
+  goalTransfersTotal: number;
+  eventCount: number;
+  sourceType: 'explicit' | 'scheduled';
+  immutable: true;
 }
 
 export interface Warrant {
@@ -1024,9 +1625,22 @@ export interface Warrant {
   grantDate: string;
   quantity: number;
   grantPrice: number;
+  /** Native denomination of the recorded grant price. */
+  grantCurrency?: Currency;
+  /** Personal cash contribution paid at grant/exercise if any (distinct from grant FMV). */
+  personalCost?: number;
+  /** Taxable acquisition basis per unit when distinct from grant FMV. */
+  taxableBasisPerUnit?: number;
+  /** Optional investment/broker account holding the granted units. */
+  accountId?: string;
+  grantTerms?: string;
+  vestingDate?: string;
+  restrictionEndDate?: string;
   taxType?: 'amount' | 'percentage';
   taxValue?: number;
   taxAmount?: number;
+  /** Verified denomination of the fixed tax amount. */
+  taxCurrency?: Currency;
   taxAccountId?: string;
   taxPayments?: PaymentTerm[];
 }
@@ -1055,6 +1669,16 @@ export interface ScraperConfig {
   options: ScraperOptions;
 }
 
+export interface DebtContractTerms {
+  effectiveRateChanges?: { effectiveMonth: number; newRate: number }[];
+  paymentHolidays?: number[];
+  balloonAmount?: number;
+  balloonMonth?: number;
+  earlyRepaymentFeePct?: number;
+  earlyRepaymentFeeFlat?: number;
+  payoffCutoffMonths?: number;
+}
+
 /** What you set yourself in the debt payoff planner: extra monthly payment, lump sum, active strategy, excluded debts, and rate/payment overrides. */
 export interface DebtPlanSettings {
   extra?: number;
@@ -1062,6 +1686,12 @@ export interface DebtPlanSettings {
   strategy?: 'avalanche' | 'snowball' | 'minimums';
   excludedIds?: string[];
   overrides?: Record<string, { rate?: number; payment?: number }>;
+  /** Optional Phase 6 contract & advanced strategy preferences (strictly additive). */
+  fundingAccountId?: string;
+  periodicLumpAmount?: number;
+  periodicLumpEveryMonths?: number;
+  targetPayoffMonths?: number;
+  contracts?: Record<string, DebtContractTerms>;
 }
 
 export interface ScheduledPayment {
@@ -1071,10 +1701,24 @@ export interface ScheduledPayment {
   principal: number;
   interest: number;
   outstandingBalance: number;
-  status: 'Paid' | 'Due' | 'Upcoming' | 'Overdue' | 'Deferred';
+  status: 'Paid' | 'Partial' | 'Due' | 'Upcoming' | 'Overdue' | 'Deferred';
   deferralType?: 'full' | 'interest_only';
   extraPrincipal?: number;
   transactionId?: string;
+  /** All transaction IDs allocated to this installment (supports multiple partial/mixed payments). */
+  transactionIds?: string[];
+  /** Amount actually paid toward this installment so far. */
+  paidAmount?: number;
+  /** Remaining unpaid installment total (`0` when `Paid`). */
+  remainingAmount?: number;
+  /** Remaining unpaid principal portion for `Partial` installments. */
+  remainingPrincipal?: number;
+  /** Remaining unpaid interest portion for `Partial` installments. */
+  remainingInterest?: number;
+  /** Actual principal paid so far on `Partial` / `Paid` installments. */
+  actualPrincipal?: number;
+  /** Actual interest paid so far on `Partial` / `Paid` installments. */
+  actualInterest?: number;
   note?: string;
 }
 

@@ -1,8 +1,11 @@
 import { useState, useMemo } from 'react';
 import { Transaction, RecurringTransaction, BillPayment, Account, Currency } from '../types';
-import { parseLocalDate, toLocalISOString, adjustDateForWeekend, convertToMain } from '../utils';
+import { parseLocalDate, toLocalISOString, adjustDateForWeekend, advanceRecurrenceDate, convertToMain, safeAdd } from '../utils';
 import { MatcherConfig, DEFAULT_MATCHER_CONFIG } from './useMatcherConfig';
 import { warnIgnored } from '../utils/logging';
+import { billLinkIds, coversOccurrence } from '../utils/scheduleModel';
+import { projectionImpact, type ForecastData, type Projection } from '../utils/forecastModel';
+import { explicitBillLinks, linkBillPayment, restoreOf } from '../utils/manualMatch';
 
 export interface SyncedBillMatchSuggestion {
   id: string; // unique identifier for the match suggestion
@@ -18,7 +21,12 @@ export interface SyncedBillMatchSuggestion {
   matchedAmount: number; // planned amount
   matchedCurrency?: Currency; // currency of the planned item
   matchedName: string; // planned description or merchant
+  /** Other planned items this payment fits almost as well (within AMBIGUITY_MARGIN points): the user picks (P2-03). */
+  alternatives?: { id: string; itemType: 'recurring' | 'bill'; name: string; date: string; score: number }[];
 }
+
+/** Two candidates this close in score are a coin flip, so neither is approved in bulk. */
+export const AMBIGUITY_MARGIN = 5;
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -161,8 +169,11 @@ function getClosestRecurringDueDate(rt: RecurringTransaction, txDate: Date): { t
   }
 
   // Include weekend-adjusted versions of candidate dates if weekend strategy is active
+  // Cycles before `nextDueDate` are already paid, skipped or posted: a payment is never suggested for them (P2-03).
+  // `nextDueDate` itself is in the list, so there is always at least one open cycle.
+  const openDates = rawDates.filter(d => d.getTime() >= rtNextDate.getTime());
   const datesToCheck: Date[] = [];
-  for (const d of rawDates) {
+  for (const d of openDates) {
     datesToCheck.push(d);
     if (rt.weekendAdjustment && rt.weekendAdjustment !== 'on') {
       const adjStr = adjustDateForWeekend(toLocalISOString(d), rt.weekendAdjustment);
@@ -187,6 +198,298 @@ function getClosestRecurringDueDate(rt: RecurringTransaction, txDate: Date): { t
   };
 }
 
+/** Every synced transaction's best planned match, with close runners-up as `alternatives`. Pure, for tests. */
+export const findSyncedBillMatches = (
+  transactions: Transaction[],
+  recurringTransactions: RecurringTransaction[],
+  billsAndPayments: BillPayment[],
+  ignoredMatchIds: string[] = [],
+  config: MatcherConfig = DEFAULT_MATCHER_CONFIG,
+  now: Date = new Date(),
+  invoiceReceiptIds: readonly string[] = [],
+): SyncedBillMatchSuggestion[] => {
+  const results: SyncedBillMatchSuggestion[] = [];
+
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  const lookbackLimit = config.lookbackDays ?? 30;
+  const maxDaysDiff = config.dateVarianceDays ?? 4;
+  const maxAmountPercent = config.amountVariancePercent ?? 10;
+
+  // Anchor to today's date so future scheduled transactions don't poison reference time
+  const refTime = today.getTime();
+
+  // Candidate transactions: non-transfer, non-recurring-linked, non-restated transactions within lookback window
+  // A payment a bill already holds is spoken for: never offer it again for another item (P2-03, one payment once).
+  const claimed = new Set([...billsAndPayments.flatMap(billLinkIds), ...invoiceReceiptIds]);
+  const candidateTxs = transactions.filter(tx => {
+    if (tx.transferId || tx.recurringSourceId || tx.linkedInvoiceId || claimed.has(tx.id) || tx.isBalanceAdjustment || tx.isSplitParent || tx.isCombinedParent) return false;
+
+    const txDate = parseLocalDate(tx.date);
+    const daysOld = (refTime - txDate.getTime()) / ONE_DAY_MS;
+    // Allow recent past transactions up to lookbackLimit, and scheduled/future transactions up to 14 days
+    return daysOld <= lookbackLimit && daysOld >= -14;
+  });
+
+  if (candidateTxs.length === 0) return results;
+
+  // Track matched item IDs during this run to prevent assigning the same bill/recurring item twice
+  const matchedBillIds = new Set<string>();
+  const matchedRecurringIds = new Set<string>();
+
+  for (const tx of candidateTxs) {
+    const txDate = parseLocalDate(tx.date);
+    const txCurrency = (tx.currency as Currency) || 'EUR';
+    const txAmountEur = Math.abs(convertToMain(tx.amount, txCurrency));
+    const txAmountAbs = Math.abs(tx.amount);
+    const txCandidates = [tx.merchant, tx.description, tx.notes];
+
+    let bestMatch: SyncedBillMatchSuggestion | null = null;
+    let highestScore = 0;
+    const contenders: NonNullable<SyncedBillMatchSuggestion['alternatives']> = [];
+
+    // 1. Check against Unpaid Bills
+    for (const bill of billsAndPayments) {
+      if (bill.status !== 'unpaid' && bill.status !== 'partial') continue;
+      if (matchedBillIds.has(bill.id)) continue;
+
+      // Direction / type check
+      const isBillPayment = bill.type === 'payment' || bill.amount < 0;
+      const isBillDeposit = bill.type === 'deposit' || bill.amount > 0;
+      if (tx.type === 'expense' && !isBillPayment) continue;
+      if (tx.type === 'income' && !isBillDeposit) continue;
+
+      const billDate = parseLocalDate(bill.dueDate);
+      const billCurrency = (bill.currency as Currency) || 'EUR';
+      const billAmountEur = Math.abs(convertToMain(bill.amount, billCurrency));
+      const billAmountAbs = Math.abs(bill.amount);
+
+      // Date variance check
+      const daysDiff = Math.abs((txDate.getTime() - billDate.getTime()) / ONE_DAY_MS);
+      if (daysDiff > maxDaysDiff + 0.5) continue;
+
+      // Amount variance check (EUR normalized)
+      const amountDiffEur = Math.abs(txAmountEur - billAmountEur);
+      const amountDiffPercent = billAmountEur > 0 ? (amountDiffEur / billAmountEur) * 100 : 0;
+      if (amountDiffPercent > maxAmountPercent + 0.5 && amountDiffEur > 2.0) continue;
+
+      // Hard gate: wildly different amounts should never match
+      if (amountDiffPercent > 20 && amountDiffEur > 5) continue;
+
+      // Multi-attribute text similarity check
+      const billCandidates = [bill.description, (bill as any).payee];
+      const { maxSim: nameSim, hasSubstring } = getBestTextSimilarity(txCandidates, billCandidates);
+
+      const isAccountMatch = !!(bill.accountId && tx.accountId && bill.accountId === tx.accountId);
+
+      // Gate: if requireNameMatch is enabled, enforce it
+      if (config.requireNameMatch && nameSim < 0.25 && !hasSubstring) continue;
+
+      // If requireNameMatch is false, allow low name similarity only if amount and date are very close
+      if (!config.requireNameMatch && nameSim < 0.15 && !hasSubstring) {
+        const isHighPrecisionMatch = (amountDiffPercent <= 2 || amountDiffEur <= 0.5) && daysDiff <= 2.5;
+        if (!isHighPrecisionMatch || (!isAccountMatch && amountDiffEur > 0.05)) {
+          continue;
+        }
+      }
+
+      // Calculate confidence score (0 - 100)
+      // Date 30 + Amount 35 + Name 35 (+10 account match bonus)
+      const dateScore = Math.max(0, 30 * (1 - daysDiff / (maxDaysDiff + 1)));
+      const amountScore = Math.max(0, 35 * (1 - amountDiffPercent / (maxAmountPercent + 1)));
+      const nameScore = hasSubstring ? Math.max(20, 35 * nameSim) : Math.min(35, 35 * nameSim);
+      const accountBonus = isAccountMatch ? 10 : 0;
+      const score = Math.min(100, Math.round(dateScore + amountScore + nameScore + accountBonus));
+
+      const minScore = config.minMatchScore ?? 50;
+      if (score >= minScore && !ignoredMatchIds.includes(`bill-${tx.id}-${bill.id}`)) {
+        contenders.push({ id: `bill-${tx.id}-${bill.id}`, itemType: 'bill', name: bill.description, date: bill.dueDate, score });
+      }
+      if (score >= minScore && score > highestScore) {
+        const matchId = `bill-${tx.id}-${bill.id}`;
+        if (ignoredMatchIds.includes(matchId)) continue;
+
+        highestScore = score;
+        bestMatch = {
+          id: matchId,
+          transaction: tx,
+          itemType: 'bill',
+          billItem: bill,
+          matchScore: score,
+          amountDiff: txAmountAbs - billAmountAbs,
+          amountDiffPercent: Math.round(amountDiffPercent * 10) / 10,
+          daysDiff: Math.round(daysDiff),
+          matchedDate: bill.dueDate,
+          matchedAmount: billAmountAbs,
+          matchedCurrency: billCurrency,
+          matchedName: bill.description,
+        };
+      }
+    }
+
+    // 2. Check against Recurring Transactions
+    for (const rt of recurringTransactions) {
+      if (rt.isSkipped || rt.pausedAt) continue;
+      if (matchedRecurringIds.has(rt.id)) continue;
+
+      // Direction check
+      if (tx.type !== rt.type && rt.type !== 'transfer') continue;
+
+      const rtCurrency = (rt.currency as Currency) || 'EUR';
+      const rtAmountEur = Math.abs(convertToMain(rt.amount, rtCurrency));
+      const rtAmountAbs = Math.abs(rt.amount);
+
+      // Calculate closest recurring cycle due date
+      const { targetDate: rtClosestDate, daysDiff } = getClosestRecurringDueDate(rt, txDate);
+
+      if (daysDiff > maxDaysDiff + 0.5) continue;
+
+      // Amount variance check (EUR normalized)
+      const amountDiffEur = Math.abs(txAmountEur - rtAmountEur);
+      const amountDiffPercent = rtAmountEur > 0 ? (amountDiffEur / rtAmountEur) * 100 : 0;
+      if (amountDiffPercent > maxAmountPercent + 0.5 && amountDiffEur > 2.0) continue;
+
+      // Hard gate: wildly different amounts should never match
+      if (amountDiffPercent > 20 && amountDiffEur > 5) continue;
+
+      // Multi-attribute text similarity check
+      const rtCandidates = [rt.merchant, rt.description];
+      const { maxSim: nameSim, hasSubstring } = getBestTextSimilarity(txCandidates, rtCandidates);
+
+      const isAccountMatch = !!(rt.accountId && tx.accountId && rt.accountId === tx.accountId);
+
+      // Gate: if requireNameMatch is enabled, enforce it
+      if (config.requireNameMatch && nameSim < 0.25 && !hasSubstring) continue;
+
+      // If requireNameMatch is false, allow low name similarity only if amount and date are very close
+      if (!config.requireNameMatch && nameSim < 0.15 && !hasSubstring) {
+        const isHighPrecisionMatch = (amountDiffPercent <= 2 || amountDiffEur <= 0.5) && daysDiff <= 2.5;
+        if (!isHighPrecisionMatch || (!isAccountMatch && amountDiffEur > 0.05)) {
+          continue;
+        }
+      }
+
+      // Calculate confidence score (0 - 100)
+      // Date 30 + Amount 35 + Name 35 (+10 account match bonus)
+      const dateScore = Math.max(0, 30 * (1 - daysDiff / (maxDaysDiff + 1)));
+      const amountScore = Math.max(0, 35 * (1 - amountDiffPercent / (maxAmountPercent + 1)));
+      const nameScore = hasSubstring ? Math.max(20, 35 * nameSim) : Math.min(35, 35 * nameSim);
+      const accountBonus = isAccountMatch ? 10 : 0;
+      const score = Math.min(100, Math.round(dateScore + amountScore + nameScore + accountBonus));
+
+      const minScore = config.minMatchScore ?? 50;
+      if (score >= minScore && !ignoredMatchIds.includes(`recurring-${tx.id}-${rt.id}`)) {
+        contenders.push({ id: `recurring-${tx.id}-${rt.id}`, itemType: 'recurring', name: rt.merchant || rt.description, date: toLocalISOString(rtClosestDate), score });
+      }
+      if (score >= minScore && score > highestScore) {
+        const matchId = `recurring-${tx.id}-${rt.id}`;
+        if (ignoredMatchIds.includes(matchId)) continue;
+
+        highestScore = score;
+        bestMatch = {
+          id: matchId,
+          transaction: tx,
+          itemType: 'recurring',
+          recurringItem: rt,
+          matchScore: score,
+          amountDiff: txAmountAbs - rtAmountAbs,
+          amountDiffPercent: Math.round(amountDiffPercent * 10) / 10,
+          daysDiff: Math.round(daysDiff),
+          matchedDate: toLocalISOString(rtClosestDate),
+          matchedAmount: rtAmountAbs,
+          matchedCurrency: rtCurrency,
+          matchedName: rt.merchant || rt.description,
+        };
+      }
+    }
+
+    if (bestMatch) {
+      const best = bestMatch;
+      const alternatives = contenders.filter(c => c.id !== best.id && c.score >= best.matchScore - AMBIGUITY_MARGIN).sort((a, b) => b.score - a.score);
+      if (alternatives.length) best.alternatives = alternatives;
+      results.push(best);
+      if (bestMatch.itemType === 'bill' && bestMatch.billItem) {
+        matchedBillIds.add(bestMatch.billItem.id);
+      } else if (bestMatch.itemType === 'recurring' && bestMatch.recurringItem) {
+        matchedRecurringIds.add(bestMatch.recurringItem.id);
+      }
+    }
+  }
+
+  return results;
+};
+
+/**
+ * What approving these matches saves, worked out in one pass so two matches in a batch build on each other (P2-03):
+ * a bill takes the payment as one more link (part payments add up, the due date stays), and a series moves on
+ * to its next date only once the payments on that occurrence cover it.
+ */
+export const planBillMatches = (
+  list: SyncedBillMatchSuggestion[],
+  transactions: Transaction[],
+  recurringTransactions: RecurringTransaction[],
+  bills: BillPayment[],
+  accounts: Account[],
+  today: Date,
+) => {
+  const txs = new Map<string, Transaction>();
+  const billsOut = new Map<string, BillPayment>();
+  const seriesOut = new Map<string, RecurringTransaction>();
+  const ledger = () => transactions.map(tx => txs.get(tx.id) ?? tx);
+  for (const suggestion of list) {
+    const tx = txs.get(suggestion.transaction.id) ?? suggestion.transaction;
+    if (suggestion.itemType === 'bill' && suggestion.billItem) {
+      const bill = billsOut.get(suggestion.billItem.id) ?? bills.find(b => b.id === suggestion.billItem!.id) ?? suggestion.billItem;
+      txs.set(tx.id, { ...tx, category: tx.category || 'Bills & Utilities' });
+      billsOut.set(bill.id, linkBillPayment(bill, tx.id, ledger(), accounts, today));
+    } else if (suggestion.itemType === 'recurring' && suggestion.recurringItem) {
+      const rt = seriesOut.get(suggestion.recurringItem.id) ?? recurringTransactions.find(r => r.id === suggestion.recurringItem!.id) ?? suggestion.recurringItem;
+      const occurrenceDate = suggestion.matchedDate || rt.nextDueDate;
+      txs.set(tx.id, { ...tx, recurringSourceId: rt.id, recurringOccurrenceDate: occurrenceDate, category: rt.category || tx.category });
+      const paid = ledger()
+        .filter(t => t.recurringSourceId === rt.id && t.recurringOccurrenceDate === occurrenceDate)
+        .reduce((sum, t) => safeAdd(sum, Math.abs(t.amount)), 0);
+      // A part payment leaves the occurrence open (P2-03): only a covered one moves the series on.
+      if (!coversOccurrence({ amount: Math.abs(rt.amount) }, paid)) continue;
+      const matchedDateObj = parseLocalDate(occurrenceDate);
+      const txDateObj = parseLocalDate(tx.date);
+      const interval = rt.frequencyInterval || 1;
+      const startDateLocal = parseLocalDate(rt.startDate || rt.nextDueDate);
+      const anchorDay = rt.dueDateOfMonth || startDateLocal.getDate();
+      let nextDueDate = advanceRecurrenceDate(matchedDateObj, rt.frequency, interval, anchorDay);
+      let loopSafety = 0;
+      while ((nextDueDate.getTime() <= matchedDateObj.getTime() || nextDueDate.getTime() <= txDateObj.getTime()) && loopSafety < 60) {
+        nextDueDate = advanceRecurrenceDate(nextDueDate, rt.frequency, interval, anchorDay);
+        loopSafety++;
+      }
+      const next = toLocalISOString(nextDueDate);
+      if (next > rt.nextDueDate) seriesOut.set(rt.id, { ...rt, nextDueDate: next });
+    }
+  }
+  return { transactions: [...txs.values()], bills: [...billsOut.values()], series: [...seriesOut.values()] };
+};
+
+/** Preview exactly the proposed link and compare it with the current forecast. */
+export const previewBillMatch = (
+  suggestion: SyncedBillMatchSuggestion,
+  data: ForecastData,
+  today: Date,
+  before: Projection,
+  project: (input: ForecastData) => Projection,
+) => {
+  const plan = planBillMatches([suggestion], data.transactions, data.recurring, data.bills, data.accounts, today);
+  const updated = <T extends { id: string }>(original: T[], changes: T[]) => {
+    const byId = new Map(changes.map(item => [item.id, item]));
+    return original.map(item => byId.get(item.id) ?? item);
+  };
+  return projectionImpact(before, project({
+    ...data,
+    transactions: updated(data.transactions, plan.transactions),
+    bills: updated(data.bills, plan.bills),
+    recurring: updated(data.recurring, plan.series),
+  }));
+};
+
 export const useSyncedBillMatcher = (
   transactions: Transaction[],
   recurringTransactions: RecurringTransaction[],
@@ -197,303 +500,38 @@ export const useSyncedBillMatcher = (
   saveBillPayment: (billToSave: BillPayment) => void,
   config: MatcherConfig = DEFAULT_MATCHER_CONFIG,
   ignoredMatchIds: string[] = [],
-  saveIgnoredIds: (ids: string[]) => void = () => undefined
+  saveIgnoredIds: (ids: string[]) => void = () => undefined,
+  invoiceReceiptIds: readonly string[] = [],
 ) => {
 
-  const suggestions = useMemo(() => {
-    const results: SyncedBillMatchSuggestion[] = [];
+  const suggestions = useMemo(
+    () => findSyncedBillMatches(transactions, recurringTransactions, billsAndPayments, ignoredMatchIds, config, new Date(), invoiceReceiptIds),
+    [transactions, recurringTransactions, billsAndPayments, ignoredMatchIds, config, invoiceReceiptIds],
+  );
 
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
-    const lookbackLimit = config.lookbackDays ?? 30;
-    const maxDaysDiff = config.dateVarianceDays ?? 4;
-    const maxAmountPercent = config.amountVariancePercent ?? 10;
-
-    // Anchor to today's date so future scheduled transactions don't poison reference time
-    const refTime = today.getTime();
-
-    // Candidate transactions: non-transfer, non-recurring-linked transactions within lookback window
-    const candidateTxs = transactions.filter(tx => {
-      if (tx.transferId || tx.recurringSourceId) return false;
-
-      const txDate = parseLocalDate(tx.date);
-      const daysOld = (refTime - txDate.getTime()) / ONE_DAY_MS;
-      // Allow recent past transactions up to lookbackLimit, and scheduled/future transactions up to 14 days
-      return daysOld <= lookbackLimit && daysOld >= -14;
-    });
-
-    if (candidateTxs.length === 0) return results;
-
-    // Track matched item IDs during this run to prevent assigning the same bill/recurring item twice
-    const matchedBillIds = new Set<string>();
-    const matchedRecurringIds = new Set<string>();
-
-    for (const tx of candidateTxs) {
-      const txDate = parseLocalDate(tx.date);
-      const txCurrency = (tx.currency as Currency) || 'EUR';
-      const txAmountEur = Math.abs(convertToMain(tx.amount, txCurrency));
-      const txAmountAbs = Math.abs(tx.amount);
-      const txCandidates = [tx.merchant, tx.description, tx.notes];
-
-      let bestMatch: SyncedBillMatchSuggestion | null = null;
-      let highestScore = 0;
-
-      // 1. Check against Unpaid Bills
-      for (const bill of billsAndPayments) {
-        if (bill.status !== 'unpaid') continue;
-        if (matchedBillIds.has(bill.id)) continue;
-
-        // Direction / type check
-        const isBillPayment = bill.type === 'payment' || bill.amount < 0;
-        const isBillDeposit = bill.type === 'deposit' || bill.amount > 0;
-        if (tx.type === 'expense' && !isBillPayment) continue;
-        if (tx.type === 'income' && !isBillDeposit) continue;
-
-        const billDate = parseLocalDate(bill.dueDate);
-        const billCurrency = (bill.currency as Currency) || 'EUR';
-        const billAmountEur = Math.abs(convertToMain(bill.amount, billCurrency));
-        const billAmountAbs = Math.abs(bill.amount);
-
-        // Date variance check
-        const daysDiff = Math.abs((txDate.getTime() - billDate.getTime()) / ONE_DAY_MS);
-        if (daysDiff > maxDaysDiff + 0.5) continue;
-
-        // Amount variance check (EUR normalized)
-        const amountDiffEur = Math.abs(txAmountEur - billAmountEur);
-        const amountDiffPercent = billAmountEur > 0 ? (amountDiffEur / billAmountEur) * 100 : 0;
-        if (amountDiffPercent > maxAmountPercent + 0.5 && amountDiffEur > 2.0) continue;
-
-        // Hard gate: wildly different amounts should never match
-        if (amountDiffPercent > 20 && amountDiffEur > 5) continue;
-
-        // Multi-attribute text similarity check
-        const billCandidates = [bill.description, (bill as any).payee];
-        const { maxSim: nameSim, hasSubstring } = getBestTextSimilarity(txCandidates, billCandidates);
-
-        const isAccountMatch = !!(bill.accountId && tx.accountId && bill.accountId === tx.accountId);
-
-        // Gate: if requireNameMatch is enabled, enforce it
-        if (config.requireNameMatch && nameSim < 0.25 && !hasSubstring) continue;
-
-        // If requireNameMatch is false, allow low name similarity only if amount and date are very close
-        if (!config.requireNameMatch && nameSim < 0.15 && !hasSubstring) {
-          const isHighPrecisionMatch = (amountDiffPercent <= 2 || amountDiffEur <= 0.5) && daysDiff <= 2.5;
-          if (!isHighPrecisionMatch || (!isAccountMatch && amountDiffEur > 0.05)) {
-            continue;
-          }
-        }
-
-        // Calculate confidence score (0 - 100)
-        // Date 30 + Amount 35 + Name 35 (+10 account match bonus)
-        const dateScore = Math.max(0, 30 * (1 - daysDiff / (maxDaysDiff + 1)));
-        const amountScore = Math.max(0, 35 * (1 - amountDiffPercent / (maxAmountPercent + 1)));
-        const nameScore = hasSubstring ? Math.max(20, 35 * nameSim) : Math.min(35, 35 * nameSim);
-        const accountBonus = isAccountMatch ? 10 : 0;
-        const score = Math.min(100, Math.round(dateScore + amountScore + nameScore + accountBonus));
-
-        const minScore = config.minMatchScore ?? 50;
-        if (score >= minScore && score > highestScore) {
-          const matchId = `bill-${tx.id}-${bill.id}`;
-          if (ignoredMatchIds.includes(matchId)) continue;
-
-          highestScore = score;
-          bestMatch = {
-            id: matchId,
-            transaction: tx,
-            itemType: 'bill',
-            billItem: bill,
-            matchScore: score,
-            amountDiff: txAmountAbs - billAmountAbs,
-            amountDiffPercent: Math.round(amountDiffPercent * 10) / 10,
-            daysDiff: Math.round(daysDiff),
-            matchedDate: bill.dueDate,
-            matchedAmount: billAmountAbs,
-            matchedCurrency: billCurrency,
-            matchedName: bill.description,
-          };
-        }
-      }
-
-      // 2. Check against Recurring Transactions
-      for (const rt of recurringTransactions) {
-        if (rt.isSkipped) continue;
-        if (matchedRecurringIds.has(rt.id)) continue;
-
-        // Direction check
-        if (tx.type !== rt.type && rt.type !== 'transfer') continue;
-
-        const rtCurrency = (rt.currency as Currency) || 'EUR';
-        const rtAmountEur = Math.abs(convertToMain(rt.amount, rtCurrency));
-        const rtAmountAbs = Math.abs(rt.amount);
-
-        // Calculate closest recurring cycle due date
-        const { targetDate: rtClosestDate, daysDiff } = getClosestRecurringDueDate(rt, txDate);
-
-        if (daysDiff > maxDaysDiff + 0.5) continue;
-
-        // Amount variance check (EUR normalized)
-        const amountDiffEur = Math.abs(txAmountEur - rtAmountEur);
-        const amountDiffPercent = rtAmountEur > 0 ? (amountDiffEur / rtAmountEur) * 100 : 0;
-        if (amountDiffPercent > maxAmountPercent + 0.5 && amountDiffEur > 2.0) continue;
-
-        // Hard gate: wildly different amounts should never match
-        if (amountDiffPercent > 20 && amountDiffEur > 5) continue;
-
-        // Multi-attribute text similarity check
-        const rtCandidates = [rt.merchant, rt.description];
-        const { maxSim: nameSim, hasSubstring } = getBestTextSimilarity(txCandidates, rtCandidates);
-
-        const isAccountMatch = !!(rt.accountId && tx.accountId && rt.accountId === tx.accountId);
-
-        // Gate: if requireNameMatch is enabled, enforce it
-        if (config.requireNameMatch && nameSim < 0.25 && !hasSubstring) continue;
-
-        // If requireNameMatch is false, allow low name similarity only if amount and date are very close
-        if (!config.requireNameMatch && nameSim < 0.15 && !hasSubstring) {
-          const isHighPrecisionMatch = (amountDiffPercent <= 2 || amountDiffEur <= 0.5) && daysDiff <= 2.5;
-          if (!isHighPrecisionMatch || (!isAccountMatch && amountDiffEur > 0.05)) {
-            continue;
-          }
-        }
-
-        // Calculate confidence score (0 - 100)
-        // Date 30 + Amount 35 + Name 35 (+10 account match bonus)
-        const dateScore = Math.max(0, 30 * (1 - daysDiff / (maxDaysDiff + 1)));
-        const amountScore = Math.max(0, 35 * (1 - amountDiffPercent / (maxAmountPercent + 1)));
-        const nameScore = hasSubstring ? Math.max(20, 35 * nameSim) : Math.min(35, 35 * nameSim);
-        const accountBonus = isAccountMatch ? 10 : 0;
-        const score = Math.min(100, Math.round(dateScore + amountScore + nameScore + accountBonus));
-
-        const minScore = config.minMatchScore ?? 50;
-        if (score >= minScore && score > highestScore) {
-          const matchId = `recurring-${tx.id}-${rt.id}`;
-          if (ignoredMatchIds.includes(matchId)) continue;
-
-          highestScore = score;
-          bestMatch = {
-            id: matchId,
-            transaction: tx,
-            itemType: 'recurring',
-            recurringItem: rt,
-            matchScore: score,
-            amountDiff: txAmountAbs - rtAmountAbs,
-            amountDiffPercent: Math.round(amountDiffPercent * 10) / 10,
-            daysDiff: Math.round(daysDiff),
-            matchedDate: toLocalISOString(rtClosestDate),
-            matchedAmount: rtAmountAbs,
-            matchedCurrency: rtCurrency,
-            matchedName: rt.merchant || rt.description,
-          };
-        }
-      }
-
-      if (bestMatch) {
-        results.push(bestMatch);
-        if (bestMatch.itemType === 'bill' && bestMatch.billItem) {
-          matchedBillIds.add(bestMatch.billItem.id);
-        } else if (bestMatch.itemType === 'recurring' && bestMatch.recurringItem) {
-          matchedRecurringIds.add(bestMatch.recurringItem.id);
-        }
-      }
-    }
-
-    return results;
-  }, [transactions, recurringTransactions, billsAndPayments, ignoredMatchIds, config]);
-
-  const confirmMatch = (suggestion: SyncedBillMatchSuggestion, updateIgnored: boolean = true) => {
-    if (suggestion.itemType === 'bill' && suggestion.billItem) {
-      saveBillPayment({
-        ...suggestion.billItem,
-        status: 'paid',
-        accountId: suggestion.transaction.accountId,
-        dueDate: suggestion.transaction.date,
-      });
-      saveTransaction([
-        {
-          ...suggestion.transaction,
-          category: suggestion.transaction.category || 'Bills & Utilities',
-        },
-      ]);
-    } else if (suggestion.itemType === 'recurring' && suggestion.recurringItem) {
-      const rt = suggestion.recurringItem;
-      saveTransaction([
-        {
-          ...suggestion.transaction,
-          recurringSourceId: rt.id,
-          category: rt.category || suggestion.transaction.category,
-        },
-      ]);
-
-      // Advance nextDueDate starting from the matched occurrence date
-      const matchedDateObj = parseLocalDate(suggestion.matchedDate || rt.nextDueDate);
-      const txDateObj = parseLocalDate(suggestion.transaction.date);
-      const interval = rt.frequencyInterval || 1;
-      const startDateLocal = parseLocalDate(rt.startDate || rt.nextDueDate);
-      const nextDueDate = new Date(matchedDateObj);
-
-      const advanceOneCycle = (d: Date) => {
-        switch (rt.frequency) {
-          case 'daily':
-            d.setDate(d.getDate() + interval);
-            break;
-          case 'weekly':
-            d.setDate(d.getDate() + 7 * interval);
-            break;
-          case 'biweekly':
-            d.setDate(d.getDate() + 14 * interval);
-            break;
-          case 'monthly': {
-            const targetDay = rt.dueDateOfMonth || startDateLocal.getDate();
-            d.setMonth(d.getMonth() + interval, 1);
-            const lastDayOfNextMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-            d.setDate(Math.min(targetDay, lastDayOfNextMonth));
-            break;
-          }
-          case 'yearly':
-            d.setFullYear(d.getFullYear() + interval);
-            break;
-          default:
-            d.setMonth(d.getMonth() + 1);
-            break;
-        }
-      };
-
-      // Advance at least one full cycle
-      advanceOneCycle(nextDueDate);
-
-      // Loop forward if nextDueDate is still not past the matched occurrence or transaction date
-      let loopSafety = 0;
-      while (
-        (nextDueDate.getTime() <= matchedDateObj.getTime() || nextDueDate.getTime() <= txDateObj.getTime()) &&
-        loopSafety < 60
-      ) {
-        advanceOneCycle(nextDueDate);
-        loopSafety++;
-      }
-
-      saveRecurringTransaction({
-        ...rt,
-        nextDueDate: toLocalISOString(nextDueDate),
-      });
-    }
-
-    if (updateIgnored) {
-      saveIgnoredIds([...ignoredMatchIds, suggestion.id]);
-    }
+  /** Applies the matches and returns an undo that puts every bill, series, transaction and dismissed list back (P2-03). */
+  const confirmSelectedBillMatches = (selectedList: SyncedBillMatchSuggestion[]) => {
+    const claimed = new Set([...invoiceReceiptIds, ...transactions.filter(tx => tx.linkedInvoiceId).map(tx => tx.id)]);
+    const eligible = selectedList.filter(item => !claimed.has(item.transaction.id));
+    if (!eligible.length) return () => undefined;
+    const plan = planBillMatches(eligible, transactions, recurringTransactions, billsAndPayments, accounts, new Date());
+    const previousIgnored = ignoredMatchIds;
+    if (plan.transactions.length) saveTransaction(plan.transactions);
+    plan.bills.forEach(saveBillPayment);
+    plan.series.forEach(saveRecurringTransaction);
+    saveIgnoredIds([...ignoredMatchIds, ...eligible.map(item => item.id)]);
+    return () => {
+      if (plan.transactions.length) saveTransaction(plan.transactions.map(tx => restoreOf(transactions.find(t => t.id === tx.id)!, tx)));
+      plan.bills.forEach(bill => saveBillPayment(explicitBillLinks(billsAndPayments.find(b => b.id === bill.id)!)));
+      plan.series.forEach(rt => saveRecurringTransaction(recurringTransactions.find(r => r.id === rt.id)!));
+      saveIgnoredIds(previousIgnored);
+    };
   };
+
+  const confirmMatch = (suggestion: SyncedBillMatchSuggestion) => confirmSelectedBillMatches([suggestion]);
 
   const dismissSuggestion = (suggestion: SyncedBillMatchSuggestion) => {
     saveIgnoredIds([...ignoredMatchIds, suggestion.id]);
-  };
-
-  const confirmSelectedBillMatches = (selectedList: SyncedBillMatchSuggestion[]) => {
-    const idsToIgnore: string[] = [];
-    selectedList.forEach(suggestion => {
-      confirmMatch(suggestion, false);
-      idsToIgnore.push(suggestion.id);
-    });
-    saveIgnoredIds([...ignoredMatchIds, ...idsToIgnore]);
   };
 
   const dismissSelectedBillMatches = (selectedList: SyncedBillMatchSuggestion[]) => {

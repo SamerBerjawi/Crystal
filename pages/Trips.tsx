@@ -1,5 +1,8 @@
+import { useLocalDay } from '../hooks/useLocalDay';
+import { actualAnalyticsTransactions } from '../utils/balanceEngine';
 import React, { useMemo, useState } from 'react';
 import PageHeader from '../components/PageHeader';
+import RecurringTransactionModal from '../components/RecurringTransactionModal';
 import TripMap from '../components/TripMap';
 import { EntityGlyph, MerchantLogo } from '../components/EntityIcon';
 import { Button, IconButton } from '../components/ui/Actions';
@@ -11,11 +14,13 @@ import { Dialog } from '../components/ui/Overlays';
 import { Select } from '../components/ui/Pickers';
 import { EmptyState } from '../components/ui/States';
 import { useAccountSelector, usePreferencesContext, useTransactionSelector } from '../contexts/DomainProviders';
-import { useCategoryContext } from '../contexts/FinancialDataContext';
+import { useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { convertToMain, formatCurrency, getMainCurrency } from '../utils';
 import { getCategoryDetails } from '../utils/categories';
-import type { Transaction, TripSettings } from '../types';
+import type { BillPayment, Currency, Transaction, TripSettings } from '../types';
 import { detectHomeCountry, detectTrips, tileUrlProblem, type Trip } from '../utils/trips';
+import { computeTripCostWorkspace, createManualTrip } from '../utils/tripsWorkspace';
+import { accountIdsIn } from '../utils/accountScope';
 import { cn } from '../lib/utils';
 
 const CARD = 'surface-card min-w-0 rounded-[var(--radius-xl)] p-5 border border-line';
@@ -51,6 +56,10 @@ const TripDetail: React.FC<TripDetailProps> = ({
 }) => {
   const { expenseCategories, incomeCategories } = useCategoryContext();
   const accounts = useAccountSelector(a => a);
+  const { billsAndPayments, saveBillPayment } = useScheduleContext();
+  const [paymentDraft, setPaymentDraft] = useState<(Omit<BillPayment, 'id'> & { id?: string }) | null>(null);
+  const tripPayments = billsAndPayments.filter(bill => bill.tripId === trip.id);
+
   const allCategories = useMemo(
     () => [...(expenseCategories || []), ...(incomeCategories || [])],
     [expenseCategories, incomeCategories],
@@ -64,6 +73,24 @@ const TripDetail: React.FC<TripDetailProps> = ({
   const versus = trip.homePerDay && trip.homePerDay > 0 ? Math.round((trip.perDay / trip.homePerDay - 1) * 100) : null;
   const pinnedSet = useMemo(() => new Set(settings.pinnedTransactionIds?.[trip.id] ?? []), [settings.pinnedTransactionIds, trip.id]);
   const tripIdSet = useMemo(() => new Set(trip.transactionIds), [trip.transactionIds]);
+  const costWorkspace = useMemo(
+    () =>
+      computeTripCostWorkspace({
+        trip: createManualTrip({
+          id: trip.id,
+          title: trip.name,
+          startDate: trip.start,
+          endDate: trip.end,
+          countries: trip.countries,
+          cities: trip.cities,
+          pinnedTransactionIds: trip.transactionIds,
+        }),
+        transactions,
+        bills: billsAndPayments,
+        convert: (amt, cur) => convertToMain(amt, cur),
+      }),
+    [trip, transactions, billsAndPayments]
+  );
 
   const tripTransactions = useMemo(
     () =>
@@ -159,6 +186,12 @@ const TripDetail: React.FC<TripDetailProps> = ({
               <dd className="type-figure-lg text-muted"><Amount value={trip.homePerDay} currency={currency} /></dd>
             </div>
           )}
+          {costWorkspace.outstandingApprovedCommitments > 0 && (
+            <div>
+              <dt className="type-label text-muted">Approved commitments</dt>
+              <dd className="type-figure-lg text-ink"><Amount value={costWorkspace.outstandingApprovedCommitments} currency={currency} /></dd>
+            </div>
+          )}
         </dl>
 
         <div className="mt-4 flex flex-wrap gap-2">
@@ -167,6 +200,35 @@ const TripDetail: React.FC<TripDetailProps> = ({
           {trip.currencies.map(code => <Badge key={code} tone="blue">{code}</Badge>)}
         </div>
       </div>
+
+      <section aria-label="Planned trip payments" className={CARD}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="type-card-title text-ink">Planned trip payments</h3>
+          <Button size="sm" variant="secondary" icon="add-01" onPress={() => setPaymentDraft({
+            tripId: trip.id, description: trip.name, amount: 0, currency: currency as Currency,
+            dueDate: '', type: 'payment', status: 'unpaid',
+          })}>Plan a payment</Button>
+        </div>
+        {tripPayments.length > 0 && <ul className="divide-y divide-line">
+          {tripPayments.map(bill => (
+            <li key={bill.id} className="flex items-center justify-between gap-2 py-2">
+              <div>
+                <Button variant="ghost" size="sm" onPress={() => setPaymentDraft(bill)}>{bill.description}</Button>
+                <p className="type-caption text-muted">{bill.dueDate ? shortDay(bill.dueDate) : 'No due date'} · {accountNames.get(bill.accountId ?? '') ?? 'No account'}</p>
+              </div>
+              <Amount value={bill.amount} currency={bill.currency} />
+            </li>
+          ))}
+        </ul>}
+      </section>
+      {paymentDraft && (
+        <RecurringTransactionModal
+          billToEdit={paymentDraft}
+          accounts={accounts}
+          onSaveBill={saveBillPayment}
+          onClose={() => setPaymentDraft(null)}
+        />
+      )}
 
       {/* Category & Currency Breakdowns */}
       {(trip.topCategories.length > 0 || trip.currenciesBreakdown.length > 0) && (
@@ -380,18 +442,20 @@ const Trips: React.FC = () => {
   const settings: TripSettings = preferences.trips ?? {};
   const currency = getMainCurrency();
 
+  const today = useLocalDay();
   const scopedTransactions = useMemo(() => {
-    const ids = new Set(accounts.filter(a => a.includeInAnalytics ?? true).map(a => a.id));
-    return ids.size === 0 ? transactions : transactions.filter(tx => ids.has(tx.accountId));
-  }, [transactions, accounts]);
+    const ids = accountIdsIn(accounts, 'reports');
+    return actualAnalyticsTransactions(transactions, today).filter(tx => !accounts.length || ids.has(tx.accountId));
+  }, [transactions, accounts, today]);
 
   const detected = useMemo(() => detectHomeCountry(scopedTransactions), [scopedTransactions]);
   const trips = useMemo(() => detectTrips(scopedTransactions, settings.homeCountry, settings), [scopedTransactions, settings]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const sourceTripId = new URLSearchParams(window.location.search).get('trip');
+  const [selectedId, setSelectedId] = useState<string | null>(sourceTripId);
   const [isSettingsOpen, setSettingsOpen] = useState(false);
   const [homeDraft, setHomeDraft] = useState(settings.homeCountry ?? '');
   const [tileDraft, setTileDraft] = useState(settings.tileUrl ?? '');
-  const selected = trips.find(trip => trip.id === selectedId) ?? trips[0];
+  const selected = trips.find(trip => trip.id === selectedId) ?? (sourceTripId && selectedId === sourceTripId ? undefined : trips[0]);
 
   const update = (next: Partial<TripSettings>) => setPreferences({ ...preferences, trips: { ...settings, ...next } });
   const tileProblem = settings.map === 'custom' || tileDraft ? tileUrlProblem(tileDraft) : null;
@@ -488,6 +552,7 @@ const Trips: React.FC = () => {
           <div className="min-w-0">
             {selected && (
               <TripDetail
+                key={selected.id}
                 trip={selected}
                 transactions={scopedTransactions}
                 settings={settings}
@@ -498,6 +563,7 @@ const Trips: React.FC = () => {
                 onUnpinTx={txId => unpinTx(selected.id, txId)}
               />
             )}
+            {selectedId && !selected && <EmptyState icon="airplane-01" title="Trip unavailable" description="Choose another trip to view its details." />}
           </div>
         </div>
       )}

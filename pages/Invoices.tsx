@@ -1,10 +1,12 @@
+import { useLocalDay } from '../hooks/useLocalDay';
+import { actualAnalyticsTransactions } from '../utils/balanceEngine';
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Account, Currency, Invoice, InvoiceStatus, InvoiceType } from '../types';
-import { convertToMain, formatCurrency, parseLocalDate, toLocalISOString, getMainCurrency } from '../utils';
+import { convertToMain, formatCurrency, parseLocalDate, getMainCurrency } from '../utils';
 import {
   buildInvoicePaymentTransaction,
-  canRecordInvoiceInLedger,
+  canRecordInvoiceInLedger, invoiceLedgerStatus,
   effectiveStatus,
   INVOICE_STATUSES,
   invoiceFromQuote,
@@ -14,6 +16,11 @@ import {
   STATUS_LABELS,
   visibleDocuments,
 } from '../utils/invoicesModel';
+import {
+  convertQuoteToLinkedDraftInvoice,
+  exportInvoicesAgingCsv,
+  summarizeReceivablesAndPayables,
+} from '../utils/invoiceSettlement';
 import { useAccountSelector, useInvoicesContext, usePreferencesSelector, useTransactionsContext } from '../contexts/DomainProviders';
 import { useIsMobile } from '../hooks/useIsMobile';
 import InvoiceModal from '../components/InvoiceModal';
@@ -37,7 +44,7 @@ const AGING_COLORS: Record<string, string> = { current: 'var(--chart-3)', days30
 
 const shortDate = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
-const DocumentRow: React.FC<{ doc: Invoice; today: string; isPhone: boolean; menu: MenuAction[]; onOpen: () => void }> = ({ doc, today, isPhone, menu, onOpen }) => {
+const DocumentRow: React.FC<{ ledgerStatus: string; doc: Invoice; today: string; isPhone: boolean; menu: MenuAction[]; onOpen: () => void }> = ({ ledgerStatus, doc, today, isPhone, menu, onOpen }) => {
   const status = effectiveStatus(doc, today);
   const due = doc.dueDate ? `Due ${shortDate(doc.dueDate)}` : shortDate(doc.date);
   const actions = <Menu title={doc.number} trigger={<IconButton icon="more-horizontal" label={`Actions for ${doc.number}`} tooltipPlacement="left" />} items={menu} />;
@@ -46,7 +53,7 @@ const DocumentRow: React.FC<{ doc: Invoice; today: string; isPhone: boolean; men
       <BrandMark name={doc.entityName} />
       <span className="min-w-0">
         <span className="type-body-strong block truncate text-ink">{doc.entityName}</span>
-        <span className="type-caption block truncate text-muted">{doc.number}{doc.direction === 'received' ? ', bill to pay' : ''}{doc.linkedTransactionId ? ' · In ledger' : ''}</span>
+        <span className="type-caption block truncate text-muted">{doc.number}{doc.direction === 'received' ? ', bill to pay' : ''}{ledgerStatus && ` · ${ledgerStatus}`}</span>
       </span>
     </span>
   );
@@ -177,15 +184,23 @@ const InvoicePaymentDialog: React.FC<InvoicePaymentDialogProps> = ({
 const InvoicesPage: React.FC = () => {
   const { invoices, saveInvoice, deleteInvoice } = useInvoicesContext();
   const accounts = useAccountSelector(acc => acc);
-  const { saveTransaction } = useTransactionsContext();
+  const { transactions, saveTransaction } = useTransactionsContext();
   const rates = usePreferencesSelector(p => p.conversionRates);
   const isPhone = useIsMobile();
-  const today = toLocalISOString(new Date());
+  const today = useLocalDay();
+  const ledgerStatuses = useMemo(() => {
+    const actualIds = new Set(actualAnalyticsTransactions(transactions, today).map(tx => tx.id));
+    return new Map(invoices.map(doc => [doc.id, invoiceLedgerStatus(doc, transactions, actualIds)]));
+  }, [invoices, transactions, today]);
   const [type, setType] = useState<InvoiceType>('invoice');
   const [status, setStatus] = useState<InvoiceStatus | 'all'>('all');
   const [search, setSearch] = useState('');
   const [shown, setShown] = useState(PAGE_SIZE);
-  const [editor, setEditor] = useState<{ type: InvoiceType; invoice?: Invoice } | null>(null);
+  const [editor, setEditor] = useState<{ type: InvoiceType; invoice?: Invoice } | null>(() => {
+    const sourceId = new URLSearchParams(window.location.search).get('invoice');
+    const source = sourceId ? invoices.find(invoice => invoice.id === sourceId) : undefined;
+    return source ? { type: source.type, invoice: source } : null;
+  });
   const [deleting, setDeleting] = useState<Invoice | null>(null);
   const [converting, setConverting] = useState<Invoice | null>(null);
   const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
@@ -193,15 +208,47 @@ const InvoicesPage: React.FC = () => {
   useEffect(() => setShown(PAGE_SIZE), [type, status, search]);
 
   const summary = useMemo(() => invoiceSummary(invoices, today, (amount: number, currency: Currency) => convertToMain(amount, currency, rates)), [invoices, today, rates]);
+  const actualTxIds = useMemo(() => new Set(actualAnalyticsTransactions(transactions, today).map(tx => tx.id)), [transactions, today]);
+  const rpSummary = useMemo(
+    () =>
+      summarizeReceivablesAndPayables({
+        invoices,
+        transactions,
+        actualIds: actualTxIds,
+        today,
+        toEur: (amount: number, currency: Currency) => convertToMain(amount, currency, rates),
+        reportingCurrency: getMainCurrency(),
+      }),
+    [invoices, transactions, actualTxIds, today, rates]
+  );
   const documents = useMemo(() => visibleDocuments(invoices, type, status, search, today), [invoices, type, status, search, today]);
   const openTotal = summary.aging.reduce((sum, bucket) => sum + bucket.total, 0);
 
   const convert = (quote: Invoice) => {
-    saveInvoice(invoiceFromQuote(quote, today, Date.now()));
+    const conv = convertQuoteToLinkedDraftInvoice(quote, invoices, today, Date.now());
+    if (conv.duplicateDetected) {
+      toast.info('A linked invoice already exists for this quote.');
+      return;
+    }
+    saveInvoice(conv.invoice);
     saveInvoice({ ...quote, status: 'accepted' });
     setType('invoice');
     setStatus('all');
     toast.success('Draft invoice created');
+  };
+
+  const handleExportAgingCsv = () => {
+    const csv = exportInvoicesAgingCsv(invoices, [], transactions, actualTxIds, today);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `crystal-invoices-aging-${today}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast.success('Invoices aging exported');
   };
 
   const save = (doc: Omit<Invoice, 'id'> & { id?: string }) => {
@@ -214,6 +261,10 @@ const InvoicesPage: React.FC = () => {
     if (!payingInvoice) return;
     const targetAccount = accounts.find(a => a.id === accountId);
 
+    if (recordInLedger && ledgerStatuses.get(payingInvoice.id)) {
+      toast.error('Review the linked payment before recording another.');
+      return;
+    }
     if (recordInLedger) {
       if (!accountId) {
         toast.error('Select an account to record this transaction');
@@ -262,7 +313,7 @@ const InvoicesPage: React.FC = () => {
     ...(doc.type === 'invoice' && doc.status !== 'paid'
       ? [{ id: 'mark-paid', label: 'Mark as paid', icon: 'checkmark-circle-02', onAction: () => setPayingInvoice(doc) }]
       : []),
-    ...(canRecordInvoiceInLedger(doc)
+    ...(canRecordInvoiceInLedger(doc) && !ledgerStatuses.get(doc.id)
       ? [{ id: 'record-ledger', label: 'Record in ledger', icon: 'checkmark-circle-02', onAction: () => setPayingInvoice(doc) }]
       : []),
     ...(doc.type === 'quote' && doc.status !== 'accepted'
@@ -287,7 +338,8 @@ const InvoicesPage: React.FC = () => {
         title="Invoices"
         stats={stats}
         actions={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            {invoices.length > 0 && <Button variant="secondary" icon="download" onPress={handleExportAgingCsv}>Export CSV</Button>}
             <Button variant="secondary" onPress={() => setEditor({ type: 'quote' })}>New quote</Button>
             <Button icon="add-01" onPress={() => setEditor({ type: 'invoice' })}>New invoice</Button>
           </div>
@@ -302,7 +354,7 @@ const InvoicesPage: React.FC = () => {
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
               <h2 className="type-card-title text-ink">Money owed to you</h2>
               <p className="type-caption text-muted">
-                <Amount value={summary.openQuotes} currency={getMainCurrency()} /> in open quotes, and you owe <Amount value={summary.youOwe} currency={getMainCurrency()} />
+                Receivable settled <Amount value={rpSummary.receivablesSettled} currency={rpSummary.reportingCurrency} /> · Open quotes <Amount value={summary.openQuotes} currency={getMainCurrency()} /> · Payables outstanding <Amount value={rpSummary.payablesOutstanding} currency={rpSummary.reportingCurrency} />
               </p>
             </div>
             <div className="mt-3 flex h-2 gap-0.5 overflow-hidden rounded-full bg-inset" aria-hidden>
@@ -328,7 +380,7 @@ const InvoicesPage: React.FC = () => {
               <p className="type-body py-10 text-center text-muted">Nothing matches this view.</p>
             ) : isPhone ? (
               <ul className="mt-2 divide-y divide-line">
-                {documents.slice(0, shown).map(doc => <DocumentRow key={doc.id} doc={doc} today={today} isPhone menu={menuFor(doc)} onOpen={() => setEditor({ type: doc.type, invoice: doc })} />)}
+                {documents.slice(0, shown).map(doc => <DocumentRow ledgerStatus={ledgerStatuses.get(doc.id) ?? ''} key={doc.id} doc={doc} today={today} isPhone menu={menuFor(doc)} onOpen={() => setEditor({ type: doc.type, invoice: doc })} />)}
               </ul>
             ) : (
               <div className="mt-3 overflow-x-auto">
@@ -343,7 +395,7 @@ const InvoicesPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {documents.slice(0, shown).map(doc => <DocumentRow key={doc.id} doc={doc} today={today} isPhone={false} menu={menuFor(doc)} onOpen={() => setEditor({ type: doc.type, invoice: doc })} />)}
+                    {documents.slice(0, shown).map(doc => <DocumentRow ledgerStatus={ledgerStatuses.get(doc.id) ?? ''} key={doc.id} doc={doc} today={today} isPhone={false} menu={menuFor(doc)} onOpen={() => setEditor({ type: doc.type, invoice: doc })} />)}
                   </tbody>
                 </table>
               </div>

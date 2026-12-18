@@ -57,7 +57,12 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
   const plan = useMemo(() => {
     const filtered = props.transactions.filter(tx => props.showBalanceAdjustments || !tx.isBalanceAdjustment);
     const schedule = generateAmortizationSchedule(account, filtered, overrides);
-    const sum = (key: 'principal' | 'interest', paidOnly: boolean) => schedule.reduce((total, payment) => (!paidOnly || payment.status === 'Paid' ? safeAdd(total, payment[key]) : total), 0);
+    const sum = (key: 'principal' | 'interest', paidOnly: boolean) => schedule.reduce((total, payment) => {
+      if (!paidOnly) return safeAdd(total, payment[key]);
+      if (payment.status === 'Paid') return safeAdd(total, payment[key]);
+      if (payment.status === 'Partial') return safeAdd(total, key === 'principal' ? (payment.actualPrincipal ?? 0) : (payment.actualInterest ?? 0));
+      return total;
+    }, 0);
     const paidPrincipal = sum('principal', true);
     const paidInterest = sum('interest', true);
     const outstandingPrincipal = Math.max(0, sum('principal', false) - paidPrincipal);
