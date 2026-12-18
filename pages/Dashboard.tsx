@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useCallback, useEffect, useRef, Suspense } from 'react';
-import { Page, User, Transaction, Account, Category, CategorySpending, Widget, WidgetConfig, DisplayTransaction, FinancialGoal, RecurringTransaction, BillPayment, RecurringTransactionOverride, LoanPaymentOverrides, AccountType, Task, ForecastDuration, Currency, LifeEvent } from '../types';
+import { Page, User, Transaction, Account, Category, CategorySpending, Widget, WidgetConfig, DashboardCustomTemplate, DisplayTransaction, FinancialGoal, RecurringTransaction, BillPayment, RecurringTransactionOverride, LoanPaymentOverrides, AccountType, Task, ForecastDuration, Currency, LifeEvent } from '../types';
 import PageHeader from '../components/PageHeader';
 import { liveSeries } from '../utils/scheduleModel';
 import { formatCurrency, convertCurrency, convertToMain, generateSyntheticLoanPayments, generateSyntheticCreditCardPayments, parseLocalDate, generateSyntheticPropertyTransactions, toLocalISOString, calculateAccountTotals, safeRound, getMainCurrency } from '../utils';
@@ -7,7 +7,7 @@ import AddTransactionModal from '../components/AddTransactionModal';
 import { DURATION_OPTIONS } from '../constants';
 import TransactionDetailModal from '../components/TransactionDetailModal';
 import { type HorizonNext30 } from '../components/CashHorizonWidget';
-import AddWidgetModal from '../components/AddWidgetModal';
+import AddWidgetModal, { type WidgetGalleryItem } from '../components/AddWidgetModal';
 import PendingMatchesModal from '../components/PendingMatchesModal';
 import { useReview } from '../contexts/ReviewContext';
 import { useAccountsContext, usePreferencesContext, useTransactionsContext, usePreferencesSelector, useWarrantsContext } from '../contexts/DomainProviders';
@@ -17,14 +17,17 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { EmptyState, Skeleton } from '../components/ui/States';
 import PullToRefresh from '../components/PullToRefresh';
 import { Button, IconButton } from '../components/ui/Actions';
+import Icon from '../components/ui/Icon';
 import { Amount, PrivacyContext, useFirstVisit } from '../components/ui/Money';
 import { BottomSheet } from '../components/ui/Overlays';
 import LifeEventsDialog from '../components/LifeEventsDialog';
 import WidgetGrid, { WidgetBody, type WidgetGridItem, type WidgetLayoutItem } from '../components/ui/WidgetGrid';
 import { useBillNotifications } from '../hooks/useBillNotifications';
 import { computeSafeToSpend } from '../utils/safeToSpend';
-import { buildSummaryFacts, isUncategorised } from '../utils/overviewSummary';
-import { OVERVIEW_TABS, OVERVIEW_WIDGETS, isOverviewTab, overviewTabKey, resolveTabLayout, toConfig } from '../utils/overviewLayout';
+import { isUncategorised } from '../utils/overviewSummary';
+import { buildPriorityItems, type PriorityItem, type QuickActionId } from '../utils/priorityCenter';
+import { fetchAssistantSettings } from '../utils/assistantApi';
+import { OVERVIEW_TABS, OVERVIEW_WIDGETS, applyTemplateLayouts, createCustomTemplate, isOverviewTab, layoutNeeds, overviewTabKey, resolveTabLayout, restoreTabDefaultLayout, sortPinnedFirst, toConfig, type DashboardTemplate } from '../utils/overviewLayout';
 import { setUrlTab, useUrlTab } from '../hooks/useUrlTab';
 import { generateInsights, visibleInsights } from '../utils/insightsModel';
 import WidgetErrorBoundary from '../components/WidgetErrorBoundary';
@@ -67,12 +70,14 @@ interface DashboardProps {
   onOpenAccount: (id: string) => void;
   onSyncBanks?: () => void | Promise<void>;
   isSyncingBanks?: boolean;
+  onOpenAssistant?: (prompt?: string) => void;
 }
 
 const EMPTY_IDS: string[] = [];
 const EMPTY_EVENTS: LifeEvent[] = [];
+const EMPTY_CUSTOM_TEMPLATES: DashboardCustomTemplate[] = [];
 
-const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBanks, setCurrentPage, onOpenAccount }) => {
+const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBanks, setCurrentPage, onOpenAccount, onOpenAssistant }) => {
   const { activeGoalIds, dashboardAccountIds: selectedAccountIds, setDashboardAccountIds: setSelectedAccountIds, dashboardDuration: duration, setDashboardDuration: setDuration } = useInsightsView();
   const { accounts } = useAccountsContext();
   const { warrants } = useWarrantsContext();
@@ -113,6 +118,20 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const [isTransactionModalOpen, setTransactionModalOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [itemToPost, setItemToPost] = useState<{ item: RecurringTransaction | BillPayment } | null>(null);
+  const [initialQuickType, setInitialQuickType] = useState<'expense' | 'transfer' | null>(null);
+  const [aiReady, setAiReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAssistantSettings()
+      .then(s => {
+        if (cancelled) return;
+        const connected = s.provider === 'custom' ? !!s.baseUrl : s.builtin.reachable;
+        setAiReady(connected && Boolean(s.model));
+      })
+      .catch(() => { /* AI optional: stay in shortcut mode */ });
+    return () => { cancelled = true; };
+  }, []);
 
   const [isDetailModalOpen, setDetailModalOpen] = useState(false);
   const [modalTransactions, setModalTransactions] = useState<Transaction[]>([]);
@@ -172,7 +191,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     ],
   }), [analyticsAccounts, analyticsTransactions, loanPaymentOverrides, recurringTransactions]);
 
-  const needsForecast = activeTab === 'upcoming' || (activeTab === 'summary' && activeWidgetIds.has('netWorthOverTime') && showForecast);
+  const needsForecast = activeTab === 'upcoming' || Array.from(activeWidgetIds).some(id => id === 'netWorthOverTime' ? showForecast : Boolean(OVERVIEW_WIDGETS[id]?.deps?.includes('forecast')));
   const { forecastChartData, lowestBalanceForecasts, next30Raw } = useMemo(
     () => {
       if (!needsForecast) {
@@ -183,15 +202,17 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     [needsForecast, accounts, selectedAccounts, transactions, loanPaymentOverrides, recurringTransactions, financialGoals, activeGoalIds, billsAndPayments, warrants, recurringTransactionOverrides, forecastDuration]
   );
 
-  const handleOpenTransactionModal = useCallback((tx?: Transaction) => {
+  const handleOpenTransactionModal = useCallback((tx?: Transaction, quickType?: 'expense' | 'transfer') => {
     setEditingTransaction(tx || null);
     setItemToPost(null);
+    setInitialQuickType(quickType ?? null);
     setTransactionModalOpen(true);
   }, []);
 
   const handleCloseTransactionModal = useCallback(() => {
     setEditingTransaction(null);
     setItemToPost(null);
+    setInitialQuickType(null);
     setTransactionModalOpen(false);
   }, []);
 
@@ -270,7 +291,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const outflowsByCategory: CategorySpending[] = useMemo(
     () => {
-      if (activeTab !== 'spending' && !activeWidgetIds.has('outflowsByCategory')) return [];
+      if (activeTab !== 'spending' && !layoutNeeds(activeWidgetIds, 'categoryOutflows')) return [];
       return computeOutflowsByCategory({ enrichedTransactions, analyticsSelectedAccountIds, expenseCategories, transferLookup, excludeTransfersFromAnalytics: preferences.excludeTransfersFromAnalytics, accountLookup });
     },
     [activeTab, activeWidgetIds, enrichedTransactions, analyticsSelectedAccountIds, expenseCategories, transferLookup, preferences.excludeTransfersFromAnalytics, accountLookup]
@@ -283,7 +304,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   }, [filteredTransactions, analyticsSelectedAccountIds, expenseCategories, transferLookup, accountLookup]);
 
   const calendarTransactions = useMemo(() => {
-    if (activeTab !== 'spending' && !activeWidgetIds.has('spendingCalendar')) return [];
+    if (activeTab !== 'spending' && !layoutNeeds(activeWidgetIds, 'calendar')) return [];
     return analyticsTransactions.filter(tx => analyticsSelectedAccountIds.includes(tx.accountId));
   }, [activeTab, activeWidgetIds, analyticsTransactions, analyticsSelectedAccountIds]);
 
@@ -320,7 +341,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   );
 
   const assetAllocationData = useMemo(() => {
-    if (activeTab !== 'wealth' && !activeWidgetIds.has('assetAllocation')) return [];
+    if (activeTab !== 'wealth' && !layoutNeeds(activeWidgetIds, 'assetAllocation')) return [];
     return buildAssetAllocationData(assetGroups);
   }, [activeTab, activeWidgetIds, assetGroups]);
 
@@ -336,7 +357,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   }, [netWorthData]);
 
   const configuredCreditCards = useMemo(() => {
-    if (activeTab !== 'upcoming' && !activeWidgetIds.has('creditCardStatements')) return [];
+    if (activeTab !== 'upcoming' && !layoutNeeds(activeWidgetIds, 'creditCards')) return [];
     return accounts.filter(acc => {
       if (acc.type !== 'Credit Card' || !acc.statementStartDate || !acc.paymentDate) return false;
       return selectedAccountIds.includes(acc.id) || Boolean(acc.settlementAccountId && selectedAccountIds.includes(acc.settlementAccountId));
@@ -355,9 +376,9 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   }, []);
 
   const { liquidityRatio, savingsRate } = useMemo(() => {
-    if (activeTab !== 'wealth' && activeTab !== 'upcoming') return { liquidityRatio: 0, savingsRate: 0 };
+    if (activeTab !== 'wealth' && activeTab !== 'upcoming' && !layoutNeeds(activeWidgetIds, 'ratios')) return { liquidityRatio: 0, savingsRate: 0 };
     return computeLiquidityAndSavingsRate(analyticsAccounts, analyticsTransactions, duration);
-  }, [activeTab, analyticsAccounts, analyticsTransactions, duration]);
+  }, [activeTab, activeWidgetIds, analyticsAccounts, analyticsTransactions, duration]);
   const displayToEur = useCallback((val: number) => convertCurrency(val, preferredCurrency, getMainCurrency(), conversionRates), [preferredCurrency, conversionRates]);
   const toPreferred = useCallback((amount: number, from: Currency) => convertCurrency(amount, from, preferredCurrency, conversionRates), [preferredCurrency, conversionRates]);
   const setCushion = useCallback((amount: number) => setPreferences(prev => ({ ...prev, safeToSpendCushion: amount })), [setPreferences]);
@@ -394,20 +415,61 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   }, [lowestBalanceForecasts, eurToDisplay, analyticsAccounts, analyticsTransactions, expenseCategories, everySeries, toPreferred, preferredCurrency, dismissedInsights]);
 
   const allWidgets: Widget[] = useMemo(() => {
-    const widgets = buildDashboardWidgets({
-      income, expenses, incomeChange, expenseChange, periodFlowBuckets, preferredCurrency, eurToDisplay, displayToEur, toPreferred, safeToSpend, setCushion, accounts, transactions, conversionRates, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, tasks, allRecurringItems, billsAndPayments, financialGoals, recurringTransactionOverrides, saveTask, handleProcessItem, next30, lowestBalanceForecasts, creditCardStatements, analyticsTransactions, analyticsSelectedAccountIds, expenseCategories, incomeCategories, allCategories, handleCategoryClick, calendarTransactions, handleCalendarDay, netWorthData, netWorthTrendColor, showForecast, showGoals, lifeEvents: showLifeEvents ? lifeEvents : EMPTY_EVENTS, selectedAccountIds, budgets, duration, handleBudgetClick, recentTransactions, handleTransactionClick, filteredTransactions, activeInsights, dismissInsight,
+    return buildDashboardWidgets({
+      income, expenses, incomeChange, expenseChange, periodFlowBuckets, preferredCurrency, eurToDisplay, displayToEur, toPreferred, safeToSpend, setCushion, accounts, transactions, conversionRates, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, tasks, allRecurringItems, billsAndPayments, financialGoals, recurringTransactionOverrides, saveTask, handleProcessItem, next30, lowestBalanceForecasts, creditCardStatements, analyticsTransactions, analyticsSelectedAccountIds, expenseCategories, incomeCategories, allCategories, handleCategoryClick, calendarTransactions, handleCalendarDay, netWorthData, netWorthTrendColor, showForecast, showGoals, lifeEvents: showLifeEvents ? lifeEvents : EMPTY_EVENTS, selectedAccountIds, budgets, duration, handleBudgetClick, recentTransactions, handleTransactionClick, filteredTransactions, activeInsights, dismissInsight, aiReady, onOpenAssistant,
     });
-    return widgets.filter(widget => OVERVIEW_WIDGETS[widget.id]?.tab === activeTab);
-  }, [activeTab, next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, financialGoals, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
+  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, financialGoals, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
 
   const saveLayout = useCallback((next: WidgetConfig[]) => {
-    setPreferences(prev => ({ ...prev, dashboardLayouts: { ...(prev.dashboardLayouts || {}), [layoutKey]: next } }));
+    setPreferences(prev => ({ ...prev, dashboardLayouts: { ...(prev.dashboardLayouts || {}), [layoutKey]: sortPinnedFirst(next) } }));
   }, [layoutKey, setPreferences]);
 
   const removeWidget = useCallback((widgetId: string) => saveLayout(layout.filter(widget => widget.id !== widgetId)), [layout, saveLayout]);
 
+  const togglePinWidget = useCallback((widgetId: string) => {
+    saveLayout(layout.map(widget => (widget.id === widgetId ? { ...widget, pinned: !widget.pinned } : widget)));
+  }, [layout, saveLayout]);
+
+  const toggleCollapseWidget = useCallback((widgetId: string) => {
+    saveLayout(layout.map(widget => (widget.id === widgetId ? { ...widget, collapsed: !widget.collapsed } : widget)));
+  }, [layout, saveLayout]);
+
+  const restoreDefaults = useCallback(() => {
+    saveLayout(restoreTabDefaultLayout(activeTab));
+  }, [activeTab, saveLayout]);
+
+  const applyTemplate = useCallback((template: DashboardTemplate | DashboardCustomTemplate) => {
+    setPreferences(prev => ({
+      ...prev,
+      dashboardLayouts: applyTemplateLayouts(prev.dashboardLayouts, template, isMobile),
+      dashboardActiveTemplateId: template.id,
+    }));
+  }, [isMobile, setPreferences]);
+
+  const saveCustomTemplate = useCallback((name: string) => {
+    const created = createCustomTemplate(name, preferences, isMobile);
+    setPreferences(prev => ({
+      ...prev,
+      dashboardCustomTemplates: [...(prev.dashboardCustomTemplates ?? []), created],
+      dashboardActiveTemplateId: created.id,
+    }));
+  }, [isMobile, preferences, setPreferences]);
+
+  const deleteCustomTemplate = useCallback((id: string) => {
+    setPreferences(prev => ({
+      ...prev,
+      dashboardCustomTemplates: (prev.dashboardCustomTemplates ?? []).filter(t => t.id !== id),
+      dashboardActiveTemplateId: prev.dashboardActiveTemplateId === id ? undefined : prev.dashboardActiveTemplateId,
+    }));
+  }, [setPreferences]);
+
   const addWidget = (widgetId: string) => {
-    saveLayout([...layout, toConfig(widgetId, OVERVIEW_WIDGETS[widgetId].span, layout.length)]);
+    const meta = OVERVIEW_WIDGETS[widgetId];
+    if (!meta || activeWidgetIds.has(widgetId)) {
+      setIsAddWidgetModalOpen(false);
+      return;
+    }
+    saveLayout([...layout, toConfig(widgetId, meta.span, layout.length)]);
     setIsAddWidgetModalOpen(false);
   };
 
@@ -420,12 +482,23 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     saveLayout(next);
   };
 
-  const availableWidgetsToAdd = useMemo(() => {
+  const galleryWidgets = useMemo<WidgetGalleryItem[]>(() => {
     const shown = new Set(layout.map(widget => widget.id));
-    return allWidgets
-      .filter(widget => !shown.has(widget.id) && OVERVIEW_WIDGETS[widget.id]?.tab === activeTab)
-      .map(widget => ({ ...widget, name: OVERVIEW_WIDGETS[widget.id].title, description: OVERVIEW_WIDGETS[widget.id].purpose }));
-  }, [layout, allWidgets, activeTab]);
+    return allWidgets.flatMap(widget => {
+      const meta = OVERVIEW_WIDGETS[widget.id];
+      if (!meta) return [];
+      return [{
+        id: widget.id,
+        name: meta.title,
+        description: meta.purpose,
+        icon: meta.icon,
+        tab: meta.tab,
+        span: meta.span,
+        rows: meta.rows,
+        isAdded: shown.has(widget.id),
+      }];
+    });
+  }, [layout, allWidgets]);
 
   const isSummaryTab = activeTab === 'summary';
   const dedupedTransferSuggestions = useMemo(() => {
@@ -469,16 +542,6 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     setMatchesModalOpen(true);
   }, []);
 
-  const summaryFacts = useMemo(() => {
-    if (!isSummaryTab) return [];
-    return buildSummaryFacts({
-      incomeYesterday: incomeYesterday > 0 ? formatCurrency(eurToDisplay(incomeYesterday), preferredCurrency) : null,
-      billsDue,
-      toReview: toCategorise + dedupedTransferSuggestions.length + dedupedBillSuggestions.length,
-      tasksDue,
-    });
-  }, [isSummaryTab, incomeYesterday, eurToDisplay, preferredCurrency, billsDue, toCategorise, dedupedTransferSuggestions.length, dedupedBillSuggestions.length, tasksDue]);
-
   const heroParts = useMemo(() => {
     if (!isSummaryTab) return [];
     const sumOf = (types: AccountType[]) => calculateAccountTotals(analyticsSelectedAccounts.filter(acc => types.includes(acc.type)), analyticsTransactions, loanPaymentOverrides).totalAssets;
@@ -496,6 +559,94 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     const history = netWorthData.filter(point => point.value !== undefined);
     return history.length < 2 ? null : safeRound(netWorth - history[0].value!, 2);
   }, [isSummaryTab, netWorthData, netWorth]);
+
+  const priorityItems = useMemo(() => {
+    if (!isSummaryTab) return [];
+    const threeMonthsTile = lowestBalanceForecasts.find(tile => tile.period === 'Next 3 Months') ?? lowestBalanceForecasts[0];
+    const lowestBalance = threeMonthsTile
+      ? { date: threeMonthsTile.date, total: eurToDisplay(threeMonthsTile.lowestBalance) }
+      : null;
+    const nwChangeDisplay = netWorthChange !== null
+      ? formatCurrency(eurToDisplay(netWorthChange), preferredCurrency)
+      : null;
+    return buildPriorityItems({
+      lowestBalance,
+      todayIso: toLocalISOString(new Date()),
+      billsDue,
+      pendingMatches: totalPendingMatchesCount,
+      toCategorise,
+      tasksDue,
+      incomeYesterdayDisplay: incomeYesterday > 0 ? formatCurrency(eurToDisplay(incomeYesterday), preferredCurrency) : null,
+      netWorthChangeDisplay: nwChangeDisplay,
+      isNetWorthUp: netWorthChange !== null && netWorthChange > 0,
+      topInsight: activeInsights[0] ?? null,
+      isPrivate,
+      formatAmount: amount => formatCurrency(amount, preferredCurrency),
+    });
+  }, [isSummaryTab, lowestBalanceForecasts, eurToDisplay, netWorthChange, preferredCurrency, billsDue, totalPendingMatchesCount, toCategorise, tasksDue, incomeYesterday, activeInsights, isPrivate]);
+
+  const handleSelectPriority = useCallback((item: PriorityItem) => {
+    switch (item.target) {
+      case 'forecast':
+        setCurrentPage('Forecasting');
+        break;
+      case 'bills':
+        setCurrentPage('Schedule & Bills');
+        break;
+      case 'matches':
+        openMatches('all');
+        break;
+      case 'review':
+        openReview();
+        break;
+      case 'tasks':
+        setCurrentPage('Tasks');
+        break;
+      case 'income':
+        setCurrentPage('Transactions');
+        break;
+      case 'accounts':
+        setCurrentPage('Accounts');
+        break;
+      case 'insight':
+        if (item.page) setCurrentPage(item.page);
+        else setUrlTab('upcoming');
+        break;
+    }
+  }, [openMatches, openReview, setCurrentPage]);
+
+  const handleQuickAction = useCallback((id: QuickActionId) => {
+    switch (id) {
+      case 'add-tx':
+        handleOpenTransactionModal(undefined, 'expense');
+        break;
+      case 'transfer':
+        handleOpenTransactionModal(undefined, 'transfer');
+        break;
+      case 'import':
+        setCurrentPage('Data Management');
+        break;
+      case 'goals':
+        setCurrentPage('Goals');
+        break;
+      case 'investments':
+        setCurrentPage('Investments');
+        break;
+      case 'planning':
+        setCurrentPage('Forecasting');
+        break;
+      case 'reports':
+        setCurrentPage('Reports');
+        break;
+      case 'schedule':
+        setCurrentPage('Schedule & Bills');
+        break;
+    }
+  }, [handleOpenTransactionModal, setCurrentPage]);
+
+  const handleQuickActionIdsChange = useCallback((ids: string[]) => {
+    setPreferences(prev => ({ ...prev, dashboardQuickActionIds: ids }));
+  }, [setPreferences]);
 
   const periodLabel = (DURATION_OPTIONS.find(option => option.value === duration)?.label ?? 'this period').toLowerCase();
 
@@ -523,11 +674,22 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     id: entry.id,
     span: entry.w,
     rows: entry.h ?? OVERVIEW_WIDGETS[entry.id]?.rows ?? 3,
+    pinned: entry.pinned,
+    collapsed: entry.collapsed,
   })), [layout]);
 
   const handleGridChange = useCallback((next: WidgetLayoutItem[]) => {
-    saveLayout(next.map((entry, index) => toConfig(entry.id, entry.span, index, entry.rows)));
-  }, [saveLayout]);
+    const existingById = new Map(layout.map(item => [item.id, item]));
+    saveLayout(next.map((entry, index) => {
+      const prev = existingById.get(entry.id);
+      return toConfig(entry.id, entry.span, index, entry.rows, {
+        pinned: entry.pinned ?? prev?.pinned,
+        collapsed: entry.collapsed ?? prev?.collapsed,
+      });
+    }));
+  }, [layout, saveLayout]);
+
+  const customTemplates = preferences.dashboardCustomTemplates ?? EMPTY_CUSTOM_TEMPLATES;
 
   const page = (
     <div className="space-y-6">
@@ -543,8 +705,14 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       {activeTab !== 'summary' && <p className="type-sentence !mt-1 text-muted md:!mt-2">{activeView.blurb}.</p>}
       {activeTab === 'summary' && (
         <DashboardSummarySection
-          summaryFacts={summaryFacts}
-          isPrivate={isPrivate}
+          firstName={user.firstName}
+          priorityItems={priorityItems}
+          aiReady={aiReady}
+          onOpenAssistant={onOpenAssistant}
+          onSelectPriority={handleSelectPriority}
+          quickActionIds={preferences.dashboardQuickActionIds}
+          onQuickActionIdsChange={handleQuickActionIdsChange}
+          onQuickAction={handleQuickAction}
           isFirstVisit={isFirstVisit}
           setCurrentPage={setCurrentPage}
           openMatches={openMatches}
@@ -587,6 +755,13 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
         setIsEditMode={setIsEditMode}
         setIsAddWidgetModalOpen={setIsAddWidgetModalOpen}
         setPhoneEditOpen={setPhoneEditOpen}
+        activeTabLabel={activeView.label}
+        activeTemplateId={preferences.dashboardActiveTemplateId}
+        customTemplates={customTemplates}
+        onApplyTemplate={applyTemplate}
+        onSaveCustomTemplate={saveCustomTemplate}
+        onDeleteCustomTemplate={deleteCustomTemplate}
+        onRestoreDefaults={restoreDefaults}
       />
 
       {gridItems.length === 0 ? (
@@ -601,11 +776,26 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       ) : isMobile ? (
         <div className="space-y-4">
           {gridItems.map(item => {
-            const height = OVERVIEW_WIDGETS[item.id].phoneHeight;
+            const entry = layout.find(w => w.id === item.id);
+            const collapsed = Boolean(entry?.collapsed);
+            const pinned = Boolean(entry?.pinned);
+            const height = collapsed ? undefined : OVERVIEW_WIDGETS[item.id].phoneHeight;
             return (
               <section key={item.id} aria-label={item.title} className="flex flex-col overflow-hidden rounded-[var(--radius-xl)] surface-card p-5" style={{ height }}>
-                <h2 className="type-card-title mb-3 shrink-0 text-ink">{item.title}</h2>
-                <WidgetBody size="m" className="min-h-0 flex-1">{item.render('m')}</WidgetBody>
+                <div className={`flex shrink-0 items-center gap-2 ${collapsed ? '' : 'mb-3'}`}>
+                  <h2 className="type-card-title min-w-0 flex-1 truncate text-ink">{item.title}</h2>
+                  {pinned && (
+                    <span aria-label="Pinned" className="inline-flex shrink-0 items-center text-primary">
+                      <Icon name="pin" size={14} />
+                    </span>
+                  )}
+                  <IconButton
+                    icon={collapsed ? 'chevron_down' : 'chevron_up'}
+                    label={collapsed ? `Expand ${item.title}` : `Collapse ${item.title}`}
+                    onPress={() => toggleCollapseWidget(item.id)}
+                  />
+                </div>
+                {!collapsed && <WidgetBody size="m" className="min-h-0 flex-1">{item.render('m')}</WidgetBody>}
               </section>
             );
           })}
@@ -619,6 +809,8 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
           onLayoutChange={handleGridChange}
           isEditing={isEditMode}
           onRemove={removeWidget}
+          onTogglePin={togglePinWidget}
+          onToggleCollapse={toggleCollapseWidget}
         />
       )}
     </div>
@@ -637,7 +829,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
           transactions={transactions}
           tags={tags}
           userProfile={user}
-          initialType={initialModalData.initialType}
+          initialType={initialQuickType ?? initialModalData.initialType}
           initialFromAccountId={initialModalData.initialFromAccountId}
           initialToAccountId={initialModalData.initialToAccountId}
           initialCategory={initialModalData.initialCategory}
@@ -654,7 +846,14 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
         onEdit={handleEditTransaction}
         onDelete={handleDeleteTransactions}
       />
-      <AddWidgetModal isOpen={isAddWidgetModalOpen} onClose={() => setIsAddWidgetModalOpen(false)} availableWidgets={availableWidgetsToAdd} onAddWidget={addWidget} viewLabel={activeView.label} />
+      <AddWidgetModal
+        isOpen={isAddWidgetModalOpen}
+        onClose={() => setIsAddWidgetModalOpen(false)}
+        widgets={galleryWidgets}
+        activeTab={activeTab}
+        viewLabel={activeView.label}
+        onAddWidget={addWidget}
+      />
 
       {isMobile && onSyncBanks ? <PullToRefresh onRefresh={async () => { await onSyncBanks(); }}>{page}</PullToRefresh> : page}
 
@@ -662,12 +861,19 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
         isOpen={isPhoneEditOpen}
         onClose={() => setPhoneEditOpen(false)}
         title={`Customise ${activeView.label}`}
-        footer={<Button block size="lg" variant="secondary" icon="add" onPress={() => setIsAddWidgetModalOpen(true)} isDisabled={availableWidgetsToAdd.length === 0}>Add a widget</Button>}
+        footer={
+          <div className="flex flex-col gap-2">
+            <Button block size="lg" variant="secondary" icon="add" onPress={() => setIsAddWidgetModalOpen(true)} isDisabled={galleryWidgets.every(w => w.isAdded)}>Add a widget</Button>
+            <Button block size="md" variant="ghost" icon="restore" onPress={() => { restoreDefaults(); setPhoneEditOpen(false); }}>Restore defaults</Button>
+          </div>
+        }
       >
         <ul className="divide-y divide-line">
           {layout.map((entry, index) => (
             <li key={entry.id} className="flex min-h-14 items-center gap-1">
               <span className="type-body-strong min-w-0 flex-1 truncate text-ink">{OVERVIEW_WIDGETS[entry.id].title}</span>
+              <IconButton icon="pin" label={entry.pinned ? `Unpin ${OVERVIEW_WIDGETS[entry.id].title}` : `Pin ${OVERVIEW_WIDGETS[entry.id].title}`} onPress={() => togglePinWidget(entry.id)} className={entry.pinned ? 'bg-primary-soft text-primary' : undefined} />
+              <IconButton icon={entry.collapsed ? 'chevron_down' : 'chevron_up'} label={entry.collapsed ? `Expand ${OVERVIEW_WIDGETS[entry.id].title}` : `Collapse ${OVERVIEW_WIDGETS[entry.id].title}`} onPress={() => toggleCollapseWidget(entry.id)} />
               <IconButton icon="arrow_upward" label={`Move ${OVERVIEW_WIDGETS[entry.id].title} up`} isDisabled={index === 0} onPress={() => moveWidget(entry.id, -1)} />
               <IconButton icon="arrow_downward" label={`Move ${OVERVIEW_WIDGETS[entry.id].title} down`} isDisabled={index === layout.length - 1} onPress={() => moveWidget(entry.id, 1)} />
               <IconButton icon="visibility_off" label={`Hide ${OVERVIEW_WIDGETS[entry.id].title}`} onPress={() => removeWidget(entry.id)} />

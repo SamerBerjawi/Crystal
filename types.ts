@@ -475,6 +475,16 @@ export interface WidgetConfig {
   y: number;
   w: number;
   h: number;
+  pinned?: boolean;
+  collapsed?: boolean;
+}
+
+export interface DashboardCustomTemplate {
+  id: string;
+  name: string;
+  icon?: string;
+  tabs: Record<string, WidgetConfig[]>;
+  createdAt: string;
 }
 
 export type GoalType = 'one-time' | 'recurring';
@@ -779,6 +789,9 @@ export interface AppPreferences {
   dashboardLayouts?: Record<string, WidgetConfig[]>;
   /** Widget ids the user removed, per layout key; they are not re-added automatically. */
   dashboardHiddenWidgets?: Record<string, string[]>;
+  dashboardActiveTemplateId?: string;
+  dashboardCustomTemplates?: DashboardCustomTemplate[];
+  dashboardQuickActionIds?: string[];
   /** Held back from Safe to spend, in EUR. */
   safeToSpendCushion?: number;
   /** Account-level flag (kept with the data, not the browser) so onboarding does not reappear on a new device. */

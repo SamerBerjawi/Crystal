@@ -99,6 +99,8 @@ export interface WidgetLayoutItem {
   span: number;
   /** Height in row units (2 to 8). */
   rows?: number;
+  pinned?: boolean;
+  collapsed?: boolean;
 }
 
 export interface WidgetGridProps {
@@ -106,6 +108,8 @@ export interface WidgetGridProps {
   /** Off, widgets are ordinary cards. On, they can be moved, resized and removed. */
   isEditing?: boolean;
   onRemove?: (id: string) => void;
+  onTogglePin?: (id: string) => void;
+  onToggleCollapse?: (id: string) => void;
   /** Controlled order and spans. */
   layout?: WidgetLayoutItem[];
   /** Uncontrolled starting order and spans. */
@@ -226,6 +230,8 @@ function normalizeLayout(
         id: entry.id,
         span: clampSpan(entry.span),
         rows: clampRows(entry.rows ?? item.rows ?? DEFAULT_ROWS),
+        ...(entry.pinned ? { pinned: true } : {}),
+        ...(entry.collapsed ? { collapsed: true } : {}),
       });
     }
   }
@@ -492,9 +498,13 @@ interface CellProps {
   item: WidgetGridItem;
   span: number;
   rows?: number;
+  pinned?: boolean;
+  collapsed?: boolean;
   narrow: boolean;
   isEditing: boolean;
   onRemove?: (id: string) => void;
+  onTogglePin?: (id: string) => void;
+  onToggleCollapse?: (id: string) => void;
   lifted: boolean;
   dimmed: boolean;
   instructionsId: string;
@@ -514,9 +524,13 @@ function WidgetCell({
   item,
   span,
   rows: layoutRows,
+  pinned = false,
+  collapsed = false,
   narrow,
   isEditing,
   onRemove,
+  onTogglePin,
+  onToggleCollapse,
   lifted,
   dimmed,
   instructionsId,
@@ -532,6 +546,7 @@ function WidgetCell({
   onFocusChange,
 }: CellProps) {
   const rows = layoutRows ?? item.rows ?? DEFAULT_ROWS;
+  const effectiveRows = collapsed ? 1 : rows;
   const size = sizeForDimensions(span, rows, narrow);
   const columns = narrow ? NARROW_COLUMNS : COLUMNS;
   const shownSpan = narrow ? narrowSpan(span) : span;
@@ -573,7 +588,7 @@ function WidgetCell({
       onPointerEnter={(e) => e.pointerType === "mouse" && onHover(true)}
       onPointerLeave={(e) => e.pointerType === "mouse" && onHover(false)}
       ref={cellRef}
-      style={{ gridColumn: `span ${shownSpan}`, gridRow: `span ${rows}` } as CSSProperties}
+      style={{ gridColumn: `span ${shownSpan}`, gridRow: `span ${effectiveRows}` } as CSSProperties}
     >
       {/* Surface: scaled by the engine while a resize settles. */}
       <div className="pointer-events-none absolute inset-0 origin-top-left rounded-[var(--radius-xl)] surface-card">
@@ -581,13 +596,50 @@ function WidgetCell({
         <div className="absolute inset-0 rounded-[var(--radius-xl)] opacity-0 shadow-lg" />
       </div>
 
-      <div className="relative flex h-full flex-col p-6 max-md:p-5">
-        <div className="mb-3 flex min-h-7 shrink-0 items-center gap-2">
+      <div className={cn("relative flex h-full flex-col p-6 max-md:p-5", collapsed && "justify-center py-4")}>
+        <div className={cn("flex min-h-7 shrink-0 items-center gap-2", !collapsed && "mb-3")}>
           {item.icon && <span aria-hidden className="text-muted">{item.icon}</span>}
           <h2 className="type-card-title min-w-0 truncate text-ink">{item.title}</h2>
-          {isEditing && (
+          {pinned && (
+            <span aria-label="Pinned" className="inline-flex shrink-0 items-center text-primary" title="Pinned">
+              <Icon name="pin" size={14} />
+            </span>
+          )}
+          {(isEditing || onToggleCollapse) && (
             <div className="-mr-2 ml-auto flex shrink-0 items-center gap-1">
-              {onRemove && (
+              {onToggleCollapse && (
+                <button
+                  aria-expanded={!collapsed}
+                  aria-label={collapsed ? `Expand ${item.title}` : `Collapse ${item.title}`}
+                  className={cn(
+                    "flex size-8 cursor-pointer items-center justify-center rounded-full text-muted transition-opacity hover:bg-inset hover:text-ink focus-visible:opacity-100",
+                    !(isEditing || collapsed) && "opacity-0 group-hover/cell:opacity-100"
+                  )}
+                  data-no-press
+                  onClick={() => onToggleCollapse(item.id)}
+                  title={collapsed ? "Expand" : "Collapse"}
+                  type="button"
+                >
+                  <Icon name={collapsed ? "chevron_down" : "chevron_up"} size={16} />
+                </button>
+              )}
+              {isEditing && onTogglePin && (
+                <button
+                  aria-label={pinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
+                  aria-pressed={pinned}
+                  className={cn(
+                    "flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors",
+                    pinned ? "bg-primary-soft text-primary" : "text-muted hover:bg-inset hover:text-ink"
+                  )}
+                  data-no-press
+                  onClick={() => onTogglePin(item.id)}
+                  title={pinned ? "Unpin" : "Pin to top"}
+                  type="button"
+                >
+                  <Icon name="pin" size={15} />
+                </button>
+              )}
+              {isEditing && onRemove && (
                 <button
                   aria-label={`Remove ${item.title}`}
                   className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted hover:bg-inset hover:text-money-out"
@@ -598,44 +650,48 @@ function WidgetCell({
                   <Icon name="close" size={16} />
                 </button>
               )}
-              <button
-                aria-describedby={instructionsId}
-                aria-label={`Move ${item.title} (${SIZE_LABEL[size]})`}
-                aria-pressed={lifted}
-                className={cn(
-                  "flex size-8 cursor-grab touch-none items-center justify-center rounded-full text-muted hover:bg-inset hover:text-ink",
-                  lifted && "cursor-grabbing bg-inset text-ink"
-                )}
-                data-no-press
-                onBlur={onGripBlur}
-                onKeyDown={onGripKeyDown}
-                onPointerDown={onGripPointerDown}
-                ref={gripRef}
-                type="button"
-              >
-                <Icon name="drag_indicator" size={16} />
-              </button>
+              {isEditing && (
+                <button
+                  aria-describedby={instructionsId}
+                  aria-label={`Move ${item.title} (${SIZE_LABEL[size]})`}
+                  aria-pressed={lifted}
+                  className={cn(
+                    "flex size-8 cursor-grab touch-none items-center justify-center rounded-full text-muted hover:bg-inset hover:text-ink",
+                    lifted && "cursor-grabbing bg-inset text-ink"
+                  )}
+                  data-no-press
+                  onBlur={onGripBlur}
+                  onKeyDown={onGripKeyDown}
+                  onPointerDown={onGripPointerDown}
+                  ref={gripRef}
+                  type="button"
+                >
+                  <Icon name="drag_indicator" size={16} />
+                </button>
+              )}
             </div>
           )}
         </div>
 
-        <div className="relative min-h-0 flex-1">
-          <AnimatePresence initial={false}>
-            <motion.div
-              animate={{ opacity: 1 }}
-              className="absolute inset-0 overflow-y-auto overflow-x-hidden"
-              exit={{ opacity: 0 }}
-              initial={{ opacity: 0 }}
-              key={size}
-              transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
-            >
-              <WidgetBody size={size}>{item.render(size)}</WidgetBody>
-            </motion.div>
-          </AnimatePresence>
-        </div>
+        {!collapsed && (
+          <div className="relative min-h-0 flex-1">
+            <AnimatePresence initial={false}>
+              <motion.div
+                animate={{ opacity: 1 }}
+                className="absolute inset-0 overflow-y-auto overflow-x-hidden"
+                exit={{ opacity: 0 }}
+                initial={{ opacity: 0 }}
+                key={size}
+                transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
+              >
+                <WidgetBody size={size}>{item.render(size)}</WidgetBody>
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        )}
       </div>
 
-      {isEditing && (
+      {isEditing && !collapsed && (
       <button
         aria-label={`Resize ${item.title}, ${shownSpan} of ${columns} columns, ${rows} rows`}
         className={cn(
@@ -671,6 +727,8 @@ export default function WidgetGrid({
   items,
   isEditing = false,
   onRemove,
+  onTogglePin,
+  onToggleCollapse,
   layout,
   defaultLayout,
   onLayoutChange,
@@ -685,7 +743,7 @@ export default function WidgetGrid({
     () => normalizeLayout(layout ?? innerLayout, items),
     [layout, innerLayout, items]
   );
-  const layoutKey = current.map((c) => `${c.id}:${c.span}x${c.rows ?? DEFAULT_ROWS}`).join("|");
+  const layoutKey = current.map((c) => `${c.id}:${c.span}x${c.collapsed ? 1 : (c.rows ?? DEFAULT_ROWS)}:${c.pinned ? 1 : 0}`).join("|");
   const itemsById = useMemo(
     () => new Map(items.map((item) => [item.id, item])),
     [items]
@@ -1481,8 +1539,12 @@ export default function WidgetGrid({
               isEditing={isEditing}
               item={item}
               onRemove={onRemove}
+              onTogglePin={onTogglePin}
+              onToggleCollapse={onToggleCollapse}
               key={id}
               lifted={liftedId === id}
+              pinned={entry.pinned}
+              collapsed={entry.collapsed}
               narrow={narrow}
               onFocusChange={(on) =>
                 setPointedId((prev) => {

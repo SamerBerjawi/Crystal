@@ -1,10 +1,11 @@
-import React, { lazy } from 'react';
+import React, { lazy, useState } from 'react';
 import {
   Account,
   BillPayment,
   Budget,
   Category,
   Currency,
+  DashboardCustomTemplate,
   DisplayTransaction,
   Duration,
   FinancialGoal,
@@ -20,10 +21,14 @@ import {
 import { DURATION_OPTIONS, FORECAST_DURATION_OPTIONS } from '../../constants';
 import { sortAccountsByType } from '../../utils/accountsModel';
 import { AssetGroup } from '../../utils/dashboardModel';
-import type { SummaryFact } from '../../utils/overviewSummary';
+import { DASHBOARD_TEMPLATES, type DashboardTemplate } from '../../utils/overviewLayout';
+import type { PriorityItem, QuickActionId } from '../../utils/priorityCenter';
 import type { SafeToSpend } from '../../utils/safeToSpend';
 import type { Insight } from '../../utils/insightsModel';
 import type { HorizonTile } from '../../utils/forecastModel';
+import AskCrystalWidget from './AskCrystalWidget';
+import WelcomePriorityCenter from './WelcomePriorityCenter';
+import QuickActionsBar from './QuickActionsBar';
 import CreditCardStatementCard from '../CreditCardStatementCard';
 import PeriodFlowWidget, { type FlowBucket } from '../PeriodFlowWidget';
 import CashHorizonWidget, { type HorizonNext30 } from '../CashHorizonWidget';
@@ -47,7 +52,7 @@ import MultiAccountFilter from '../MultiAccountFilter';
 import DurationFilter from '../DurationFilter';
 import { Button as AriaButton } from 'react-aria-components';
 import { Button, IconButton } from '../ui/Actions';
-import { Switch } from '../ui/Fields';
+import { Switch, controlStyles } from '../ui/Fields';
 import Icon from '../ui/Icon';
 import { Popover } from '../ui/Overlays';
 import { MultiSelect, Select } from '../ui/Pickers';
@@ -57,7 +62,6 @@ import {
   NeedsYou,
   NetWorthHero,
   SafeToSpendWidget,
-  WrittenSummary,
 } from '../ui/Summaries';
 import { useWidgetBox } from '../ui/WidgetGrid';
 
@@ -175,6 +179,8 @@ export interface BuildDashboardWidgetsParams {
   filteredTransactions: Transaction[];
   activeInsights: Insight[];
   dismissInsight: (id: string) => void;
+  aiReady: boolean;
+  onOpenAssistant?: (prompt?: string) => void;
 }
 
 export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] => [
@@ -536,11 +542,31 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       onNavigate: p.setCurrentPage,
     },
   },
+  {
+    id: 'askCrystal',
+    name: 'Ask Crystal',
+    icon: 'auto_awesome',
+    description: 'Quick prompts or tool shortcuts',
+    defaultW: 6,
+    defaultH: 2,
+    component: AskCrystalWidget,
+    props: {
+      aiReady: p.aiReady,
+      onOpenAssistant: p.onOpenAssistant,
+      setCurrentPage: p.setCurrentPage,
+    },
+  },
 ];
 
 export const DashboardSummarySection: React.FC<{
-  summaryFacts: SummaryFact[];
-  isPrivate: boolean;
+  firstName?: string;
+  priorityItems: PriorityItem[];
+  aiReady: boolean;
+  onOpenAssistant?: (prompt?: string) => void;
+  onSelectPriority: (item: PriorityItem) => void;
+  quickActionIds?: string[];
+  onQuickActionIdsChange: (ids: string[]) => void;
+  onQuickAction: (id: QuickActionId) => void;
   isFirstVisit: boolean;
   setCurrentPage: (page: Page, tab?: string | null) => void;
   openMatches: (filter?: 'all' | 'transfer' | 'bill') => void;
@@ -561,8 +587,14 @@ export const DashboardSummarySection: React.FC<{
   billsDue: number;
   tasksDue: number;
 }> = ({
-  summaryFacts,
-  isPrivate,
+  firstName,
+  priorityItems,
+  aiReady,
+  onOpenAssistant,
+  onSelectPriority,
+  quickActionIds,
+  onQuickActionIdsChange,
+  onQuickAction,
   isFirstVisit,
   setCurrentPage,
   openMatches,
@@ -584,16 +616,20 @@ export const DashboardSummarySection: React.FC<{
   tasksDue,
 }) => (
   <>
-    <WrittenSummary
-      facts={summaryFacts}
-      isPrivate={isPrivate}
+    <WelcomePriorityCenter
+      firstName={firstName}
+      items={priorityItems}
+      aiReady={aiReady}
+      onSelectPriority={onSelectPriority}
+      onOpenBriefing={onOpenAssistant ? () => onOpenAssistant('Give me a concise financial briefing for today: what needs attention, upcoming bills, and my cash outlook.') : undefined}
       className="!mt-1 md:!mt-2"
-      onFact={fact => {
-        if (fact === 'bills') setCurrentPage('Schedule & Bills');
-        else if (fact === 'tasks') setCurrentPage('Tasks');
-        else if (fact === 'income') setCurrentPage('Transactions');
-        else openMatches('all');
-      }}
+    />
+
+    <QuickActionsBar
+      selectedIds={quickActionIds}
+      onChangeSelectedIds={onQuickActionIdsChange}
+      onTriggerAction={onQuickAction}
+      className="!mt-3"
     />
 
     {totalPendingMatchesCount > 0 && (
@@ -693,6 +729,13 @@ export const DashboardFilterToolbar: React.FC<{
   setIsEditMode: (v: boolean) => void;
   setIsAddWidgetModalOpen: (v: boolean) => void;
   setPhoneEditOpen: (v: boolean) => void;
+  activeTabLabel: string;
+  activeTemplateId?: string;
+  customTemplates: DashboardCustomTemplate[];
+  onApplyTemplate: (template: DashboardTemplate | DashboardCustomTemplate) => void;
+  onSaveCustomTemplate: (name: string) => void;
+  onDeleteCustomTemplate: (id: string) => void;
+  onRestoreDefaults: () => void;
 }> = ({
   isMobile,
   accounts,
@@ -713,7 +756,16 @@ export const DashboardFilterToolbar: React.FC<{
   setIsEditMode,
   setIsAddWidgetModalOpen,
   setPhoneEditOpen,
+  activeTabLabel,
+  activeTemplateId,
+  customTemplates,
+  onApplyTemplate,
+  onSaveCustomTemplate,
+  onDeleteCustomTemplate,
+  onRestoreDefaults,
 }) => {
+  const [templateName, setTemplateName] = useState('');
+
   const chartOptions = (close: () => void) => (
     <div className="flex flex-col gap-2">
       <Select
@@ -737,6 +789,109 @@ export const DashboardFilterToolbar: React.FC<{
       <Button variant="soft" size="sm" icon="flag" onPress={() => { close(); onManageLifeEvents(); }}>
         Manage life events
       </Button>
+    </div>
+  );
+
+  const templatesContent = (close: () => void) => (
+    <div className="flex w-full flex-col gap-3 md:w-72">
+      <div className="flex flex-col gap-1">
+        <span className="type-label px-1 text-muted">Presets</span>
+        {DASHBOARD_TEMPLATES.map(template => {
+          const isActive = activeTemplateId === template.id;
+          return (
+            <button
+              key={template.id}
+              type="button"
+              onClick={() => {
+                onApplyTemplate(template);
+                close();
+              }}
+              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2 text-left transition-colors ${
+                isActive ? 'bg-primary-soft text-ink' : 'hover:bg-inset text-ink'
+              }`}
+            >
+              <span className={`flex size-7 shrink-0 items-center justify-center rounded-full ${isActive ? 'bg-primary text-on-primary' : 'bg-inset text-muted'}`}>
+                <Icon name={template.icon} size={15} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="type-body-strong block truncate">{template.name}</span>
+                <span className="type-caption block truncate text-muted">{template.summary}</span>
+              </span>
+              {isActive && <Icon name="check" size={16} className="shrink-0 text-primary" />}
+            </button>
+          );
+        })}
+      </div>
+
+      {customTemplates.length > 0 && (
+        <div className="flex flex-col gap-1 border-t border-line pt-2">
+          <span className="type-label px-1 text-muted">Saved</span>
+          {customTemplates.map(template => {
+            const isActive = activeTemplateId === template.id;
+            return (
+              <div key={template.id} className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onApplyTemplate(template);
+                    close();
+                  }}
+                  className={`flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-2 text-left transition-colors ${
+                    isActive ? 'bg-primary-soft text-ink' : 'hover:bg-inset text-ink'
+                  }`}
+                >
+                  <Icon name={template.icon || 'dashboard-square-02'} size={15} className={isActive ? 'shrink-0 text-primary' : 'shrink-0 text-muted'} />
+                  <span className="type-body-strong truncate">{template.name}</span>
+                  {isActive && <Icon name="check" size={15} className="ml-auto shrink-0 text-primary" />}
+                </button>
+                <IconButton
+                  icon="delete"
+                  label={`Delete ${template.name}`}
+                  onPress={() => onDeleteCustomTemplate(template.id)}
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <form
+        className="flex items-center gap-1.5 border-t border-line pt-2.5"
+        onSubmit={e => {
+          e.preventDefault();
+          const trimmed = templateName.trim();
+          if (!trimmed) return;
+          onSaveCustomTemplate(trimmed);
+          setTemplateName('');
+        }}
+      >
+        <input
+          type="text"
+          value={templateName}
+          onChange={e => setTemplateName(e.target.value)}
+          placeholder="Save layout as..."
+          aria-label="Save current layout as template"
+          className={`${controlStyles} h-9 flex-1 px-2.5 text-sm font-medium max-md:text-base`}
+        />
+        <Button type="submit" variant="soft" size="sm" isDisabled={!templateName.trim()}>
+          Save
+        </Button>
+      </form>
+
+      <div className="border-t border-line pt-2">
+        <Button
+          block
+          variant="ghost"
+          size="sm"
+          icon="restore"
+          onPress={() => {
+            onRestoreDefaults();
+            close();
+          }}
+        >
+          Restore {activeTabLabel} defaults
+        </Button>
+      </div>
     </div>
   );
 
@@ -791,6 +946,17 @@ export const DashboardFilterToolbar: React.FC<{
         </div>
       )}
       <div className="flex items-center gap-2">
+        <Popover
+          title="Dashboard templates"
+          placement="bottom end"
+          trigger={
+            <Button variant="ghost" icon="layout_alt">
+              {isMobile ? 'Layout' : 'Templates'}
+            </Button>
+          }
+        >
+          {close => templatesContent(close)}
+        </Popover>
         {isEditMode && (
           <Button variant="secondary" icon="add" onPress={() => setIsAddWidgetModalOpen(true)}>
             Add widget
