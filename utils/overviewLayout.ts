@@ -66,6 +66,9 @@ export const OVERVIEW_WIDGETS: Record<string, OverviewWidgetMeta> = {
   upcomingEvents: { title: 'Upcoming events', tab: 'upcoming', purpose: 'Incoming & outgoing payments ahead', icon: 'calendar_check', span: 3, rows: 4, deps: ['forecast'] },
   financialTimeline: { title: 'Financial timeline', tab: 'summary', purpose: 'Past, today & future money stream', icon: 'rows', span: 6, rows: 4, deps: ['forecast'] },
   calendarPreview: { title: 'Calendar preview', tab: 'upcoming', purpose: 'Mini month view of money dates', icon: 'calendar-03', span: 3, rows: 4, phoneHeight: 380, deps: ['forecast'] },
+  investmentSnapshot: { title: 'Investment snapshot', tab: 'wealth', purpose: 'Portfolio value, return & movers', icon: 'show_chart', span: 6, rows: 4 },
+  spendingActivity: { title: 'Spending activity', tab: 'spending', purpose: 'Heatmap, daily trend & top spend', icon: 'bar_chart', span: 6, rows: 4 },
+  goalsOverview: { title: 'Goals overview', tab: 'wealth', purpose: 'Progress, milestones & ETA', icon: 'target', span: 6, rows: 4, deps: ['forecast'] },
 };
 
 /** Returns true if any mounted widget declares the given data dependency. */
@@ -87,8 +90,8 @@ type TabDefault = string | [string, number, number];
 const TAB_DEFAULTS: Record<OverviewTab, TabDefault[]> = {
   summary: [['safeToSpend', 2, 4], ['netWorthOverTime', 4, 4], ['financialSnapshot', 6, 3], ['accountsSummary', 2, 4], ['recentActivity', 4, 4], ['financialTimeline', 6, 4], ['cardsStack', 6, 3], ['askCrystal', 6, 2]],
   upcoming: [['cashFlowSnapshot', 6, 3], ['upcomingEvents', 3, 4], ['calendarPreview', 3, 4], ['forecastHorizon', 3, 3], ['financialRunway', 3, 3], ['insights', 6, 2], 'creditCardStatements'],
-  spending: [['moneyFlow', 6, 5], ['financialOverview', 3, 4], ['merchantPareto', 3, 4], 'spendingCalendar', ['outflowsByCategory', 6, 4], 'cashflowSankey'],
-  wealth: [['financialHealth', 6, 4], ['overviewKpis', 6, 3], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
+  spending: [['spendingActivity', 6, 4], ['moneyFlow', 6, 5], ['financialOverview', 3, 4], ['merchantPareto', 3, 4], 'spendingCalendar', ['outflowsByCategory', 6, 4], 'cashflowSankey'],
+  wealth: [['financialHealth', 6, 4], ['investmentSnapshot', 6, 4], ['goalsOverview', 6, 4], ['overviewKpis', 6, 3], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
 };
 
 const fromDefaults = (entries: TabDefault[]) => entries.map((entry, index) => {
@@ -163,7 +166,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     summary: 'Allocation, bridge & pace',
     tabs: {
       ...TAB_DEFAULTS,
-      summary: [['netWorthOverTime', 6, 4], ['assetAllocation', 6, 6], ['netWorthBridge', 6, 5], ['wealthVelocity', 3, 4], ['accountsSummary', 3, 4]],
+      summary: [['investmentSnapshot', 6, 4], ['netWorthOverTime', 6, 4], ['assetAllocation', 6, 6], ['netWorthBridge', 6, 5], ['wealthVelocity', 3, 4], ['accountsSummary', 3, 4]],
     },
   },
   {
@@ -205,7 +208,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     summary: 'Long-term wealth & goals',
     tabs: {
       ...TAB_DEFAULTS,
-      summary: [['netWorthOverTime', 6, 4], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
+      summary: [['investmentSnapshot', 6, 4], ['goalsOverview', 6, 4], ['netWorthOverTime', 6, 4], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['wealthVelocity', 3, 4]],
     },
   },
 ];

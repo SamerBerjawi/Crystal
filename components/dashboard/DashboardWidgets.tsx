@@ -29,6 +29,11 @@ import type {
   TimelineDayGroup,
   UpcomingEventsSummary,
 } from '../../utils/dashboardPhase4Model';
+import type {
+  GoalsOverviewResult,
+  InvestmentSnapshotResult,
+  SpendingActivityResult,
+} from '../../utils/dashboardPhase5Model';
 import type { PriorityItem, QuickActionId } from '../../utils/priorityCenter';
 import type { SafeToSpend } from '../../utils/safeToSpend';
 import type { Insight } from '../../utils/insightsModel';
@@ -39,6 +44,9 @@ import CashFlowSnapshotWidget from './CashFlowSnapshotWidget';
 import FinancialHealthWidget from './FinancialHealthWidget';
 import FinancialSnapshotWidget from './FinancialSnapshotWidget';
 import FinancialTimelineWidget from './FinancialTimelineWidget';
+import GoalsOverviewWidget from './GoalsOverviewWidget';
+import InvestmentSnapshotWidget from './InvestmentSnapshotWidget';
+import SpendingActivityWidget from './SpendingActivityWidget';
 import UpcomingEventsWidget from './UpcomingEventsWidget';
 import WelcomePriorityCenter from './WelcomePriorityCenter';
 import QuickActionsBar from './QuickActionsBar';
@@ -210,6 +218,9 @@ export interface BuildDashboardWidgetsParams {
   upcomingEventsSummary: UpcomingEventsSummary;
   timelineDays: TimelineDayGroup[];
   calendarPreview: CalendarPreviewMonth;
+  investmentSnapshot: InvestmentSnapshotResult;
+  spendingActivity: SpendingActivityResult;
+  goalsOverview: GoalsOverviewResult;
 }
 
 export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] => [
@@ -682,6 +693,51 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       currency: p.preferredCurrency,
       eurToDisplay: p.eurToDisplay,
       onOpenCalendar: () => p.setCurrentPage('Schedule & Bills', 'calendar'),
+    },
+  },
+  {
+    id: 'investmentSnapshot',
+    name: 'Investment snapshot',
+    icon: 'show_chart',
+    description: 'Portfolio value, return & movers',
+    defaultW: 6,
+    defaultH: 4,
+    component: InvestmentSnapshotWidget,
+    props: {
+      snapshot: p.investmentSnapshot,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onOpenInvestments: () => p.setCurrentPage('Investments'),
+    },
+  },
+  {
+    id: 'spendingActivity',
+    name: 'Spending activity',
+    icon: 'bar_chart',
+    description: 'Heatmap, daily trend & top spend',
+    defaultW: 6,
+    defaultH: 4,
+    component: SpendingActivityWidget,
+    props: {
+      activity: p.spendingActivity,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onOpenReports: () => p.setCurrentPage('Reports'),
+    },
+  },
+  {
+    id: 'goalsOverview',
+    name: 'Goals overview',
+    icon: 'target',
+    description: 'Progress, milestones & ETA',
+    defaultW: 6,
+    defaultH: 4,
+    component: GoalsOverviewWidget,
+    props: {
+      overview: p.goalsOverview,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onOpenGoals: () => p.setCurrentPage('Goals'),
     },
   },
 ];
