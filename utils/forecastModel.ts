@@ -1187,7 +1187,7 @@ export const warrantTaxBills = (warrants: Warrant[], _selected: Account[], accou
           amount: -amount,
           paidAmount: hasTxLink ? tp.paidAmount : undefined,
           type: 'payment' as const,
-          dueDate: tp.dueDate,
+          dueDate: tp.effectiveForecastDate || tp.dueDate,
           status: paymentTermStatusToBillStatus(tp.status ?? 'pending'),
           resolvedDate: tp.resolvedDate,
           linkedTransactionId: tp.linkedTransactionId,

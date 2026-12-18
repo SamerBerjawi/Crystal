@@ -1,7 +1,9 @@
 import React from 'react';
 import type { Performance } from '../../utils/investmentMetrics';
 import { MIN_RELIABLE_DAYS } from '../../utils/investmentMetrics';
+import { evaluateRobustXirr, type FlowAdjustedRiskMetrics, type PortfolioAttributionBridge, type TwrResult } from '../../utils/performanceLab';
 import { Amount } from '../ui/Money';
+import { Badge } from '../ui/Display';
 import { EmptyState } from '../ui/States';
 import BenchmarkSection from './BenchmarkSection';
 
@@ -17,8 +19,17 @@ const LEVEL_TEXT: Record<Performance['concentration']['level'], string> = {
 };
 
 /** Returns, contributions against growth, and concentration, from what you bought, sold and hold. */
-const PerformancePanel: React.FC<{ performance: Performance; currency: string; apiKey?: string; onOpenHolding: (symbol: string) => void }> = ({ performance, currency, apiKey, onOpenHolding }) => {
+const PerformancePanel: React.FC<{
+  performance: Performance;
+  currency: string;
+  apiKey?: string;
+  onOpenHolding: (symbol: string) => void;
+  twr?: TwrResult;
+  risk?: FlowAdjustedRiskMetrics;
+  attribution?: PortfolioAttributionBridge;
+}> = ({ performance, currency, apiKey, onOpenHolding, twr, risk, attribution }) => {
   const { portfolio, contributions, concentration, holdings } = performance;
+  const xirrDiagnostics = evaluateRobustXirr(portfolio.flows);
   if (holdings.length === 0) return <EmptyState icon="chart-line-data-01" title="No trades to measure yet" description="Add buys and sales, and Crystal will work out what your investments earned each year." />;
   const growthShare = contributions.growthShare;
   const ownShare = growthShare === null ? null : Math.max(0, Math.min(1, 1 - Math.max(0, growthShare)));
@@ -37,7 +48,16 @@ const PerformancePanel: React.FC<{ performance: Performance; currency: string; a
                 : `Only ${span(portfolio.days)} of history, so a yearly rate would mislead. Treat it as a rough guide.`}
             {portfolio.coverage !== null && ` Returns cover ${pct(portfolio.coverage)} of the estimated portfolio value.`}
             {portfolio.excluded > 0 && ` ${portfolio.excluded} ${portfolio.excluded === 1 ? 'holding is' : 'holdings are'} left out for want of a price.`}
+            {xirrDiagnostics.status === 'ambiguous_multiple_roots' && ` ${xirrDiagnostics.warning}`}
           </p>
+          {twr && twr.twr !== null && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line/50 pt-2">
+              <span className="type-caption text-muted">TWR: <strong className="text-ink">{pct(twr.twr)}</strong></span>
+              <Badge tone={twr.methodology === 'exact_twr' ? 'positive' : 'attention'}>
+                {twr.methodology === 'exact_twr' ? 'Exact TWR' : 'Approx. TWR'}
+              </Badge>
+            </div>
+          )}
         </section>
         <section className={CARD}>
           <h2 className="type-label text-muted">Total gain</h2>
@@ -95,6 +115,45 @@ const PerformancePanel: React.FC<{ performance: Performance; currency: string; a
       </section>
 
       <BenchmarkSection performance={performance} currency={currency} apiKey={apiKey} />
+
+      {(risk || attribution) && (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {risk && (
+            <section className={CARD} aria-label="Flow-adjusted risk metrics">
+              <h2 className="type-card-title mb-2 text-ink">Risk (flow-adjusted)</h2>
+              <dl className="grid grid-cols-2 gap-3">
+                <div>
+                  <dt className="type-caption text-muted">Max drawdown</dt>
+                  <dd className="type-figure-md text-money-out">{risk.maxDrawdown !== null ? pct(risk.maxDrawdown) : 'n/a'}</dd>
+                  {risk.peakDate && risk.troughDate && <dd className="type-caption text-muted">{risk.peakDate} to {risk.troughDate}</dd>}
+                </div>
+                <div>
+                  <dt className="type-caption text-muted">Volatility (ann.)</dt>
+                  <dd className="type-figure-md text-ink">{risk.annualizedVolatility !== null ? pct(risk.annualizedVolatility) : 'n/a'}</dd>
+                  <dd className="type-caption text-muted">{risk.sampleCount} obs{!risk.reliable ? ' (insufficient)' : ''}</dd>
+                </div>
+              </dl>
+              {risk.warning && <p className="type-caption mt-2 text-muted">{risk.warning}</p>}
+            </section>
+          )}
+          {attribution && (
+            <section className={CARD} aria-label="Wealth attribution bridge">
+              <h2 className="type-card-title mb-2 text-ink">Attribution bridge</h2>
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 type-caption">
+                <div className="flex justify-between"><dt className="text-muted">Opening value</dt><dd className="text-ink tabular-nums"><Amount value={attribution.openingValue} currency={attribution.reportingCurrency} /></dd></div>
+                <div className="flex justify-between"><dt className="text-muted">Net flows</dt><dd className="text-ink tabular-nums"><Amount value={attribution.externalDeposits - attribution.externalWithdrawals} currency={attribution.reportingCurrency} tone="flow" /></dd></div>
+                <div className="flex justify-between"><dt className="text-muted">Price effect</dt><dd className="text-ink tabular-nums"><Amount value={attribution.priceEffect} currency={attribution.reportingCurrency} tone="flow" /></dd></div>
+                <div className="flex justify-between"><dt className="text-muted">FX effect</dt><dd className="text-ink tabular-nums"><Amount value={attribution.fxEffect} currency={attribution.reportingCurrency} tone="flow" /></dd></div>
+                <div className="flex justify-between"><dt className="text-muted">Net income &amp; fees</dt><dd className="text-ink tabular-nums"><Amount value={attribution.netCashIncome - attribution.fees - attribution.withholdingTaxes} currency={attribution.reportingCurrency} tone="flow" /></dd></div>
+                <div className="flex justify-between"><dt className="text-muted">Closing value</dt><dd className="font-semibold text-ink tabular-nums"><Amount value={attribution.closingValue} currency={attribution.reportingCurrency} /></dd></div>
+              </dl>
+              {Math.abs(attribution.residual) >= 0.01 && (
+                <p className="type-caption mt-2 text-muted">Residual: <Amount value={attribution.residual} currency={attribution.reportingCurrency} tone="flow" /></p>
+              )}
+            </section>
+          )}
+        </div>
+      )}
 
       <section className={CARD} aria-label="Concentration">
         <h2 className="type-card-title mb-1 text-ink">How spread out it is</h2>

@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import type { Account, Currency, InvestmentTransaction, Prediction, Transaction, UserStats, Warrant } from '../types';
 import { parseLocalDate, toLocalISOString, convertCurrency, getMainCurrency } from '../utils';
 import { BADGE_GROUPS, budgetMastery, challengeBadges, challengeMetrics, debtsAndGoals, healthScore, netWorthHistory, personalRecords, predictionValue, resolvePredictions, SPRINTS, sprintProgress, updateActivityStreak, type ActiveSprint } from '../utils/challengesModel';
+import { computeCanonicalChallengeIndicators } from '../utils/challengesAnalytics';
 import { usePreferencesContext } from '../contexts/DomainProviders';
 import { useBudgetsContext, useCategoryContext, useGoalsContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { useLocalStorage } from '../hooks/useLocalStorage';
@@ -156,6 +157,23 @@ const Challenges: React.FC<ChallengesProps> = ({
   }, [predictions, predictionContext, today, userStats, savePrediction, saveUserStats]);
 
   const metrics = useMemo(() => challengeMetrics(accounts, transactions, budgets, expenseCategories, now), [accounts, transactions, budgets, expenseCategories, now]);
+  const canonicalIndicators = useMemo(() => {
+    const start = `${today.slice(0, 7)}-01`;
+    return computeCanonicalChallengeIndicators({
+      accounts,
+      transactions,
+      investmentTransactions,
+      warrants,
+      budgets,
+      categories: expenseCategories,
+      prices: assetPrices,
+      todayIso: today,
+      startDate: start,
+      endDate: today,
+      convertToEur: (amt, cur) => convertCurrency(amt, cur, 'EUR'),
+      reportingCurrency: getMainCurrency(),
+    });
+  }, [accounts, transactions, investmentTransactions, warrants, budgets, expenseCategories, assetPrices, today]);
   const health = useMemo(() => healthScore(metrics), [metrics]);
   const progress = useMemo(() => debtsAndGoals(accounts, transactions, financialGoals, loanPaymentOverrides), [accounts, transactions, financialGoals, loanPaymentOverrides]);
   const mastery = useMemo(() => budgetMastery(budgets, metrics.spendingByCategory), [budgets, metrics.spendingByCategory]);
@@ -311,7 +329,7 @@ const Challenges: React.FC<ChallengesProps> = ({
                 </div>
                 <h3 className="type-page-title text-ink mt-1">{health.rank}</h3>
                 <p className="type-body mt-1 text-muted text-sm">
-                  Calculated from your saving velocity, liquidity buffer, debt management, and asset distribution.
+                  Calculated from your saving velocity, liquidity buffer, debt management, and asset distribution. Canonical net worth <Amount value={canonicalIndicators.netWorth} currency={canonicalIndicators.reportingCurrency} /> · debt <Amount value={canonicalIndicators.totalDebt} currency={canonicalIndicators.reportingCurrency} />.
                 </p>
               </div>
             </section>

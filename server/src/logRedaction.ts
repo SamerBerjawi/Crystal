@@ -8,7 +8,7 @@ const SENSITIVE_PATTERNS: [RegExp, string][] = [
     [/\bcry_[A-Za-z0-9_-]{8,}\b/g, 'cry_[REDACTED]'],
     [/\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED_JWT]'],
     [/([?&](?:api_?key|apikey|token|access_token|secret|password|cookies?)=)[^&\s]+/gi, '$1[REDACTED]'],
-    [/((?:authorization|cookie|set-cookie|x-gotify-key|x-api-key|x-twelve-data-key|password)\s*[:=]\s*["']?)[^\s"';,\r\n}]+/gi, '$1[REDACTED]'],
+    [/((?:authorization|cookie|set-cookie|x-gotify-key|x-api-key|x-twelve-data-key|apikey|api_?key|password)\s*[:=]\s*["']?)[^\s"';,\r\n}]+/gi, '$1[REDACTED]'],
 ];
 
 export const redactSecrets = (input: unknown): string => {

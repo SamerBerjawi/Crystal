@@ -14,7 +14,7 @@ import {
 import { fetchBestQuote } from '../src/services/twelveDataService';
 import { Button, IconButton } from './ui/Actions';
 import { Badge } from './ui/Display';
-import { AmountInput, DateInput, Radio, RadioGroup, Textarea, TextInput } from './ui/Fields';
+import { AmountInput, DateInput, Radio, RadioGroup, Switch, Textarea, TextInput } from './ui/Fields';
 import { SidePanel } from './ui/Overlays';
 import { SmoothTab, type SwipeTabItem } from './ui/smooth-tab';
 
@@ -57,6 +57,7 @@ const WarrantPriceModal: React.FC<WarrantPriceModalProps> = ({ onClose, onSave, 
     const [twelveDataTicker, setTwelveDataTicker] = useState(preferences.investmentPriceConfigs?.[isin]?.ticker || isin);
     const [exchange, setExchange] = useState(preferences.investmentPriceConfigs?.[isin]?.exchange || '');
     const currency = preferences.investmentPriceConfigs?.[isin]?.currency ?? 'EUR';
+    const [priceLocked, setPriceLocked] = useState(Boolean(preferences.investmentPriceConfigs?.[isin]?.locked));
     const startPrice = useRef(newPrice);
 
     // Hydrate saved binding with priority to synced preferences, fallback to localStorage
@@ -310,9 +311,36 @@ const WarrantPriceModal: React.FC<WarrantPriceModalProps> = ({ onClose, onSave, 
             const normalized = normalizeDecimalString(newPrice);
             const parsedPrice = parseFloat(normalized);
             if (newPrice.trim() === '' || isNaN(parsedPrice)) {
+                setPreferences(prev => {
+                    const configs = prev.investmentPriceConfigs || {};
+                    if (!configs[isin]) return prev;
+                    return {
+                        ...prev,
+                        investmentPriceConfigs: {
+                            ...configs,
+                            [isin]: { ...configs[isin], locked: false, lockedAt: undefined, lockedPrice: undefined },
+                        },
+                    };
+                });
                 // If empty, treat as delete
                 onSave(isin, null, date);
             } else {
+                setPreferences(prev => {
+                    const configs = prev.investmentPriceConfigs || {};
+                    return {
+                        ...prev,
+                        investmentPriceConfigs: {
+                            ...configs,
+                            [isin]: {
+                                ...(configs[isin] || {}),
+                                source: priceLocked ? 'manual' : configs[isin]?.source,
+                                locked: priceLocked,
+                                lockedAt: priceLocked ? toLocalISOString(new Date()) : undefined,
+                                lockedPrice: priceLocked ? parsedPrice : undefined,
+                            },
+                        },
+                    };
+                });
                 onSave(isin, parsedPrice, date);
             }
         } else {
@@ -380,6 +408,9 @@ const WarrantPriceModal: React.FC<WarrantPriceModalProps> = ({ onClose, onSave, 
                             <DateInput label="Date" value={date} onChange={setDate} isDisabled={!!initialEntry} />
                             <AmountInput label="Price" currency={currency} value={newPrice} onChange={value => setNewPrice(normalizeDecimalString(value))} autoFocus />
                         </div>
+                        <Switch isSelected={priceLocked} onChange={setPriceLocked}>
+                            Lock manual price against batch refresh
+                        </Switch>
 
                         <section aria-label="Twelve Data" className="space-y-3 rounded-[var(--radius-lg)] bg-inset p-4">
                             <h3 className="type-label text-ink">From Twelve Data</h3>

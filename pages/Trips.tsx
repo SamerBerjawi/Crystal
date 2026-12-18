@@ -19,6 +19,7 @@ import { convertToMain, formatCurrency, getMainCurrency } from '../utils';
 import { getCategoryDetails } from '../utils/categories';
 import type { BillPayment, Currency, Transaction, TripSettings } from '../types';
 import { detectHomeCountry, detectTrips, tileUrlProblem, type Trip } from '../utils/trips';
+import { computeTripCostWorkspace, createManualTrip } from '../utils/tripsWorkspace';
 import { accountIdsIn } from '../utils/accountScope';
 import { cn } from '../lib/utils';
 
@@ -72,6 +73,24 @@ const TripDetail: React.FC<TripDetailProps> = ({
   const versus = trip.homePerDay && trip.homePerDay > 0 ? Math.round((trip.perDay / trip.homePerDay - 1) * 100) : null;
   const pinnedSet = useMemo(() => new Set(settings.pinnedTransactionIds?.[trip.id] ?? []), [settings.pinnedTransactionIds, trip.id]);
   const tripIdSet = useMemo(() => new Set(trip.transactionIds), [trip.transactionIds]);
+  const costWorkspace = useMemo(
+    () =>
+      computeTripCostWorkspace({
+        trip: createManualTrip({
+          id: trip.id,
+          title: trip.name,
+          startDate: trip.start,
+          endDate: trip.end,
+          countries: trip.countries,
+          cities: trip.cities,
+          pinnedTransactionIds: trip.transactionIds,
+        }),
+        transactions,
+        bills: billsAndPayments,
+        convert: (amt, cur) => convertToMain(amt, cur),
+      }),
+    [trip, transactions, billsAndPayments]
+  );
 
   const tripTransactions = useMemo(
     () =>
@@ -165,6 +184,12 @@ const TripDetail: React.FC<TripDetailProps> = ({
             <div>
               <dt className="type-label text-muted">Normal day at home</dt>
               <dd className="type-figure-lg text-muted"><Amount value={trip.homePerDay} currency={currency} /></dd>
+            </div>
+          )}
+          {costWorkspace.outstandingApprovedCommitments > 0 && (
+            <div>
+              <dt className="type-label text-muted">Approved commitments</dt>
+              <dd className="type-figure-lg text-ink"><Amount value={costWorkspace.outstandingApprovedCommitments} currency={currency} /></dd>
             </div>
           )}
         </dl>

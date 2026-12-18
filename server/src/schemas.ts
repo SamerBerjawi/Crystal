@@ -206,6 +206,19 @@ export const preferencesSchema = z.object({
         maxRetained: finiteNumberSchema,
         lastAutoSnapshotDate: dateString.optional(),
     }).passthrough().optional(),
+    investmentLibrary: z.object({
+        instruments: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH),
+        listings: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH),
+        positions: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH),
+        unresolvedCollisions: z.array(entityRecordSchema).max(MAX_ENTITY_ARRAY_LENGTH),
+        migrationVersion: finiteNumberSchema.optional(),
+    }).passthrough().optional(),
+    historicalFx: z.object({
+        rates: z.record(z.string(), entityRecordSchema),
+        manualOverrides: z.record(z.string(), entityRecordSchema),
+        lastSyncedFrom: dateString.optional(),
+        lastSyncedTo: dateString.optional(),
+    }).passthrough().optional(),
 }).passthrough();
 
 export const recurringTransactionOverrideSchema = z.object({
@@ -298,6 +311,23 @@ const investmentDeltaSchema = z.object({
     price: finiteNumberSchema.optional(),
     total: finiteNumberSchema.optional(),
     fee: finiteNumberSchema.optional(),
+    withholding: finiteNumberSchema.optional(),
+    grossAmount: finiteNumberSchema.optional(),
+    netAmount: finiteNumberSchema.optional(),
+    settlementAmount: finiteNumberSchema.optional(),
+    fxRate: finiteNumberSchema.optional(),
+    splitRatio: finiteNumberSchema.optional(),
+    personalCashCost: finiteNumberSchema.optional(),
+    taxableBasis: finiteNumberSchema.optional(),
+    tradeDate: dateString.optional(),
+    settlementDate: dateString.optional(),
+    effectiveDate: dateString.optional(),
+    accountId: z.string().optional(),
+    instrumentId: z.string().optional(),
+    listingId: z.string().optional(),
+    positionId: z.string().optional(),
+    eventType: z.string().optional(),
+    status: z.enum(['booked', 'pending', 'future', 'reversed', 'unresolved']).optional(),
 }).passthrough();
 
 export const validateFinancialDataPayload = (

@@ -2,6 +2,9 @@ import type { FinancialData } from '../types';
 import { missingRates, toLocalISOString } from '../utils';
 import { diagnoseFinancialData } from './dataRemediation';
 import { validateTransactionLinks } from './transactionLinks';
+import { detectInstrumentCollisions } from './investmentInstruments';
+import { replayInvestmentPositions } from './investmentEngine';
+import { validateInvestmentConservation } from './investmentRelationships';
 
 /**
  * AT-802: structural data problems, in one list for Accounts. Never a comparison of the bank's balance with Crystal's
@@ -9,7 +12,17 @@ import { validateTransactionLinks } from './transactionLinks';
  * Nothing here changes data; each issue says what to look at. Ids come from the evidence, so a dismissed issue returns
  * only when the evidence changes.
  */
-export type DataIssueKind = 'broken_link' | 'incomplete_loan' | 'missing_rate' | 'old_valuation' | 'stale_connection' | 'uncategorized';
+export type DataIssueKind =
+  | 'broken_link'
+  | 'incomplete_loan'
+  | 'missing_rate'
+  | 'old_valuation'
+  | 'stale_connection'
+  | 'uncategorized'
+  | 'investment_collision'
+  | 'investment_oversell'
+  | 'investment_missing_basis'
+  | 'investment_orphan_link';
 
 export interface DataIssue {
   id: string;
@@ -94,6 +107,63 @@ export function dataQualityIssues(data: Pick<FinancialData, 'accounts' | 'transa
   const uncategorized = data.transactions.filter(tx => !tx.isPending && !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && tx.date.slice(0, 10) <= day && !tx.category?.trim());
   if (uncategorized.length) {
     issues.push({ id: `uncategorized:${uncategorized.length}`, kind: 'uncategorized', title: `${uncategorized.length} ${uncategorized.length === 1 ? 'transaction has' : 'transactions have'} no category`, detail: 'File them in the Queue or the Ledger.', transactionIds: uncategorized.map(tx => tx.id) });
+  }
+
+  // Investments structural integrity diagnostics (never bank balance comparison)
+  const invTxs = data.investmentTransactions ?? [];
+  const warrants = data.warrants ?? [];
+  if (invTxs.length > 0 || warrants.length > 0) {
+    const collisions = detectInstrumentCollisions(
+      data.accounts,
+      invTxs,
+      warrants,
+      data.preferences?.investmentPriceConfigs,
+      data.preferences?.investmentLibrary,
+    );
+    for (const col of collisions.filter(c => !c.resolvedInstrumentId)) {
+      issues.push({
+        id: `inv-col:${col.id}`,
+        kind: 'investment_collision',
+        title: `Confirm identity for ${col.symbol}`,
+        detail: `Symbol ${col.symbol} appears across ${col.reason.replace(/_/g, ' ')}. Review before consolidating.`,
+      });
+    }
+
+    const replay = replayInvestmentPositions({
+      accounts: data.accounts.filter(a => a.type === 'Investment'),
+      trades: invTxs,
+      warrants,
+      today: day,
+      library: data.preferences?.investmentLibrary,
+      positionGrouping: 'account_and_instrument',
+    });
+    for (const unres of replay.unresolvedEvents.filter(u => u.reason === 'oversell')) {
+      issues.push({
+        id: `inv-oversell:${unres.eventId}`,
+        kind: 'investment_oversell',
+        title: `Oversell on ${unres.symbol} (${unres.date})`,
+        detail: unres.detail,
+        accountId: unres.accountId,
+      });
+    }
+    for (const pos of replay.positions.filter(p => !p.basisComplete && p.quantity > 0)) {
+      issues.push({
+        id: `inv-basis:${pos.positionKey}`,
+        kind: 'investment_missing_basis',
+        title: `Incomplete cost basis for ${pos.symbol}`,
+        detail: `One or more acquisition lots on ${pos.symbol} lack verified cost basis or FX rate.`,
+        accountId: pos.accountId,
+      });
+    }
+    const conservation = validateInvestmentConservation(data.accounts, data.transactions, invTxs);
+    for (const orphan of conservation.orphanCashLinks) {
+      issues.push({
+        id: `inv-orphan:${orphan.eventId}:${orphan.linkedTransactionId}`,
+        kind: 'investment_orphan_link',
+        title: `Missing linked cash payment for ${orphan.symbol}`,
+        detail: `Investment event ${orphan.eventId} points to deleted transaction ${orphan.linkedTransactionId}.`,
+      });
+    }
   }
 
   return issues;

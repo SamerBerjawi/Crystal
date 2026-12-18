@@ -240,9 +240,11 @@ const BenchmarkSection: React.FC<{ performance: Performance; currency: string; a
                     {result && (
                       <p className="type-caption mt-1 text-muted">
                         Index: <Amount value={result.indexValue} currency={currency} className="type-caption" /> now{result.indexXirr !== null && `, ${pct(result.indexXirr)} a year`}. You: <Amount value={portfolio.value} currency={currency} className="type-caption" />{portfolio.xirr !== null && `, ${pct(portfolio.xirr)} a year`}. Prices to {result.asOf}.
+                        {result.benchmarkReturnType && ` Method: ${result.benchmarkReturnType === 'total_return' ? 'Total return' : 'Price return'}.`}
                         {seriesCurrency && seriesCurrency !== currency && ` Quoted in ${seriesCurrency}, so currency moves are included. A fund listed in ${currency} compares more fairly.`}
-                        {result.startsBeforeData && ' Some of your money went in before this fund has price history, so those buys use its first price.'}
+                        {result.startsBeforeData && ' Some of your money went in before this fund has price history, so pre-history quotes were never fabricated.'}
                         {result.shortfall && ' Your sales were larger than the index would have held, so its result is understated.'}
+                        {result.comparabilityWarning && ` ${result.comparabilityWarning}`}
                       </p>
                     )}
                   </li>

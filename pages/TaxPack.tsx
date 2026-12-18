@@ -15,6 +15,7 @@ import { useCategoryContext, useTagsContext } from '../contexts/FinancialDataCon
 import { convertToMain, getMainCurrency } from '../utils';
 import { countryByCode, countryForCity, TAX_COUNTRIES, taxYearOf } from '../utils/taxCountries';
 import { buildChecklist, buildTaxSummary, checklistCsv, salesCsv, summaryCsv, transactionsCsv, type ChecklistRow, type CostBasisMethod, type TaxLine } from '../utils/taxPack';
+import { buildAccountantExportPack, buildEnhancedTaxPack } from '../utils/taxPackEngine';
 import { deleteTaxDocument, downloadTaxDocument, downloadTaxPack, listTaxDocuments, TaxApiError, updateTaxDocument, uploadTaxDocument, type TaxDocument, type TaxUsage } from '../utils/taxApi';
 import type { InvestmentTransaction } from '../types';
 import { cn } from '../lib/utils';
@@ -87,6 +88,40 @@ const TaxPack: React.FC<{ defaultCity?: string; investmentTransactions: Investme
       }),
     [year, country, scopedTransactions, investmentTransactions, warrants, costBasisMethod, preferences.taxPack],
   );
+
+  const enhancedPack = useMemo(
+    () =>
+      buildEnhancedTaxPack({
+        year,
+        countryCode,
+        userConfirmedCountryCode: preferences.taxPack?.country,
+        defaultCity,
+        transactions: scopedTransactions,
+        investmentTransactions,
+        warrants,
+        costBasisMethod,
+        customDeductibleCategories: preferences.taxPack?.customDeductibleCategories,
+        excludedDeductibleCategories: preferences.taxPack?.excludedDeductibleCategories,
+        deductibleTagIds: preferences.taxPack?.deductibleTagIds,
+        toMain: (amount, from) => convertToMain(amount, from),
+        reportingCurrency: currency,
+      }),
+    [year, countryCode, preferences.taxPack, defaultCity, scopedTransactions, investmentTransactions, warrants, costBasisMethod, currency]
+  );
+
+  const exportAccountantCsv = () => {
+    const pack = buildAccountantExportPack({ pack: enhancedPack, generatedAtIso: new Date().toISOString() });
+    const blob = new Blob([pack.csvSummary], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `crystal-tax-pack-${countryCode}-${year}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast.success('Accountant evidence CSV exported');
+  };
 
   const reload = useCallback(async () => {
     try {
@@ -227,7 +262,12 @@ const TaxPack: React.FC<{ defaultCity?: string; investmentTransactions: Investme
           { label: 'Deductible spending', icon: 'invoice-02', value: summary.deductibleTotal, format: 'money', currency },
           { label: 'Documents missing', icon: 'folder-01', value: missing, badge: requiredRows.length > 0 ? `${attachedRequired}/${requiredRows.length} ready` : undefined, badgeTone: missing === 0 ? 'pine' : 'butter' },
         ]}
-        actions={<Button icon="download" isBusy={busy === 'export'} onPress={exportPack}>Download pack</Button>}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" icon="download" onPress={exportAccountantCsv}>Export CSV</Button>
+            <Button icon="download" isBusy={busy === 'export'} onPress={exportPack}>Download pack</Button>
+          </div>
+        }
       />
 
       <div className={CARD}>
@@ -241,7 +281,15 @@ const TaxPack: React.FC<{ defaultCity?: string; investmentTransactions: Investme
           />
           <Select label="Tax year" value={String(year)} options={years.map(y => ({ id: String(y), label: taxYearLabel(country, y) }))} onChange={id => setYear(Number(id))} help={`${country.authority}. ${country.deadline}`} />
         </div>
-        <p className="type-caption mt-3 text-muted">A guide to the paperwork, worked out from your own records. It is not tax advice or a return, and rules depend on your situation. Check with {country.authority}.</p>
+        <p className="type-caption mt-3 text-muted">
+          {enhancedPack.policy.legalDisclaimer} Methodology: {enhancedPack.policy.methodologyVersion}.
+          {!enhancedPack.residence.residenceConfirmedByUser && ` ${enhancedPack.residence.note}`} Check with {country.authority}.
+        </p>
+        {enhancedPack.incompleteBasisCount > 0 && (
+          <Banner tone="attention" className="mt-3">
+            {enhancedPack.incompleteBasisCount} asset disposal(s) lack complete acquisition cost basis and are NOT assumed to have zero cost.
+          </Banner>
+        )}
       </div>
 
       {!hasData && <EmptyState icon="invoice-02" title={`Nothing recorded for ${summary.label}`} description="Income, deductible spending and investment sales for the year appear here once you have transactions in it. You can still attach documents." />}
@@ -275,6 +323,7 @@ const TaxPack: React.FC<{ defaultCity?: string; investmentTransactions: Investme
                     <li key={`${sale.date}-${sale.symbol}-${idx}`} className="flex items-baseline justify-between gap-3 py-2">
                       <span className="type-body min-w-0 truncate text-ink">
                         {sale.symbol} <span className="type-caption text-muted">{sale.date} · {sale.quantity} sh</span>
+                        {sale.basisComplete === false && <Badge tone="attention" className="ml-2">Basis incomplete</Badge>}
                       </span>
                       <Amount value={sale.gain} currency={currency} tone="flow" className="type-body shrink-0" />
                     </li>

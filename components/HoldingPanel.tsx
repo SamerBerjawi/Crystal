@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import type { Account, HoldingSummary, InvestmentTransaction, PriceHistoryEntry, Warrant } from '../types';
-import { convertCurrency, formatCurrency, parseLocalDate, getMainCurrency } from '../utils';
+import type { Account, Currency, HoldingSummary, InvestmentTransaction, PriceHistoryEntry, Warrant } from '../types';
+import { convertCurrency, formatCurrency, parseLocalDate, toLocalISOString, getMainCurrency } from '../utils';
 import { CANDLE_MIN_POINTS, formatHoldingType } from '../utils/investments';
+import { replayInvestmentPositions } from '../utils/investmentEngine';
+import { summarizeInvestmentIncome } from '../utils/investmentIncome';
+import { resolveQuoteOnDate } from '../utils/investmentValuations';
 import { curveNatural } from '@visx/curve';
 import { ChartMarkers, ChartTooltip, Grid, Line, LineChart, LineSeriesTerminalMarker, XAxis, YAxis, type ChartMarker } from '../src/components/charts';
 import { SpotlightIndicator } from '../src/components/charts/spotlight-indicator';
@@ -25,6 +28,8 @@ const fullDate = (date: string) => parseLocalDate(date.slice(0, 10)).toLocaleDat
 interface HoldingPanelProps {
   holding: HoldingSummary;
   account?: Account;
+  accounts?: Account[];
+  toEur?: (amount: number, currency: Currency) => number;
   trades: InvestmentTransaction[];
   grants: Warrant[];
   priceLog: PriceHistoryEntry[];
@@ -39,7 +44,7 @@ interface HoldingPanelProps {
 }
 
 /** A holding beside the portfolio (D-025): what it's worth, how it got there, and its logged prices. */
-const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, trades, grants, priceLog, onClose, onLogPrice, onDeletePrice, onTrade, onEditTrade, onEditGrant, weight }) => {
+const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, accounts, toEur, trades, grants, priceLog, onClose, onLogPrice, onDeletePrice, onTrade, onEditTrade, onEditGrant, weight }) => {
   const [priceRangeId, setPriceRangeId] = useState('all');
   const [chartMode, setChartMode] = useState('line');
   const [priceLogShown, setPriceLogShown] = useState(12);
@@ -93,6 +98,28 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, trades, g
   ].sort((a, b) => (a.date < b.date ? 1 : -1)), [trades, grants, currency, onEditTrade, onEditGrant]);
 
   const descendingLog = useMemo(() => [...priceLog].reverse(), [priceLog]);
+  const todayIso = toLocalISOString(new Date());
+  const quoteInfo = useMemo(() => resolveQuoteOnDate(priceLog, todayIso, { holdingCurrency: currency }), [priceLog, todayIso, currency]);
+  const scopedAccounts = useMemo(() => accounts ?? (account ? [account] : []), [accounts, account]);
+  const accountById = useMemo(() => new Map(scopedAccounts.map(a => [a.id, a])), [scopedAccounts]);
+  const positionReplay = useMemo(() => replayInvestmentPositions({
+    accounts: scopedAccounts,
+    trades,
+    warrants: grants,
+    today: todayIso,
+    method: 'fifo',
+    toEur: toEur ?? (amt => amt),
+    currencyOf: () => currency,
+    positionGrouping: 'account_and_instrument',
+  }), [scopedAccounts, trades, grants, todayIso, toEur, currency]);
+  const openLots = useMemo(
+    () => positionReplay.positions.flatMap(p => p.lots.filter(l => l.remainingQuantity > 1e-8)),
+    [positionReplay.positions]
+  );
+  const symbolIncome = useMemo(
+    () => summarizeInvestmentIncome({ transactions: trades, reportingCurrency: getMainCurrency(), asOfDate: todayIso }),
+    [trades, todayIso]
+  );
 
   return (
     <SidePanel
@@ -132,7 +159,12 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, trades, g
         <div><dt className="type-label text-muted">Average cost</dt><dd className="type-figure-row text-ink"><Amount value={averageCost} currency={getMainCurrency()} /></dd></div>
         <div>
           <dt className="type-label text-muted">Market price</dt>
-          <dd className="type-figure-row text-ink"><Amount value={holding.currentPrice} currency={currency} /></dd>
+          <dd className="type-figure-row flex items-center gap-1.5 text-ink">
+            <Amount value={holding.currentPrice} currency={currency} />
+            {quoteInfo.locked && <Badge tone="neutral">Locked</Badge>}
+            {quoteInfo.status === 'stale' && <Badge tone="attention">Stale</Badge>}
+            {quoteInfo.status === 'zero_valued' && <Badge tone="neutral">Zero valued</Badge>}
+          </dd>
           {lastLogged && <dd className="type-caption text-muted">Logged {fullDate(lastLogged.date)}</dd>}
         </div>
         <div><dt className="type-label text-muted">Units</dt><dd className="type-figure-row text-ink">{holding.quantity.toLocaleString(undefined, { maximumFractionDigits: 6 })}</dd></div>
@@ -234,6 +266,59 @@ const HoldingPanel: React.FC<HoldingPanelProps> = ({ holding, account, trades, g
           </ul>
         )}
       </section>
+
+      {positionReplay.positions.filter(p => p.quantity > 1e-8).length > 1 && (
+        <section aria-label="Positions by account" className="mt-5 border-t border-line pt-4">
+          <h3 className="type-card-title mb-2 text-ink">Positions by account</h3>
+          <ul className="divide-y divide-line">
+            {positionReplay.positions.filter(p => p.quantity > 1e-8).map(pos => {
+              const acc = pos.accountId ? accountById.get(pos.accountId) : undefined;
+              return (
+                <li key={pos.positionKey} className="flex min-h-10 items-center justify-between gap-2 py-1">
+                  <span className="type-body text-ink">{acc?.name ?? acc?.financialInstitution ?? 'Unassigned account'}</span>
+                  <span className="type-caption text-muted tabular-nums">
+                    {pos.quantity.toLocaleString(undefined, { maximumFractionDigits: 6 })} units · cost <Amount value={pos.totalCostReporting} currency={getMainCurrency()} />
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {openLots.length > 0 && (
+        <section aria-label="Acquisition lots" className="mt-5 border-t border-line pt-4">
+          <div className="mb-2 flex items-center justify-between">
+            <h3 className="type-card-title text-ink">Acquisition lots (FIFO)</h3>
+            <span className="type-caption text-muted">{openLots.length} open</span>
+          </div>
+          <ul className="divide-y divide-line">
+            {openLots.slice(0, 8).map(lot => (
+              <li key={lot.id} className="flex min-h-10 items-center justify-between gap-2 py-1">
+                <span className="min-w-0">
+                  <span className="type-body text-ink">{fullDate(lot.acquiredDate)}</span>
+                  {!lot.basisKnown && <Badge tone="attention" className="ml-2">Basis unknown</Badge>}
+                </span>
+                <span className="type-caption shrink-0 tabular-nums text-muted">
+                  {lot.remainingQuantity.toLocaleString(undefined, { maximumFractionDigits: 6 })} @ <Amount value={lot.unitCostNative} currency={lot.nativeCurrency} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {(symbolIncome.grossDividendsReporting > 0 || symbolIncome.reinvestedIncomeReporting > 0 || symbolIncome.feesReporting > 0 || symbolIncome.withholdingReporting > 0) && (
+        <section aria-label="Income and fees" className="mt-5 border-t border-line pt-4">
+          <h3 className="type-card-title mb-2 text-ink">Income & fees</h3>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2">
+            <div><dt className="type-caption text-muted">Gross dividends</dt><dd className="type-figure-row text-ink"><Amount value={symbolIncome.grossDividendsReporting} currency={getMainCurrency()} /></dd></div>
+            <div><dt className="type-caption text-muted">Withholding tax</dt><dd className="type-figure-row text-ink"><Amount value={symbolIncome.withholdingReporting} currency={getMainCurrency()} /></dd></div>
+            <div><dt className="type-caption text-muted">Net cash received</dt><dd className="type-figure-row text-money-in"><Amount value={symbolIncome.netCashDividendsReporting} currency={getMainCurrency()} /></dd></div>
+            <div><dt className="type-caption text-muted">Reinvested / fees</dt><dd className="type-figure-row text-ink"><Amount value={symbolIncome.reinvestedIncomeReporting} currency={getMainCurrency()} /> / <Amount value={symbolIncome.feesReporting} currency={getMainCurrency()} /></dd></div>
+          </dl>
+        </section>
+      )}
 
       <section aria-label="Price log" className="mt-5 border-t border-line pt-4">
         <div className="mb-2 flex items-center justify-between gap-2">

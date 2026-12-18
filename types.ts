@@ -67,9 +67,27 @@ export interface MileageLog {
   reading: number;
 }
 
+export interface QuoteObservation {
+  date: string; // ISO Date YYYY-MM-DD
+  price: number;
+  source?: 'twelvedata' | 'web' | 'manual' | 'zero_terminal' | 'broker_statement' | 'last_trade' | 'cost_fallback';
+  status?: 'verified' | 'delayed' | 'stale' | 'manual' | 'locked' | 'estimated_last_trade' | 'estimated_cost' | 'zero_valued' | 'unknown';
+  locked?: boolean;
+  adjusted?: boolean;
+  timestamp?: string;
+  currency?: Currency;
+  unitScale?: number;
+}
+
 export interface PriceHistoryEntry {
   date: string; // ISO Date YYYY-MM-DD
   price: number;
+  source?: QuoteObservation['source'];
+  status?: QuoteObservation['status'];
+  locked?: boolean;
+  adjusted?: boolean;
+  timestamp?: string;
+  currency?: Currency;
 }
 
 export interface Account {
@@ -121,6 +139,14 @@ export interface Account {
   // Investment specific
   subType?: InvestmentSubType;
   expectedRetirementYear?: number; // For Pension Funds
+  /** Optional brokerage cash model: 'direct_settlement' (simplified) or 'cash_account' (explicit settlement cash). */
+  brokerCashModel?: 'direct_settlement' | 'cash_account';
+  /** Linked checking/cash account for direct settlement or funding. */
+  brokerCashAccountId?: string;
+  /** Optional dated opening quantity for untraded holdings without trade history (IR-102). */
+  openingQuantity?: number;
+  openingCostBasis?: number;
+  openingBasisKnown?: boolean;
 
   // Other Assets/Liabilities specific
   otherSubType?: OtherAssetSubType | OtherLiabilitySubType;
@@ -523,6 +549,39 @@ export interface DisplayTransaction extends Transaction {
   isExpanded?: boolean;
 }
 
+export type InvestmentEventType =
+  | 'buy'
+  | 'sell'
+  | 'deposit'
+  | 'withdrawal'
+  | 'dividend'
+  | 'interest'
+  | 'reinvestment'
+  | 'fee'
+  | 'withholding'
+  | 'grant'
+  | 'vest'
+  | 'split'
+  | 'reverse_split'
+  | 'spinoff'
+  | 'merger'
+  | 'transfer_in'
+  | 'transfer_out'
+  | 'redemption'
+  | 'exercise'
+  | 'expiry'
+  | 'valuation'
+  | 'opening_position'
+  | 'correction';
+
+export type InvestmentEventStatus = 'booked' | 'pending' | 'future' | 'reversed' | 'unresolved';
+
+export interface InvestmentLotAllocation {
+  lotId: string;
+  quantity: number;
+  unitCostReporting?: number;
+}
+
 export interface InvestmentTransaction {
   id: string;
   symbol: string;
@@ -531,8 +590,127 @@ export interface InvestmentTransaction {
   price: number; // Price per unit
   date: string;
   type: 'buy' | 'sell';
+  /** Additive event classification for Investments 3.0 (buy/sell preserved for compatibility). */
+  eventType?: InvestmentEventType;
+  /** Account/broker holding this position. */
+  accountId?: string;
+  /** Canonical instrument ID and exchange-qualified listing ID. */
+  instrumentId?: string;
+  listingId?: string;
+  positionId?: string;
+  /** Explicit trade, settlement, and effective dates. */
+  tradeDate?: string;
+  settlementDate?: string;
+  effectiveDate?: string;
   /** The currency of `price`. Older trades have none and count as EUR (D-026). */
   currency?: Currency;
+  fee?: number;
+  feeCurrency?: Currency;
+  withholding?: number;
+  withholdingCurrency?: Currency;
+  grossAmount?: number;
+  netAmount?: number;
+  /** Explicit settled cash leg in settlement currency. */
+  settlementAmount?: number;
+  settlementCurrency?: Currency;
+  fxRate?: number;
+  fxSource?: string;
+  linkedTransactionId?: string;
+  linkedTransferId?: string;
+  targetAccountId?: string;
+  splitRatio?: number;
+  /** Explicit basis override/known flag (e.g. for opening_position or transfer_in). */
+  basisKnown?: boolean;
+  /** Personal out-of-pocket cash cost per unit (distinct from grant FMV). */
+  personalCashCost?: number;
+  /** Taxable acquisition basis per unit when distinct from economic cost. */
+  taxableBasis?: number;
+  lotAllocations?: InvestmentLotAllocation[];
+  status?: InvestmentEventStatus;
+  lockedFields?: string[];
+  sourceEvidence?: Record<string, unknown>;
+  notes?: string;
+}
+
+export interface InvestmentInstrument {
+  id: string;
+  name: string;
+  isin?: string;
+  assetClass: 'equity' | 'etf' | 'crypto' | 'warrant' | 'pension' | 'spare_change' | 'bond' | 'other';
+  subType?: InvestmentSubType;
+  primaryListingId?: string;
+  economicCurrency?: Currency;
+  aliases: string[];
+  sectorExposure?: Record<string, number>;
+  geographyExposure?: Record<string, number>;
+  fundDisclosures?: { asOfDate: string; underlyingHoldings?: Record<string, number>; accumulating?: boolean };
+  isListed?: boolean;
+}
+
+export interface InvestmentListing {
+  id: string;
+  instrumentId: string;
+  ticker: string;
+  exchangeMic?: string;
+  exchangeName?: string;
+  quoteCurrency: Currency;
+  unitScale?: number;
+  providerMappings?: {
+    twelveDataSymbol?: string;
+    twelveDataExchange?: string;
+    smartPriceUrl?: string;
+  };
+}
+
+export interface InvestmentPosition {
+  id: string;
+  accountId: string;
+  instrumentId: string;
+  listingId?: string;
+  openingDate?: string;
+  openingQuantity?: number;
+  openingCostBasis?: number;
+  openingBasisCurrency?: Currency;
+  basisKnown?: boolean;
+  status: 'open' | 'closed';
+}
+
+export interface InstrumentCollision {
+  id: string;
+  symbol: string;
+  reason: 'multiple_accounts' | 'multiple_currencies' | 'multiple_exchanges' | 'ambiguous_legacy';
+  accountIds: string[];
+  currencies: Currency[];
+  exchanges: string[];
+  resolvedInstrumentId?: string;
+  resolvedAt?: string;
+}
+
+export interface InvestmentLibrary {
+  instruments: InvestmentInstrument[];
+  listings: InvestmentListing[];
+  positions: InvestmentPosition[];
+  unresolvedCollisions: InstrumentCollision[];
+  migrationVersion?: number;
+}
+
+export interface HistoricalFxRateEntry {
+  date: string; // YYYY-MM-DD
+  currency: Currency;
+  rateToEur: number;
+  source: 'ecb' | 'twelvedata' | 'manual' | 'settlement';
+  recordedAt: string;
+  locked?: boolean;
+  note?: string;
+}
+
+export interface HistoricalFxStore {
+  /** Keyed by `${YYYY-MM-DD}:${CURRENCY}` -> entry. */
+  rates: Record<string, HistoricalFxRateEntry>;
+  /** Manual historical overrides keyed by `${YYYY-MM-DD}:${CURRENCY}` that survive provider refresh. */
+  manualOverrides: Record<string, HistoricalFxRateEntry>;
+  lastSyncedFrom?: string;
+  lastSyncedTo?: string;
 }
 
 export interface HoldingSummary {
@@ -547,6 +725,18 @@ export interface HoldingSummary {
   currency?: Currency;
   /** True when no live or manual price exists, so currentValue falls back to the last trade price or cost basis. */
   priceUnavailable?: boolean;
+  /** Quote status & provenance (IR-104/IR-206). */
+  priceStatus?: QuoteObservation['status'];
+  priceSource?: QuoteObservation['source'];
+  priceDate?: string;
+  priceLocked?: boolean;
+  /** Whether all open lots have known acquisition basis (IR-102). */
+  basisComplete?: boolean;
+  /** Canonical identity & optional account scope (IR-101/IR-102). */
+  instrumentId?: string;
+  listingId?: string;
+  accountId?: string;
+  accountIds?: string[];
   type: 'Standard' | 'Warrant';
   subType?: InvestmentSubType;
   warrantId?: string;
@@ -569,6 +759,8 @@ export interface HoldingsOverview {
   unpricedValue?: number;
   investedCapital: number;
   grantedCapital: number;
+  /** Personal cash invested vs grant FMV (IR-102/IR-305). */
+  personalCashInvested?: number;
   distributionData: HoldingDistribution[];
   typeBreakdown: HoldingDistribution[];
 }
@@ -912,6 +1104,10 @@ export interface InvestmentPriceConfig {
   binding?: SmartPriceBinding;
   lastFetchedPrice?: number;
   lastFetchedAt?: string;
+  /** Manual price lock preserved across batch provider refreshes (AT-015). */
+  locked?: boolean;
+  lockedAt?: string;
+  lockedPrice?: number;
 }
 
 export interface TripSettings {
@@ -1044,6 +1240,10 @@ export interface AppPreferences {
   lastRuleRunBackup?: RuleRunBackup;
   ruleExecutionHistory?: RuleRunBackup[];
   ruleExecutionLogs?: RuleExecutionLog[];
+  /** Canonical instrument library, exchange listings, account positions, and unresolved symbol collisions (IR-101). */
+  investmentLibrary?: InvestmentLibrary;
+  /** Date-specific FX rates and manual historical overrides (IR-103). */
+  historicalFx?: HistoricalFxStore;
 }
 
 // New types for Bills & Payments
@@ -1126,6 +1326,8 @@ export interface PaymentTerm {
   amount: number;
   paidAmount?: number; // Settled amount when status === 'partial'
   dueDate: string;
+  /** Optional deferred forecast payment date; contractual `dueDate` remains unchanged (AT-035). */
+  effectiveForecastDate?: string;
   status: PaymentTermStatus;
   accountId?: string;
   resolvedDate?: string;
@@ -1412,6 +1614,15 @@ export interface Warrant {
   grantPrice: number;
   /** Native denomination of the recorded grant price. */
   grantCurrency?: Currency;
+  /** Personal cash contribution paid at grant/exercise if any (distinct from grant FMV). */
+  personalCost?: number;
+  /** Taxable acquisition basis per unit when distinct from grant FMV. */
+  taxableBasisPerUnit?: number;
+  /** Optional investment/broker account holding the granted units. */
+  accountId?: string;
+  grantTerms?: string;
+  vestingDate?: string;
+  restrictionEndDate?: string;
   taxType?: 'amount' | 'percentage';
   taxValue?: number;
   taxAmount?: number;

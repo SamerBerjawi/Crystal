@@ -1,7 +1,7 @@
-import { exceedsAvailableShares } from './saleQuantity';
 import { actualAnalyticsTransactions } from './balanceEngine';
+import { replayInvestmentPositions, type CostBasisMethod } from './investmentEngine';
 import type { Currency, InvestmentTransaction, Transaction, Warrant } from '../types';
-import { safeAdd, safeMultiply, round2, toLocalISOString } from '../utils';
+import { safeAdd, round2, toLocalISOString } from '../utils';
 import { taxYearRange, type ChecklistItem, type TaxCountry } from './taxCountries';
 
 /*
@@ -26,9 +26,9 @@ export interface TaxLine {
   items?: TaxLineItem[];
 }
 
-export interface TaxSale { date: string; symbol: string; name: string; quantity: number; proceeds: number; costBasis: number; gain: number }
+export interface TaxSale { date: string; symbol: string; name: string; quantity: number; proceeds: number; costBasis: number; gain: number; basisComplete?: boolean }
 
-export type CostBasisMethod = 'average' | 'fifo';
+export type { CostBasisMethod };
 
 export interface WarrantTaxRecord {
   warrantId: string;
@@ -112,86 +112,33 @@ export const salesInRange = (
   method: CostBasisMethod = 'average',
   warrants: Warrant[] = [],
 ): TaxSale[] => {
-  const events: InvestmentTransaction[] = [
-    ...warrants.map(w => ({
-      id: `warrant:${w.id}`,
-      symbol: w.isin,
-      name: w.name,
-      quantity: Number(w.quantity) || 0,
-      price: Number(w.grantPrice) || 0,
-      date: w.grantDate,
-      type: 'buy' as const,
-      currency: w.grantCurrency ?? 'EUR',
-    })),
-    ...trades,
-  ];
+  const replay = replayInvestmentPositions({
+    trades,
+    warrants,
+    today: end,
+    method,
+    toEur: toMain,
+    positionGrouping: 'symbol',
+    includeFeesInBasis: false,
+  });
 
-  const ordered = [...events]
-    .filter(t => t.date.slice(0, 10) <= end)
-    .sort((a, b) => a.date.slice(0, 10).localeCompare(b.date.slice(0, 10)) || (a.type === 'buy' ? -1 : 1));
-
-  if (method === 'fifo') {
-    const lotsBySymbol = new Map<string, { quantity: number; unitCost: number }[]>();
-    const sales: TaxSale[] = [];
-    for (const trade of ordered) {
-      const sym = trade.symbol.toUpperCase();
-      const day = trade.date.slice(0, 10);
-      const value = toMain(safeMultiply(trade.quantity, trade.price), trade.currency ?? 'EUR');
-      const lots = lotsBySymbol.get(sym) ?? [];
-      if (trade.type === 'buy') {
-        const unitCost = trade.quantity > 0 ? value / trade.quantity : 0;
-        lots.push({ quantity: trade.quantity, unitCost });
-      } else {
-        if (exceedsAvailableShares(trade.quantity, lots.reduce((sum, lot) => sum + lot.quantity, 0))) continue;
-        let remaining = trade.quantity;
-        let costBasis = 0;
-        while (remaining > 1e-9 && lots.length > 0) {
-          const head = lots[0];
-          const take = Math.min(remaining, head.quantity);
-          costBasis = safeAdd(costBasis, take * head.unitCost);
-          head.quantity -= take;
-          remaining -= take;
-          if (head.quantity <= 1e-9) lots.shift();
-        }
-        const roundedCost = round2(costBasis);
-        if (day >= start) {
-          sales.push({
-            date: day,
-            symbol: trade.symbol,
-            name: trade.name,
-            quantity: trade.quantity,
-            proceeds: round2(value),
-            costBasis: roundedCost,
-            gain: round2(value - roundedCost),
-          });
-        }
-      }
-      lotsBySymbol.set(sym, lots);
-    }
-    return sales;
-  }
-
-  const book = new Map<string, { quantity: number; cost: number }>();
-  const sales: TaxSale[] = [];
-  for (const trade of ordered) {
-    const sym = trade.symbol.toUpperCase();
-    const day = trade.date.slice(0, 10);
-    const value = toMain(safeMultiply(trade.quantity, trade.price), trade.currency ?? 'EUR');
-    const held = book.get(sym) ?? { quantity: 0, cost: 0 };
-    if (trade.type === 'buy') {
-      held.quantity = safeAdd(held.quantity, trade.quantity);
-      held.cost = safeAdd(held.cost, value);
-    } else {
-      if (exceedsAvailableShares(trade.quantity, held.quantity)) continue;
-      const average = held.quantity > 0 ? held.cost / held.quantity : 0;
-      const costBasis = round2(Math.min(trade.quantity, held.quantity) * average);
-      held.quantity = Math.max(0, held.quantity - trade.quantity);
-      held.cost = Math.max(0, held.cost - costBasis);
-      if (day >= start) sales.push({ date: day, symbol: trade.symbol, name: trade.name, quantity: trade.quantity, proceeds: round2(value), costBasis, gain: round2(value - costBasis) });
-    }
-    book.set(sym, held);
-  }
-  return sales;
+  return replay.disposals
+    .filter(d => d.date >= start && d.date <= end)
+    .map(d => {
+      const proceeds = round2(d.proceedsReporting);
+      const costBasis = d.basisComplete && d.costBasisReporting !== null ? round2(d.costBasisReporting) : 0;
+      const gain = d.basisComplete ? round2(proceeds - costBasis) : 0;
+      return {
+        date: d.date,
+        symbol: d.symbol,
+        name: d.name,
+        quantity: d.quantity,
+        proceeds,
+        costBasis,
+        gain,
+        basisComplete: d.basisComplete,
+      };
+    });
 };
 
 export const buildTaxSummary = ({
