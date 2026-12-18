@@ -22,11 +22,14 @@ import { DURATION_OPTIONS, FORECAST_DURATION_OPTIONS } from '../../constants';
 import { sortAccountsByType } from '../../utils/accountsModel';
 import { AssetGroup } from '../../utils/dashboardModel';
 import { DASHBOARD_TEMPLATES, type DashboardTemplate } from '../../utils/overviewLayout';
+import type { FinancialHealthResult } from '../../utils/financialHealthModel';
 import type { PriorityItem, QuickActionId } from '../../utils/priorityCenter';
 import type { SafeToSpend } from '../../utils/safeToSpend';
 import type { Insight } from '../../utils/insightsModel';
 import type { HorizonTile } from '../../utils/forecastModel';
 import AskCrystalWidget from './AskCrystalWidget';
+import FinancialHealthWidget from './FinancialHealthWidget';
+import FinancialSnapshotWidget from './FinancialSnapshotWidget';
 import WelcomePriorityCenter from './WelcomePriorityCenter';
 import QuickActionsBar from './QuickActionsBar';
 import CreditCardStatementCard from '../CreditCardStatementCard';
@@ -181,6 +184,18 @@ export interface BuildDashboardWidgetsParams {
   dismissInsight: (id: string) => void;
   aiReady: boolean;
   onOpenAssistant?: (prompt?: string) => void;
+  netWorth: number;
+  cashAvailable: number;
+  totalAssets: number;
+  totalDebt: number;
+  investmentsTotal: number;
+  savingsRate: number;
+  netWorthChange: number | null;
+  periodLabel: string;
+  incomeDeltaBadge?: string | null;
+  expenseDeltaBadge?: string | null;
+  savingsDeltaBadge?: string | null;
+  financialHealth: FinancialHealthResult;
 }
 
 export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] => [
@@ -556,6 +571,44 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       setCurrentPage: p.setCurrentPage,
     },
   },
+  {
+    id: 'financialSnapshot',
+    name: 'Financial snapshot',
+    icon: 'dashboard-square-02',
+    description: '8 core metrics with module links',
+    defaultW: 6,
+    defaultH: 3,
+    component: FinancialSnapshotWidget,
+    props: {
+      netWorth: p.eurToDisplay(p.netWorth),
+      cashAvailable: p.eurToDisplay(p.cashAvailable),
+      assets: p.eurToDisplay(p.totalAssets),
+      liabilities: p.eurToDisplay(Math.abs(p.totalDebt)),
+      investments: p.eurToDisplay(p.investmentsTotal),
+      monthlyIncome: p.eurToDisplay(p.income),
+      monthlyExpenses: p.eurToDisplay(p.expenses),
+      savingsRate: p.savingsRate,
+      currency: p.preferredCurrency,
+      netWorthDelta: p.netWorthChange === null ? null : p.eurToDisplay(p.netWorthChange),
+      periodLabel: p.periodLabel,
+      incomeDeltaBadge: p.incomeDeltaBadge,
+      expenseDeltaBadge: p.expenseDeltaBadge,
+      savingsDeltaBadge: p.savingsDeltaBadge,
+      setCurrentPage: p.setCurrentPage,
+    },
+  },
+  {
+    id: 'financialHealth',
+    name: 'Financial health',
+    icon: 'shield',
+    description: 'Overall score across 7 pillars',
+    defaultW: 6,
+    defaultH: 4,
+    component: FinancialHealthWidget,
+    props: {
+      health: p.financialHealth,
+    },
+  },
 ];
 
 export const DashboardSummarySection: React.FC<{
@@ -564,6 +617,9 @@ export const DashboardSummarySection: React.FC<{
   aiReady: boolean;
   onOpenAssistant?: (prompt?: string) => void;
   onSelectPriority: (item: PriorityItem) => void;
+  showQuickActions: boolean;
+  isEditMode: boolean;
+  onHideQuickActions: () => void;
   quickActionIds?: string[];
   onQuickActionIdsChange: (ids: string[]) => void;
   onQuickAction: (id: QuickActionId) => void;
@@ -592,6 +648,9 @@ export const DashboardSummarySection: React.FC<{
   aiReady,
   onOpenAssistant,
   onSelectPriority,
+  showQuickActions,
+  isEditMode,
+  onHideQuickActions,
   quickActionIds,
   onQuickActionIdsChange,
   onQuickAction,
@@ -625,12 +684,16 @@ export const DashboardSummarySection: React.FC<{
       className="!mt-1 md:!mt-2"
     />
 
-    <QuickActionsBar
-      selectedIds={quickActionIds}
-      onChangeSelectedIds={onQuickActionIdsChange}
-      onTriggerAction={onQuickAction}
-      className="!mt-3"
-    />
+    {showQuickActions && (
+      <QuickActionsBar
+        selectedIds={quickActionIds}
+        onChangeSelectedIds={onQuickActionIdsChange}
+        onTriggerAction={onQuickAction}
+        isEditMode={isEditMode}
+        onHide={onHideQuickActions}
+        className="!mt-3"
+      />
+    )}
 
     {totalPendingMatchesCount > 0 && (
       <div className="!mt-3 md:!mt-4">
@@ -736,6 +799,8 @@ export const DashboardFilterToolbar: React.FC<{
   onSaveCustomTemplate: (name: string) => void;
   onDeleteCustomTemplate: (id: string) => void;
   onRestoreDefaults: () => void;
+  showQuickActions: boolean;
+  onToggleQuickActions: (show: boolean) => void;
 }> = ({
   isMobile,
   accounts,
@@ -763,6 +828,8 @@ export const DashboardFilterToolbar: React.FC<{
   onSaveCustomTemplate,
   onDeleteCustomTemplate,
   onRestoreDefaults,
+  showQuickActions,
+  onToggleQuickActions,
 }) => {
   const [templateName, setTemplateName] = useState('');
 
@@ -958,9 +1025,18 @@ export const DashboardFilterToolbar: React.FC<{
           {close => templatesContent(close)}
         </Popover>
         {isEditMode && (
-          <Button variant="secondary" icon="add" onPress={() => setIsAddWidgetModalOpen(true)}>
-            Add widget
-          </Button>
+          <>
+            <Button
+              variant={showQuickActions ? 'soft' : 'ghost'}
+              icon={showQuickActions ? 'visibility' : 'visibility_off'}
+              onPress={() => onToggleQuickActions(!showQuickActions)}
+            >
+              Quick actions
+            </Button>
+            <Button variant="secondary" icon="add" onPress={() => setIsAddWidgetModalOpen(true)}>
+              Add widget
+            </Button>
+          </>
         )}
         {isMobile ? (
           <Button

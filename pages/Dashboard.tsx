@@ -1,7 +1,7 @@
 import { useLocalDay } from '../hooks/useLocalDay';
 import { actualAnalyticsTransactions, economicLoanTransactions } from '../utils/balanceEngine';
 import React, { useMemo, useState, useCallback, useEffect, Suspense } from 'react';
-import { Page, User, Transaction, Account, Category, CategorySpending, Widget, WidgetConfig, DashboardCustomTemplate, DisplayTransaction, FinancialGoal, RecurringTransaction, BillPayment, RecurringTransactionOverride, LoanPaymentOverrides, AccountType, Task, ForecastDuration, Currency, LifeEvent } from '../types';
+import { Page, User, Transaction, Account, Category, CategorySpending, Widget, WidgetConfig, DashboardCustomTemplate, DisplayTransaction, FinancialGoal, RecurringTransaction, BillPayment, RecurringTransactionOverride, LoanPaymentOverrides, Task, ForecastDuration, Currency, LifeEvent } from '../types';
 import PageHeader from '../components/PageHeader';
 import { liveSeries } from '../utils/scheduleModel';
 import { formatCurrency, convertCurrency, convertToMain, generateSyntheticLoanPayments, generateSyntheticCreditCardPayments, parseLocalDate, generateSyntheticPropertyTransactions, toLocalISOString, calculateAccountTotals, safeRound, getMainCurrency } from '../utils';
@@ -19,6 +19,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { EmptyState, Skeleton } from '../components/ui/States';
 import PullToRefresh from '../components/PullToRefresh';
 import { Button, IconButton } from '../components/ui/Actions';
+import { Switch } from '../components/ui/Fields';
 import Icon from '../components/ui/Icon';
 import { Amount, PrivacyContext, useFirstVisit } from '../components/ui/Money';
 import { BottomSheet } from '../components/ui/Overlays';
@@ -29,6 +30,7 @@ import { computeSafeToSpend } from '../utils/safeToSpend';
 import { mergeWarrantTaxBills } from '../utils/forecastModel';
 import { isUncategorised } from '../utils/overviewSummary';
 import { buildPriorityItems, type PriorityItem, type QuickActionId } from '../utils/priorityCenter';
+import { computeFinancialHealth, type FinancialHealthResult } from '../utils/financialHealthModel';
 import { fetchAssistantSettings } from '../utils/assistantApi';
 import { OVERVIEW_TABS, OVERVIEW_WIDGETS, applyTemplateLayouts, createCustomTemplate, isOverviewTab, layoutNeeds, overviewTabKey, resolveTabLayout, restoreTabDefaultLayout, sortPinnedFirst, toConfig, type DashboardTemplate } from '../utils/overviewLayout';
 import { setUrlTab, useUrlTab } from '../hooks/useUrlTab';
@@ -80,6 +82,7 @@ interface DashboardProps {
 const EMPTY_IDS: string[] = [];
 const EMPTY_EVENTS: LifeEvent[] = [];
 const EMPTY_CUSTOM_TEMPLATES: DashboardCustomTemplate[] = [];
+const EMPTY_HEALTH: FinancialHealthResult = { score: 0, status: 'Attention', tone: 'loss', pillars: [] };
 
 const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBanks, setCurrentPage, onOpenAccount, onOpenAssistant }) => {
   const { activeGoalIds, dashboardAccountIds: selectedAccountIds, setDashboardAccountIds: setSelectedAccountIds, dashboardDuration: duration, setDashboardDuration: setDuration } = useInsightsView();
@@ -408,11 +411,43 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     return visibleInsights(all, dismissedInsights);
   }, [lowestBalanceForecasts, eurToDisplay, analyticsAccounts, analyticsTransactions, expenseCategories, everySeries, toPreferred, preferredCurrency, dismissedInsights]);
 
+  const { cashAvailable, investmentsTotal } = useMemo(() => {
+    const cash = calculateAccountTotals(analyticsSelectedAccounts.filter(acc => acc.type === 'Checking' || acc.type === 'Savings'), transactions, loanPaymentOverrides).totalAssets;
+    const inv = calculateAccountTotals(analyticsSelectedAccounts.filter(acc => acc.type === 'Investment'), transactions, loanPaymentOverrides).totalAssets;
+    return { cashAvailable: cash, investmentsTotal: inv };
+  }, [analyticsSelectedAccounts, transactions, loanPaymentOverrides]);
+
+  const netWorthChange = useMemo(() => {
+    const history = netWorthData.filter(point => point.value !== undefined);
+    return history.length < 2 ? null : safeRound(netWorth - history[0].value!, 2);
+  }, [netWorthData, netWorth]);
+
+  const periodLabel = (DURATION_OPTIONS.find(option => option.value === duration)?.label ?? 'this period').toLowerCase();
+
+  const needsHealth = activeTab === 'wealth' || activeWidgetIds.has('financialHealth');
+  const financialHealth = useMemo(() => {
+    if (!needsHealth) return EMPTY_HEALTH;
+    const ninetyDaysTile = lowestBalanceForecasts.find(tile => tile.period === 'Next 3 Months') ?? lowestBalanceForecasts[0];
+    return computeFinancialHealth({
+      accounts: analyticsAccounts,
+      transactions: analyticsTransactions,
+      financialGoals: goalProgress,
+      loanPaymentOverrides,
+      liquidityRatio,
+      savingsRate,
+      lowestForecastBalance: ninetyDaysTile ? { date: ninetyDaysTile.date, total: ninetyDaysTile.lowestBalance } : null,
+      cushion: preferences.safeToSpendCushion ?? 0,
+      formatMoney: eur => formatCurrency(eurToDisplay(eur), preferredCurrency),
+      isPrivate,
+    });
+  }, [needsHealth, lowestBalanceForecasts, analyticsAccounts, analyticsTransactions, goalProgress, loanPaymentOverrides, liquidityRatio, savingsRate, preferences.safeToSpendCushion, eurToDisplay, preferredCurrency, isPrivate]);
+
   const allWidgets: Widget[] = useMemo(() => {
     return buildDashboardWidgets({
       income, expenses, incomeChange, expenseChange, periodFlowBuckets, preferredCurrency, eurToDisplay, displayToEur, toPreferred, safeToSpend, setCushion, accounts, transactions, conversionRates, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, tasks, allRecurringItems, billsAndPayments, financialGoals: goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, next30, lowestBalanceForecasts, creditCardStatements, analyticsTransactions, analyticsSelectedAccountIds, expenseCategories, incomeCategories, allCategories, handleCategoryClick, calendarTransactions, handleCalendarDay, netWorthData, netWorthTrendColor, showForecast, showGoals, lifeEvents: showLifeEvents ? lifeEvents : EMPTY_EVENTS, selectedAccountIds, budgets, duration, handleBudgetClick, recentTransactions, handleTransactionClick, filteredTransactions, activeInsights, dismissInsight, aiReady, onOpenAssistant,
+      netWorth, cashAvailable, totalAssets, totalDebt, investmentsTotal, savingsRate, netWorthChange, periodLabel, incomeDeltaBadge: incomeChange, expenseDeltaBadge: expenseChange, savingsDeltaBadge: monthDeltas.saved.badge, financialHealth,
     });
-  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
+  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
 
   const saveLayout = useCallback((next: WidgetConfig[]) => {
     setPreferences(prev => ({ ...prev, dashboardLayouts: { ...(prev.dashboardLayouts || {}), [layoutKey]: sortPinnedFirst(next) } }));
@@ -546,21 +581,12 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const heroParts = useMemo(() => {
     if (!isSummaryTab) return [];
-    const sumOf = (types: AccountType[]) => calculateAccountTotals(analyticsSelectedAccounts.filter(acc => types.includes(acc.type)), transactions, loanPaymentOverrides).totalAssets;
-    const cash = sumOf(['Checking', 'Savings']);
-    const investments = sumOf(['Investment']);
     return [
-      { label: 'Cash', value: eurToDisplay(cash) },
-      { label: 'Investments', value: eurToDisplay(investments) },
-      { label: 'Property and other', value: eurToDisplay(Math.max(0, totalAssets - cash - investments)) },
+      { label: 'Cash', value: eurToDisplay(cashAvailable) },
+      { label: 'Investments', value: eurToDisplay(investmentsTotal) },
+      { label: 'Property and other', value: eurToDisplay(Math.max(0, totalAssets - cashAvailable - investmentsTotal)) },
     ];
-  }, [isSummaryTab, analyticsSelectedAccounts, transactions, loanPaymentOverrides, totalAssets, eurToDisplay]);
-
-  const netWorthChange = useMemo(() => {
-    if (!isSummaryTab) return null;
-    const history = netWorthData.filter(point => point.value !== undefined);
-    return history.length < 2 ? null : safeRound(netWorth - history[0].value!, 2);
-  }, [isSummaryTab, netWorthData, netWorth]);
+  }, [isSummaryTab, cashAvailable, investmentsTotal, totalAssets, eurToDisplay]);
 
   const priorityItems = useMemo(() => {
     if (!isSummaryTab) return [];
@@ -650,7 +676,10 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     setPreferences(prev => ({ ...prev, dashboardQuickActionIds: ids }));
   }, [setPreferences]);
 
-  const periodLabel = (DURATION_OPTIONS.find(option => option.value === duration)?.label ?? 'this period').toLowerCase();
+  const showQuickActions = preferences.dashboardShowQuickActions ?? true;
+  const setShowQuickActions = useCallback((show: boolean) => {
+    setPreferences(prev => ({ ...prev, dashboardShowQuickActions: show }));
+  }, [setPreferences]);
 
   const gridItems = useMemo<WidgetGridItem[]>(() => layout.flatMap(entry => {
     const widget = allWidgets.find(item => item.id === entry.id);
@@ -712,6 +741,9 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
           aiReady={aiReady}
           onOpenAssistant={onOpenAssistant}
           onSelectPriority={handleSelectPriority}
+          showQuickActions={showQuickActions}
+          isEditMode={isEditMode}
+          onHideQuickActions={() => setShowQuickActions(false)}
           quickActionIds={preferences.dashboardQuickActionIds}
           onQuickActionIdsChange={handleQuickActionIdsChange}
           onQuickAction={handleQuickAction}
@@ -764,6 +796,8 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
         onSaveCustomTemplate={saveCustomTemplate}
         onDeleteCustomTemplate={deleteCustomTemplate}
         onRestoreDefaults={restoreDefaults}
+        showQuickActions={showQuickActions}
+        onToggleQuickActions={setShowQuickActions}
       />
 
       {gridItems.length === 0 ? (
@@ -870,6 +904,11 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
           </div>
         }
       >
+        <div className="mb-3 border-b border-line pb-3">
+          <Switch isSelected={showQuickActions} onChange={setShowQuickActions}>
+            Show quick actions
+          </Switch>
+        </div>
         <ul className="divide-y divide-line">
           {layout.map((entry, index) => (
             <li key={entry.id} className="flex min-h-14 items-center gap-1">

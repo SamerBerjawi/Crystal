@@ -60,6 +60,8 @@ export const OVERVIEW_WIDGETS: Record<string, OverviewWidgetMeta> = {
   netWorthBridge: { title: 'Net worth bridge', tab: 'wealth', purpose: 'Drivers of net worth change', icon: 'git_branch', span: 6, rows: 5, phoneHeight: 460 },
   insights: { title: 'Insights', tab: 'upcoming', purpose: 'Low balance alerts and anomalies', icon: 'lightbulb', span: 3, rows: 4, deps: ['insights', 'forecast'] },
   askCrystal: { title: 'Ask Crystal', tab: 'summary', purpose: 'Quick prompts or tool shortcuts', icon: 'auto_awesome', span: 6, rows: 2 },
+  financialSnapshot: { title: 'Financial snapshot', tab: 'summary', purpose: '8 core metrics with module links', icon: 'dashboard-square-02', span: 6, rows: 3, deps: ['ratios'] },
+  financialHealth: { title: 'Financial health', tab: 'wealth', purpose: 'Overall score across 7 pillars', icon: 'shield', span: 6, rows: 4, deps: ['forecast', 'ratios'] },
 };
 
 /** Returns true if any mounted widget declares the given data dependency. */
@@ -79,10 +81,10 @@ const DEFAULT_PHONE_ORDER = ['safeToSpend', 'forecastHorizon', 'accountsSummary'
  */
 type TabDefault = string | [string, number, number];
 const TAB_DEFAULTS: Record<OverviewTab, TabDefault[]> = {
-  summary: [['safeToSpend', 2, 4], ['netWorthOverTime', 4, 4], ['accountsSummary', 2, 4], ['recentActivity', 4, 4], ['cardsStack', 6, 3], ['askCrystal', 6, 2]],
+  summary: [['safeToSpend', 2, 4], ['netWorthOverTime', 4, 4], ['financialSnapshot', 6, 3], ['accountsSummary', 2, 4], ['recentActivity', 4, 4], ['cardsStack', 6, 3], ['askCrystal', 6, 2]],
   upcoming: [['forecastHorizon', 3, 3], ['todayWidget', 3, 6], ['financialRunway', 3, 3], ['insights', 6, 2], 'creditCardStatements'],
   spending: [['moneyFlow', 6, 5], ['financialOverview', 3, 4], ['merchantPareto', 3, 4], 'spendingCalendar', ['outflowsByCategory', 6, 4], 'cashflowSankey'],
-  wealth: [['overviewKpis', 6, 3], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
+  wealth: [['financialHealth', 6, 4], ['overviewKpis', 6, 3], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
 };
 
 const fromDefaults = (entries: TabDefault[]) => entries.map((entry, index) => {
@@ -147,7 +149,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     summary: 'KPIs, net worth & alerts',
     tabs: {
       ...TAB_DEFAULTS,
-      summary: [['safeToSpend', 2, 3], ['netWorthOverTime', 4, 3], ['overviewKpis', 6, 3], ['forecastHorizon', 3, 3], ['insights', 3, 3]],
+      summary: [['financialSnapshot', 6, 3], ['financialHealth', 6, 4], ['safeToSpend', 2, 3], ['netWorthOverTime', 4, 3], ['forecastHorizon', 3, 3], ['insights', 3, 3]],
     },
   },
   {

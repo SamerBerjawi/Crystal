@@ -1220,6 +1220,7 @@ export interface AppPreferences {
   dashboardActiveTemplateId?: string;
   dashboardCustomTemplates?: DashboardCustomTemplate[];
   dashboardQuickActionIds?: string[];
+  dashboardShowQuickActions?: boolean;
   /** Held back from Safe to spend, in EUR. */
   safeToSpendCushion?: number;
   /** Financial Action Center (P7-01) user dismissals: issueKey -> ISO timestamp when dismissed. */

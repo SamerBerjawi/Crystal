@@ -15,6 +15,8 @@ interface QuickActionsBarProps {
   selectedIds?: string[];
   onChangeSelectedIds: (ids: string[]) => void;
   onTriggerAction: (id: QuickActionId) => void;
+  isEditMode?: boolean;
+  onHide?: () => void;
   className?: string;
 }
 
@@ -22,6 +24,8 @@ const QuickActionsBar: React.FC<QuickActionsBarProps> = ({
   selectedIds,
   onChangeSelectedIds,
   onTriggerAction,
+  isEditMode = false,
+  onHide,
   className,
 }) => {
   const actions = resolveQuickActions(selectedIds);
@@ -66,7 +70,7 @@ const QuickActionsBar: React.FC<QuickActionsBarProps> = ({
                 {item.label}
               </Checkbox>
             ))}
-            <div className="border-t border-line pt-2">
+            <div className="flex flex-col gap-1 border-t border-line pt-2">
               <Button
                 block
                 size="sm"
@@ -79,10 +83,35 @@ const QuickActionsBar: React.FC<QuickActionsBarProps> = ({
               >
                 Reset shortcuts
               </Button>
+              {onHide && (
+                <Button
+                  block
+                  size="sm"
+                  variant="ghost"
+                  icon="visibility_off"
+                  onPress={() => {
+                    onHide();
+                    close();
+                  }}
+                >
+                  Hide quick actions
+                </Button>
+              )}
             </div>
           </div>
         )}
       </Popover>
+
+      {isEditMode && onHide && (
+        <Button
+          size="sm"
+          variant="ghost"
+          icon="visibility_off"
+          onPress={onHide}
+        >
+          Hide
+        </Button>
+      )}
     </div>
   );
 };
