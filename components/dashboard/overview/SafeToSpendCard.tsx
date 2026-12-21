@@ -1,0 +1,441 @@
+import React, { useContext, useMemo, useState } from 'react';
+import type { Currency, Transaction } from '../../../types';
+import type { SafeToSpend } from '../../../utils/safeToSpend';
+import { convertToMain, parseLocalDate, toLocalISOString } from '../../../utils';
+import { Amount, PrivacyContext } from '../../ui/Money';
+import Icon from '../../ui/Icon';
+import { useWidgetBox } from '../../ui/WidgetGrid';
+import { cn } from '../../../lib/utils';
+
+export interface SafeToSpendCardProps {
+  data: SafeToSpend;
+  currency: Currency;
+  toDisplay: (eur: number) => number;
+  transactions?: Transaction[];
+  countUp?: boolean;
+  onInspect: () => void;
+  size?: 's' | 'm' | 'l';
+}
+
+type Mood = 'empty' | 'over' | 'tight' | 'healthy';
+
+interface DayTick {
+  key: string;
+  label: string;
+  type: 'past' | 'today' | 'future' | 'bill' | 'majorBill' | 'payday';
+  heightPct: number;
+  readoutTitle: string;
+  readoutAmount: number | null;
+  readoutNote: string;
+}
+
+const MOOD_THEME: Record<
+  Mood,
+  {
+    bgColor: string;
+    bg: string;
+    rim: string;
+    accent: string;
+    accent2: string;
+    pillBg: string;
+    pillText: string;
+    billColor: string;
+    majorColor: string;
+  }
+> = {
+  empty: {
+    bgColor: '#0B0D11',
+    bg: 'linear-gradient(145deg, #1E232B 0%, #13171D 60%, #0B0D11 100%)',
+    rim: 'rgba(255,255,255,0.12)',
+    accent: '#94A3B8',
+    accent2: '#CBD5E1',
+    pillBg: 'rgba(148,163,184,0.18)',
+    pillText: '#E2E8F0',
+    billColor: '#38BDF8',
+    majorColor: '#FCD34D',
+  },
+  over: {
+    bgColor: '#0A080A',
+    bg: 'radial-gradient(ellipse 85% 65% at 50% 52%, rgba(255,75,102,0.34) 0%, rgba(76,12,28,0.52) 42%, #0A080A 80%)',
+    rim: 'rgba(255,150,170,0.22)',
+    accent: '#FF5C72',
+    accent2: '#FF8A5B',
+    pillBg: 'rgba(255,92,114,0.22)',
+    pillText: '#FFD1DA',
+    billColor: '#60A5FA',
+    majorColor: '#FCD34D',
+  },
+  tight: {
+    bgColor: '#0B0907',
+    bg: 'radial-gradient(ellipse 85% 65% at 50% 52%, rgba(245,158,11,0.32) 0%, rgba(78,44,6,0.52) 42%, #0B0907 80%)',
+    rim: 'rgba(253,224,71,0.2)',
+    accent: '#FBBF24',
+    accent2: '#FB923C',
+    pillBg: 'rgba(251,191,36,0.22)',
+    pillText: '#FEF08A',
+    billColor: '#38BDF8',
+    majorColor: '#FDE68A',
+  },
+  healthy: {
+    bgColor: '#070B0B',
+    bg: 'radial-gradient(ellipse 85% 65% at 50% 52%, rgba(16,185,129,0.34) 0%, rgba(10,58,49,0.52) 42%, #070B0B 80%)',
+    rim: 'rgba(110,231,183,0.22)',
+    accent: '#34D399',
+    accent2: '#2DD4BF',
+    pillBg: 'rgba(52,211,153,0.2)',
+    pillText: '#A7F3D0',
+    billColor: '#38BDF8',
+    majorColor: '#FCD34D',
+  },
+};
+
+const shortDay = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+const shortIso = (iso: string) => shortDay(parseLocalDate(iso));
+
+/** Locked Widget #1 · Safe to spend (A2·2 · Ambient Aurora Depth). */
+export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
+  data,
+  currency,
+  toDisplay,
+  transactions = [],
+  countUp = true,
+  onInspect,
+  size = 's',
+}) => {
+  const box = useWidgetBox();
+  const isPrivate = useContext(PrivacyContext);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const mood: Mood = !data.accounts.length
+    ? 'empty'
+    : data.amount < 0
+      ? 'over'
+      : data.perDay < 25 || (data.cash > 0 && data.amount / data.cash < 0.16)
+        ? 'tight'
+        : 'healthy';
+
+  const theme = MOOD_THEME[mood];
+  const isWide = box.width > 0 ? box.width >= 480 : size === 'l';
+  const isCompact = box.width > 0 ? box.width < 260 || box.height < 210 : false;
+  const isVeryCompact = box.width > 0 && box.width < 220;
+  const untilLabel = data.until ? shortIso(data.until) : '—';
+  const untilReason = data.untilReason === 'income' ? 'Salary' : 'Month end';
+
+  const ticks = useMemo<DayTick[]>(() => {
+    if (mood === 'empty') return [];
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const spendByDate = new Map<string, number>();
+    const accountIds = new Set(data.accounts.map(a => a.id));
+    for (const tx of transactions) {
+      if (tx.amount >= 0 || tx.transferId || !accountIds.has(tx.accountId)) continue;
+      const key = tx.date.slice(0, 10);
+      spendByDate.set(key, (spendByDate.get(key) ?? 0) + Math.abs(convertToMain(tx.amount, tx.currency)));
+    }
+
+    const totalPast = 3;
+    const futureSlots = 11;
+    const totalSlots = totalPast + 1 + futureSlots;
+    const billMax = data.payments.reduce((m, p) => Math.max(m, p.amount), 0);
+    const billsBySlot = new Map<number, { total: number; desc: string; major: boolean; date: string }>();
+
+    for (const p of data.payments) {
+      const pDate = parseLocalDate(p.date);
+      const diffDays = Math.max(0, Math.round((pDate.getTime() - today.getTime()) / 86_400_000));
+      const rel = data.daysLeft > 0 ? diffDays / data.daysLeft : 0;
+      const slot = Math.min(totalPast + futureSlots - 1, totalPast + 1 + Math.round(rel * (futureSlots - 2)));
+      const prev = billsBySlot.get(slot);
+      const total = (prev?.total ?? 0) + p.amount;
+      billsBySlot.set(slot, {
+        total,
+        desc: prev ? `${prev.desc} +1` : p.description,
+        major: (prev?.major ?? false) || (billMax > 0 && p.amount >= Math.max(250, billMax * 0.6)),
+        date: p.date,
+      });
+    }
+
+    const pastValues = [-3, -2, -1].map(offset => {
+      const d = new Date(today);
+      d.setDate(d.getDate() + offset);
+      return { date: d, spent: spendByDate.get(toLocalISOString(d)) ?? 0 };
+    });
+    const maxPast = Math.max(100, ...pastValues.map(v => v.spent));
+
+    let running = Math.max(0, data.cash - data.cushion);
+    const maxHeadroom = Math.max(1, running);
+
+    const out: DayTick[] = [];
+    for (let i = 0; i < totalSlots; i++) {
+      if (i < totalPast) {
+        const pv = pastValues[i];
+        out.push({
+          key: `p-${i}`,
+          label: shortDay(pv.date),
+          type: 'past',
+          heightPct: Math.max(0.24, Math.min(0.84, pv.spent > 0 ? pv.spent / maxPast : 0.24)),
+          readoutTitle: `${shortDay(pv.date)} · Past`,
+          readoutAmount: pv.spent > 0 ? toDisplay(pv.spent) : null,
+          readoutNote: pv.spent > 0 ? 'spent' : 'quiet day',
+        });
+      } else if (i === totalPast) {
+        out.push({
+          key: 'today',
+          label: 'Today',
+          type: 'today',
+          heightPct: mood === 'over' ? 0.56 : 0.92,
+          readoutTitle: 'Today',
+          readoutAmount: mood === 'over' ? toDisplay(data.amount) : toDisplay(data.perDay),
+          readoutNote: mood === 'over' ? 'shortfall' : '/ day',
+        });
+      } else if (i === totalSlots - 1) {
+        out.push({
+          key: 'end',
+          label: untilLabel,
+          type: 'payday',
+          heightPct: 0.88,
+          readoutTitle: `${untilReason} · ${untilLabel}`,
+          readoutAmount: null,
+          readoutNote: data.untilReason === 'income' ? 'resets runway' : 'month end',
+        });
+      } else {
+        const bill = billsBySlot.get(i);
+        if (bill) running = Math.max(0, running - bill.total);
+        const stepRatio = Math.max(0.28, running / maxHeadroom);
+        const approxDate = new Date(today);
+        const dayOffset = Math.max(1, Math.round(((i - totalPast) / futureSlots) * data.daysLeft));
+        approxDate.setDate(today.getDate() + dayOffset);
+
+        if (bill) {
+          out.push({
+            key: `b-${i}`,
+            label: shortIso(bill.date),
+            type: bill.major ? 'majorBill' : 'bill',
+            heightPct: bill.major ? 1 : 0.86,
+            readoutTitle: `${shortIso(bill.date)} · ${bill.desc}`,
+            readoutAmount: toDisplay(-bill.total),
+            readoutNote: '',
+          });
+        } else {
+          out.push({
+            key: `f-${i}`,
+            label: shortDay(approxDate),
+            type: 'future',
+            heightPct:
+              mood === 'over'
+                ? Math.max(0.22, 0.52 - (i - totalPast) * 0.025)
+                : Math.max(0.28, Math.min(0.88, stepRatio * 0.84 - (i - totalPast) * 0.015)),
+            readoutTitle: shortDay(approxDate),
+            readoutAmount: mood === 'over' ? null : toDisplay(Math.max(0, running)),
+            readoutNote: mood === 'over' ? 'over budget' : 'after bills',
+          });
+        }
+      }
+    }
+    return out;
+  }, [data, mood, transactions, toDisplay, untilLabel, untilReason]);
+
+  const visibleTicks = isCompact ? ticks.filter((_, i) => i === 0 || i === 3 || i === ticks.length - 1 || i % 2 === 1) : ticks;
+  const activeTick = hoverIdx !== null ? visibleTicks[hoverIdx] : null;
+  const barMaxHeight = isWide ? 82 : isCompact ? 46 : 60;
+
+  if (mood === 'empty') {
+    return (
+      <button
+        type="button"
+        onClick={onInspect}
+        aria-label="Safe to spend: no spending account linked"
+        className="di-dark group flex h-full w-full cursor-pointer flex-col justify-between rounded-[30px] p-5 text-left text-white transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60"
+        style={{ backgroundColor: theme.bgColor, backgroundImage: theme.bg, boxShadow: `0 22px 44px -20px rgba(0,0,0,0.68), inset 0 1px 0 ${theme.rim}` }}
+      >
+        <div className="flex w-full items-center justify-between">
+          <span className="rounded-full bg-white/12 px-3 py-1 text-xs font-semibold text-white/85">Safe to spend</span>
+          <span aria-hidden="true" className="text-white/65 transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
+        </div>
+        <div className="my-2 space-y-1">
+          <p className="text-base font-bold tracking-tight">No spending account yet</p>
+          <p className="text-xs text-white/68">Add a checking or cash account to track your daily runway.</p>
+        </div>
+        <span className="self-start rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-[#0D1012]">Set up ›</span>
+      </button>
+    );
+  }
+
+  const pacePill = activeTick ? (
+    <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full bg-white/16 px-2.5 py-1 text-[11px] font-bold text-white tabular-nums">
+      <span className="truncate">{activeTick.readoutTitle}</span>
+      {activeTick.readoutAmount !== null && !isPrivate && (
+        <Amount value={activeTick.readoutAmount} currency={currency} className="shrink-0" />
+      )}
+      {activeTick.readoutNote && <span className="shrink-0 opacity-80">{activeTick.readoutNote}</span>}
+    </span>
+  ) : (
+    <span
+      className={cn(
+        'inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full font-bold tabular-nums',
+        isCompact ? 'gap-1 px-2 py-0.5 text-[11px]' : 'gap-1.5 px-3 py-1 text-xs'
+      )}
+      style={{ background: theme.pillBg, color: theme.pillText }}
+    >
+      <span
+        aria-hidden="true"
+        className="di-live-dot size-1.5 shrink-0 rounded-full"
+        style={{ backgroundColor: theme.accent }}
+      />
+      {mood === 'over' ? (
+        <>
+          <span>Over</span>
+          <Amount value={toDisplay(Math.abs(data.amount))} currency={currency} />
+        </>
+      ) : (
+        <>
+          <Amount value={toDisplay(data.perDay)} currency={currency} />
+          <span>{isVeryCompact ? '/d' : '/ day'}</span>
+        </>
+      )}
+    </span>
+  );
+
+  const spectrum = (
+    <div
+      className="flex w-full items-end gap-[4px]"
+      style={{ height: barMaxHeight + 14 }}
+      onMouseLeave={() => setHoverIdx(null)}
+    >
+      {visibleTicks.map((t, idx) => {
+        const barH = Math.max(12, Math.round(t.heightPct * barMaxHeight));
+        const isActive = hoverIdx === idx;
+        let bg: string = theme.accent;
+        let opacity = 0.92;
+        let glow = '';
+
+        if (t.type === 'past') {
+          bg = 'rgba(255,255,255,0.28)';
+          opacity = 0.36;
+        } else if (t.type === 'today') {
+          bg = '#FFFFFF';
+          opacity = 1;
+          glow = `0 0 12px ${theme.accent}`;
+        } else if (t.type === 'payday') {
+          bg = 'linear-gradient(180deg, #6EE7B7 0%, #10B981 100%)';
+          opacity = 1;
+          glow = '0 0 10px rgba(52,211,153,0.55)';
+        } else if (t.type === 'majorBill') {
+          bg = `linear-gradient(180deg, ${theme.majorColor} 0%, #F59E0B 100%)`;
+          opacity = 1;
+          glow = '0 0 11px rgba(251,191,36,0.58)';
+        } else if (t.type === 'bill') {
+          bg = `linear-gradient(180deg, #7DD3FC 0%, ${theme.billColor} 100%)`;
+          opacity = 1;
+          glow = '0 0 9px rgba(56,189,248,0.5)';
+        } else if (mood === 'over') {
+          bg = idx < visibleTicks.length * 0.6 ? theme.accent : 'rgba(255,92,114,0.3)';
+          opacity = 0.85;
+        } else if (idx > visibleTicks.length * 0.6) {
+          bg = theme.accent2;
+          opacity = 0.72;
+        }
+
+        return (
+          <div
+            key={t.key}
+            className="flex h-full flex-1 flex-col items-center justify-end px-[0.5px]"
+            onMouseEnter={() => setHoverIdx(idx)}
+          >
+            {t.type === 'today' && (
+              <span aria-hidden="true" className="mb-1 text-[9px] leading-none text-white">▼</span>
+            )}
+            {t.type === 'majorBill' && (
+              <span aria-hidden="true" className="mb-1 size-1.5 rounded-full bg-amber-300" />
+            )}
+            <div
+              className={cn(
+                'w-full rounded-full transition-all duration-300',
+                isActive && 'scale-x-[1.15] scale-y-[1.08] brightness-125'
+              )}
+              style={{
+                height: barH,
+                background: bg,
+                opacity: isActive ? 1 : opacity,
+                boxShadow: glow || undefined,
+              }}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onInspect}
+      onKeyDown={e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onInspect();
+        }
+      }}
+      aria-label={`Safe to spend. Open inspector for bills and cushion controls.`}
+      className={cn(
+        'di-dark group flex h-full w-full cursor-pointer overflow-hidden rounded-[30px] text-left text-white transition-transform duration-300 ease-out hover:-translate-y-0.5 active:scale-[0.994] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400',
+        isWide ? 'flex-row items-stretch justify-between gap-6 p-6' : isVeryCompact ? 'flex-col justify-between p-3.5' : isCompact ? 'flex-col justify-between p-4' : 'flex-col justify-between p-5'
+      )}
+      style={{
+        backgroundColor: theme.bgColor,
+        backgroundImage: theme.bg,
+        boxShadow: `0 22px 44px -20px rgba(0,0,0,0.72), inset 0 1px 0 ${theme.rim}`,
+      }}
+    >
+      {isWide ? (
+        <>
+          <div className="flex min-w-[180px] shrink-0 flex-col justify-between">
+            <div className="max-w-[260px]">{pacePill}</div>
+            <div>
+              <div className="tabular-nums text-[40px] font-bold leading-none tracking-tight text-white">
+                <Amount value={toDisplay(data.amount)} currency={currency} countUp={countUp} />
+              </div>
+              <p className="mt-1.5 text-xs font-medium text-white/70">
+                {untilReason} · <span className="font-bold text-white">{untilLabel}</span>
+              </p>
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col justify-between">
+            <div className="flex items-center justify-end gap-1 text-xs font-semibold text-white/75">
+              <span>{data.daysLeft}d left</span>
+              <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
+            </div>
+            {spectrum}
+            <div className="flex items-center justify-between pt-1 text-[11px] font-semibold text-white/62">
+              <span>Past 3d</span>
+              <span className="text-white/90">Today</span>
+              <span className="text-emerald-300">{untilLabel}</span>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="flex w-full items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">{pacePill}</div>
+            <div className="flex shrink-0 items-center gap-0.5 text-xs font-semibold text-white/75">
+              <span>{data.daysLeft}d</span>
+              <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
+            </div>
+          </div>
+          <div className="my-2 w-full">{spectrum}</div>
+          <div className="flex w-full items-end justify-between gap-2">
+            <div className={cn('min-w-0 whitespace-nowrap tabular-nums font-bold leading-none tracking-tight text-white', isCompact ? 'text-[clamp(1.2rem,2.4vw,1.625rem)]' : 'text-[34px]')}>
+              <Amount value={toDisplay(data.amount)} currency={currency} countUp={countUp} />
+            </div>
+            <div className="shrink-0 whitespace-nowrap text-right">
+              {!isVeryCompact && (
+                <div className="text-[10px] font-bold uppercase tracking-wider text-white/65">{untilReason}</div>
+              )}
+              <div className="mt-0.5 text-xs font-bold text-white">{untilLabel}</div>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

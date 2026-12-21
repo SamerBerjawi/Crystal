@@ -3,11 +3,13 @@ import { curveNatural } from '@visx/curve';
 import { area as shapeArea } from 'd3-shape';
 import { formatCurrency, parseLocalDate, getMainCurrency, currencySign } from '../utils';
 import { addDays, iso } from '../utils/scheduleModel';
-import type { Bubble, BubbleLane, ForecastDay } from '../utils/forecastModel';
+import type { Bubble, BubbleLane, ForecastDay, ForecastEvent } from '../utils/forecastModel';
 import type { AggregatedForecastPoint, ChartGranularity } from '../utils/forecastCommandModel';
 import { Amount } from './ui/Money';
 import { Badge } from './ui/Display';
 import { ChartTooltip, Grid, Line, LineChart, XAxis, YAxis } from '../src/components/charts';
+import { spansMultipleYears, weekdayDateFmt, weekdayDateWithYearFmt } from '../src/components/charts/chart-formatters';
+import { TooltipContent, type TooltipRow } from '../src/components/charts/tooltip/tooltip-content';
 import { useChartHover, useChartStable, useYScale } from '../src/components/charts/chart-context';
 import { SpotlightIndicator } from '../src/components/charts/spotlight-indicator';
 import { cn } from '../lib/utils';
@@ -23,6 +25,12 @@ const MAX_RADIUS = 13;
 const HIT_RADIUS = 16;
 const LABEL_ROWS = 3;
 const ROW_HEIGHT = 24;
+const MAX_TOOLTIP_EVENTS = 6;
+
+const eventDotColor = (event: ForecastEvent) => {
+  if (event.kind !== 'recurring' && event.kind !== 'bill') return 'var(--chart-1)';
+  return event.amount > 0 ? 'var(--money-in)' : 'var(--ink)';
+};
 
 export const shortDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 export const compact = (value: number) => {
@@ -393,6 +401,18 @@ const ForecastHorizonChart: React.FC<ForecastHorizonChartProps> = ({
     () => new Map((buckets ?? []).map(b => [b.date, b])),
     [buckets],
   );
+  const eventsByDate = useMemo(() => {
+    const map = new Map<string, ForecastEvent[]>();
+    if (isAggregated) return map;
+    for (const day of plottedDays) {
+      if (day.events.length > 0) map.set(day.date, day.events);
+    }
+    return map;
+  }, [isAggregated, plottedDays]);
+  const multiYear = useMemo(
+    () => spansMultipleYears(plottedDays, d => parseLocalDate(d.date)),
+    [plottedDays],
+  );
   const showMinEnvelope = isAggregated && !!buckets?.some(b => b.hidesLowerDip || b.hasIntraPeriodRisk);
   const hasBaselineSeries = isAggregated
     ? !!buckets?.some(b => b.baselineClosingCash !== undefined)
@@ -498,10 +518,12 @@ const ForecastHorizonChart: React.FC<ForecastHorizonChartProps> = ({
           />
           <ChartTooltip
             showCrosshair={false}
-            rows={point => {
+            content={({ point }) => {
               const isoDate = String(point.dateIso ?? '');
               const bucket = bucketByDate.get(isoDate);
-              return [
+              const dateValue = point.date instanceof Date ? point.date : parseLocalDate(isoDate);
+              const title = (multiYear ? weekdayDateWithYearFmt : weekdayDateFmt).format(dateValue);
+              const rows: TooltipRow[] = [
                 ...(lines
                   ? lines.map(line => ({ color: line.colour, label: line.name, value: formatCurrency(Number(point[line.id]), mainCurrency) }))
                   : [{ color: colour, label: showCashOnly ? 'Closing cash' : 'Balance', value: formatCurrency(Number(point.total), mainCurrency) }]),
@@ -513,6 +535,55 @@ const ForecastHorizonChart: React.FC<ForecastHorizonChartProps> = ({
                   : []),
                 ...(cushion > 0 ? [{ color: 'var(--tomato)', label: 'Buffer', value: formatCurrency(cushion, mainCurrency) }] : []),
               ];
+              const dayEvents = eventsByDate.get(isoDate) ?? [];
+              const visibleEvents = dayEvents.slice(0, MAX_TOOLTIP_EVENTS);
+              const remainingCount = dayEvents.length - visibleEvents.length;
+
+              return (
+                <TooltipContent title={title} rows={rows}>
+                  {dayEvents.length > 0 && (
+                    <div className="mt-2 w-[260px] max-w-[calc(100vw-48px)] border-t border-line pt-2">
+                      <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium uppercase tracking-wide text-chart-tooltip-muted">
+                        <span>Transactions</span>
+                        <span className="tabular-nums">{dayEvents.length}</span>
+                      </div>
+                      <ul className="space-y-1">
+                        {visibleEvents.map(event => (
+                          <li key={event.key} className="flex items-center justify-between gap-3 text-xs">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: eventDotColor(event) }}
+                              />
+                              <span className="truncate text-chart-tooltip-foreground">
+                                {event.description}
+                              </span>
+                            </div>
+                            <span
+                              className={cn(
+                                'privacy-blur shrink-0 font-medium tabular-nums',
+                                event.amount > 0
+                                  ? 'text-money-in'
+                                  : event.amount < 0
+                                    ? 'text-chart-tooltip-foreground'
+                                    : 'text-chart-tooltip-muted',
+                              )}
+                            >
+                              {event.amount > 0 ? '+' : ''}
+                              {formatCurrency(event.amount, mainCurrency)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                      {remainingCount > 0 && (
+                        <p className="mt-1 text-[11px] text-chart-tooltip-muted">
+                          +{remainingCount} more
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </TooltipContent>
+              );
             }}
           />
         </LineChart>

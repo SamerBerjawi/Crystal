@@ -1,0 +1,143 @@
+import React, { useMemo } from 'react';
+import type { Account, Currency } from '../../../types';
+import { holdsMoney } from '../../../utils/accountScope';
+import { isLiquidAccount } from '../../../utils/accountsModel';
+import { Amount } from '../../ui/Money';
+import Icon from '../../ui/Icon';
+import { useWidgetBox } from '../../ui/WidgetGrid';
+import { cn } from '../../../lib/utils';
+
+export interface AccountsVaultCardProps {
+  accounts: Account[];
+  toDisplay: (amount: number, from: Currency) => number;
+  currency: Currency;
+  onInspect: () => void;
+  size?: 's' | 'm' | 'l';
+}
+
+const DOT_BY_TYPE: Record<string, string> = {
+  Checking: '#36A18B',
+  Savings: '#6366F1',
+  Investment: '#38BDF8',
+  Property: '#FBBF24',
+  Vehicle: '#F97316',
+  'Credit Card': '#EAB308',
+  Loan: '#FB7185',
+  Lending: '#A855F7',
+  'Other Assets': '#2DD4BF',
+  'Other Liabilities': '#F43F5E',
+};
+
+/** Locked Widget #3 · Accounts (A2 · Saffron Gold Banner — Transit Board Vault). */
+export const AccountsVaultCard: React.FC<AccountsVaultCardProps> = ({
+  accounts,
+  toDisplay,
+  currency,
+  onInspect,
+}) => {
+  const box = useWidgetBox();
+  const isCompact = box.width > 0 && box.width < 245;
+
+  const { open, liquidTotal, topAccounts } = useMemo(() => {
+    const visible = accounts.filter(holdsMoney);
+    const liquid = visible
+      .filter(isLiquidAccount)
+      .reduce((sum, a) => sum + toDisplay(a.balance, a.currency), 0);
+    const ranked = [...visible].sort(
+      (a, b) => Math.abs(toDisplay(b.balance, b.currency)) - Math.abs(toDisplay(a.balance, a.currency))
+    );
+    return { open: visible, liquidTotal: liquid, topAccounts: ranked.slice(0, 4) };
+  }, [accounts, toDisplay]);
+
+  if (open.length === 0) {
+    return (
+      <button
+        type="button"
+        onClick={onInspect}
+        aria-label="Accounts: none connected yet"
+        className="di-dark group flex h-full w-full cursor-pointer flex-col justify-between rounded-[30px] p-5 text-left text-white transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+        style={{ background: '#0C0B09', boxShadow: '0 22px 44px -20px rgba(0,0,0,0.72), inset 0 1px 0 rgba(253,224,71,0.22)' }}
+      >
+        <div className="flex w-full items-center justify-between">
+          <span className="rounded-full bg-amber-400/18 px-3 py-1 text-xs font-semibold text-amber-200">Accounts</span>
+          <span aria-hidden="true" className="text-white/65 transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
+        </div>
+        <div className="my-2 space-y-1">
+          <p className="text-base font-bold">No accounts yet</p>
+          <p className="text-xs text-white/65">Connect a bank or add an account to see your balances here.</p>
+        </div>
+        <span className="self-start rounded-full bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-[#1A1303]">+ Add account</span>
+      </button>
+    );
+  }
+
+  const remaining = Math.max(0, open.length - topAccounts.length);
+
+  return (
+    <button
+      type="button"
+      onClick={onInspect}
+      aria-label={`Accounts, ${open.length} open. Open accounts inspector.`}
+      className="di-dark group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-[30px] text-left text-white transition-transform duration-300 ease-out hover:-translate-y-0.5 active:scale-[0.994] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+      style={{
+        background: '#0C0B09',
+        boxShadow: '0 22px 44px -20px rgba(0,0,0,0.72), inset 0 1px 0 rgba(253,224,71,0.26)',
+      }}
+    >
+      {/* Top Saturated Saffron Gold Banner Capsule */}
+      <div
+        className={cn(
+          'di-gold m-2.5 flex shrink-0 items-center justify-between gap-2 rounded-[22px] text-[#1A1303]',
+          isCompact ? 'px-3 py-2.5' : 'px-4 py-3'
+        )}
+        style={{ background: 'linear-gradient(135deg, #F5BE1A 0%, #D99B06 100%)' }}
+      >
+        <div className="min-w-0">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#1A1303]/72">
+            Liquid cash
+          </div>
+          <div className="mt-0.5 whitespace-nowrap tabular-nums text-[clamp(1.05rem,2vw,1.5rem)] font-bold leading-none tracking-tight text-[#1A1303]">
+            <Amount value={liquidTotal} currency={currency} />
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!isCompact && (
+            <div aria-hidden="true" className="flex items-center gap-1">
+              <span className="h-4 w-1.5 rounded-full bg-[#1A1303]/90" />
+              <span className="h-3 w-1.5 rounded-full bg-[#1A1303]/55" />
+              <span className="h-2 w-1.5 rounded-full bg-[#1A1303]/35" />
+            </div>
+          )}
+          <span aria-hidden="true" className="transition-transform duration-200 group-hover:translate-x-0.5">
+            <Icon name="ChevronRight" size={16} />
+          </span>
+        </div>
+      </div>
+
+      {/* Ultra-clean ranked account rows */}
+      <div className={cn('flex min-h-0 flex-1 flex-col justify-between pb-3 pt-1', isCompact ? 'px-3.5' : 'px-4')}>
+        <ul className="divide-y divide-white/[0.07]">
+          {topAccounts.map(acc => {
+            const val = toDisplay(acc.balance, acc.currency);
+            const dot = DOT_BY_TYPE[acc.type] ?? '#94A3B8';
+            return (
+              <li key={acc.id} className="flex items-center justify-between gap-2 py-2">
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: dot }} />
+                  <span className="truncate text-xs font-semibold text-white/92">{acc.name}</span>
+                </span>
+                <span className={cn('shrink-0 text-xs font-bold tabular-nums', val < 0 ? 'text-rose-300' : 'text-white')}>
+                  <Amount value={val} currency={currency} />
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="flex items-center justify-between pt-1.5 text-[11px] font-medium text-white/55">
+          <span>{remaining > 0 ? `+${remaining} more account${remaining > 1 ? 's' : ''}` : `${open.length} account${open.length > 1 ? 's' : ''}`}</span>
+          <span className="font-semibold text-white/75">View all</span>
+        </div>
+      </div>
+    </button>
+  );
+};

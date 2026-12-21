@@ -740,6 +740,53 @@ html[data-selection-bar] { --toast-bottom: 148px; --toast-phone-bottom: calc(164
 .text-on-pine .amount-fraction {
   color: rgba(251, 248, 242, 0.8) !important;
 }
+
+/* Dynamic Island Overview card surfaces: lock WCAG-safe Amount colors independent of light/dark mode. */
+.di-dark .amount-symbol,
+.di-dark .amount-integer {
+  color: inherit !important;
+}
+.di-dark .amount-fraction {
+  color: rgba(255, 255, 255, 0.56) !important;
+}
+.di-light {
+  color-scheme: light;
+  --ink: #161512;
+  --muted: #5E584E;
+  --surface: #E4DFD4;
+  --inset: #DDD7CB;
+  --line: rgba(22, 21, 18, 0.09);
+  --line-strong: rgba(22, 21, 18, 0.16);
+  --solid: #FFFFFF;
+  --rim: rgba(22, 21, 18, 0.08);
+}
+.di-light .amount-symbol,
+.di-light .amount-integer {
+  color: inherit !important;
+}
+.di-light .amount-fraction {
+  color: rgba(22, 21, 18, 0.54) !important;
+}
+.di-gold .amount-symbol,
+.di-gold .amount-integer {
+  color: #1A1303 !important;
+}
+.di-gold .amount-fraction {
+  color: rgba(26, 19, 3, 0.65) !important;
+}
+
+@keyframes di-pulse-dot {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.28); opacity: 0.65; }
+}
+.di-live-dot {
+  animation: di-pulse-dot 2.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .di-live-dot {
+    animation: none !important;
+  }
+}
 /* Accent presets. They change only the action colour and the glow; money, status and chart colours stay put. Forest is the default and lives in the :root and .dark blocks above. Every pair is checked for 4.5:1 or better in tests/unit/accent.test.ts. */
 :root[data-accent='ocean'] {
   --primary: #285A8C;
