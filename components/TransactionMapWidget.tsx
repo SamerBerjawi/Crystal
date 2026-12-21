@@ -4,6 +4,7 @@ import { countries, type TCountryCode } from 'countries-list';
 import { Transaction } from '../types';
 import { convertToMain, getMainCurrency, safeRound } from '../utils';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { useIsDark } from '../hooks/useIsDark';
 import { IconButton } from './ui/Actions';
 import Icon from './ui/Icon';

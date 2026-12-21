@@ -6,25 +6,14 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './queryClient';
 import RootErrorBoundary from './components/RootErrorBoundary';
 import { forgetLegacyCartoKey } from './utils/mapStyle';
+import { initInstallPromptCapture } from './utils/pwa';
+import { initPwaServiceWorker } from './utils/pwaRegister';
 
 // CARTO basemaps are gone; drop the API key an older version stored.
 forgetLegacyCartoKey();
 
-// Unregister any active service worker and clear stale caches in iframe/cloud preview
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.getRegistrations().then(registrations => {
-    for (const registration of registrations) {
-      registration.unregister().catch(error => console.warn('Could not unregister a service worker:', error));
-    }
-  }).catch(error => console.warn('Could not list service workers:', error));
-  if ('caches' in window) {
-    caches.keys().then(names => {
-      for (const name of names) {
-        caches.delete(name).catch(error => console.warn('Could not delete cache', name, error));
-      }
-    }).catch(error => console.warn('Could not list caches:', error));
-  }
-}
+initInstallPromptCapture();
+initPwaServiceWorker();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

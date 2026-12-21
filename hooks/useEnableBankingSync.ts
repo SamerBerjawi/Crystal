@@ -633,6 +633,59 @@ export function useEnableBankingSync({
     }));
   }, [enableBankingConnections, handleSaveAccount, setEnableBankingConnections]);
 
+  // When bank OAuth completes in Safari / SFSafariViewController outside a standalone PWA window,
+  // pick up the completed session handoff automatically on return to the app.
+  const hasPendingConnection = enableBankingConnections.some(c => c.status === 'pending' && !c.sessionId);
+  useEffect(() => {
+    if (!isAuthenticated || isDemoMode || !isDataLoaded || !hasPendingConnection) return;
+    let cancelled = false;
+    let checking = false;
+
+    const checkHandoffs = async () => {
+      if (cancelled || checking || document.visibilityState !== 'visible') return;
+      checking = true;
+      try {
+        const response = await fetchWithAuth('/api/enable-banking/handoffs');
+        const payload = await response.json().catch(() => ({ handoffs: [] }));
+        const handoffs: Array<{ connectionId?: string | null; sessionId?: string; sessionExpiresAt?: string }> =
+          Array.isArray(payload?.handoffs) ? payload.handoffs : [];
+        if (cancelled || handoffs.length === 0) return;
+
+        for (const handoff of handoffs) {
+          if (!handoff.connectionId || !handoff.sessionId) continue;
+          const existing = enableBankingConnectionsRef.current.find(c => c.id === handoff.connectionId);
+          if (!existing) continue;
+          const updated: EnableBankingConnection = {
+            ...existing,
+            sessionId: handoff.sessionId,
+            sessionExpiresAt: handoff.sessionExpiresAt,
+            authorizationId: undefined,
+            status: 'ready',
+            lastError: undefined,
+          };
+          enableBankingConnectionsRef.current = enableBankingConnectionsRef.current.map(c => c.id === existing.id ? updated : c);
+          setEnableBankingConnections(prev => prev.map(c => c.id === existing.id ? updated : c));
+          removePendingConnection(existing.id);
+          await runSyncConnection(existing.id, updated);
+          toast.success('Bank connected', { description: `${existing.selectedBank || 'Your bank'} is synced.`, duration: 5000 });
+        }
+      } catch {
+        // Ignore transient offline errors; will check again on next focus.
+      } finally {
+        checking = false;
+      }
+    };
+
+    void checkHandoffs();
+    window.addEventListener('focus', checkHandoffs);
+    document.addEventListener('visibilitychange', checkHandoffs);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', checkHandoffs);
+      document.removeEventListener('visibilitychange', checkHandoffs);
+    };
+  }, [fetchWithAuth, hasPendingConnection, isAuthenticated, isDataLoaded, isDemoMode, runSyncConnection, setEnableBankingConnections]);
+
   const linkedEnableBankingAccountIds = useMemo(
     () => new Set(enableBankingConnections.flatMap(c => (c.accounts || []).map(a => a.linkedAccountId).filter(Boolean))),
     [enableBankingConnections]

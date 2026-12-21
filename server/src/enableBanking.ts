@@ -487,6 +487,96 @@ router.post('/session', authenticateToken, async (req: AuthRequest, res) => {
   }
 });
 
+const callbackHandoffRateLimiter = createRateLimiter({
+  namespace: 'eb-callback-handoff',
+  windowMs: 15 * 60 * 1000,
+  maxAttempts: 20,
+  blockMs: 15 * 60 * 1000,
+  message: 'Too many bank callback attempts. Please wait and try again.',
+  key: req => `${req.ip}`,
+});
+
+// Exchanges an OAuth callback code for a session when the bank redirects back into Safari outside an
+// installed standalone PWA (separate cookie jar). Never returns session data to the unauthenticated caller.
+router.post('/callback-handoff', callbackHandoffRateLimiter, async (req, res) => {
+  try {
+    const { code, state } = req.body || {};
+    if (typeof code !== 'string' || !code.trim() || typeof state !== 'string' || !state.trim()) {
+      return res.status(400).json({ message: 'Authorization code and state are required.' });
+    }
+    const consumed = await db.query(
+      `UPDATE enable_banking_auth_states
+       SET used_at = NOW()
+       WHERE state = $1 AND used_at IS NULL AND expires_at > NOW()
+       RETURNING user_id, connection_id`,
+      [state.trim()]
+    );
+    if (consumed.rowCount === 0) {
+      return res.status(403).json({ message: 'Authorization link is invalid, expired, or already used.' });
+    }
+    const { user_id: userId, connection_id: connectionId } = consumed.rows[0];
+    const creds = await loadCredentials(userId);
+    if (!creds?.applicationId || !creds?.clientCertificate) {
+      return res.status(400).json({ message: MISSING_CREDENTIALS });
+    }
+    const client = new EnableBankingClient(creds.applicationId, creds.clientCertificate);
+    const session = (await client.createSession(code.trim())) as {
+      session_id?: string;
+      sessionId?: string;
+      id?: string;
+      access?: { valid_until?: string; validUntil?: string };
+    } | null;
+    const sessionId = session?.session_id || session?.sessionId || session?.id;
+    const sessionExpiresAt = session?.access?.valid_until || session?.access?.validUntil || null;
+    if (!sessionId) {
+      return res.status(502).json({ message: 'Bank did not return a session identifier.' });
+    }
+    await db.query(
+      `UPDATE enable_banking_auth_states
+       SET completed_session = $2::jsonb
+       WHERE state = $1`,
+      [state.trim(), JSON.stringify({ connectionId, sessionId, sessionExpiresAt, completedAt: new Date().toISOString() })]
+    );
+    res.json({ ok: true });
+  } catch (error: any) {
+    console.error('Failed to complete bank callback handoff', redactSecrets(error));
+    sendUpstreamError(res, error, 'Unable to finish bank authorization');
+  }
+});
+
+// Authenticated PWA retrieves and clears any completed standalone OAuth handoffs for this user.
+router.get('/handoffs', authenticateToken, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ message: 'Authentication required.' });
+    const result = await db.query(
+      `UPDATE enable_banking_auth_states
+       SET completed_session = NULL
+       WHERE user_id = $1
+         AND completed_session IS NOT NULL
+         AND created_at > NOW() - INTERVAL '30 minutes'
+       RETURNING connection_id, completed_session`,
+      [userId]
+    );
+    const handoffs = (result.rows as Array<{
+      connection_id?: string | null;
+      completed_session?: { connectionId?: string | null; sessionId?: string; sessionExpiresAt?: string | null } | null;
+    }>)
+      .map(row => ({
+        connectionId: row.connection_id || row.completed_session?.connectionId || null,
+        sessionId: row.completed_session?.sessionId,
+        sessionExpiresAt: row.completed_session?.sessionExpiresAt ?? undefined,
+      }))
+      .filter((h): h is { connectionId: string | null; sessionId: string; sessionExpiresAt: string | undefined } =>
+        typeof h.sessionId === 'string' && h.sessionId.length > 0
+      );
+    res.json({ handoffs });
+  } catch (error: any) {
+    console.error('Failed to read bank callback handoffs', redactSecrets(error));
+    res.status(500).json({ message: 'Unable to check completed bank connections' });
+  }
+});
+
 router.post('/session/fetch', authenticateToken, async (req: AuthRequest, res) => {
   try {
     const { sessionId } = req.body as { sessionId?: string };

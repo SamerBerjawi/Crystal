@@ -4,6 +4,7 @@ import { defineConfig, loadEnv, type PluginOption } from 'vite';
 import react from '@vitejs/plugin-react';
 import process from 'process';
 import tailwindcss from "@tailwindcss/vite";
+import { VitePWA } from 'vite-plugin-pwa';
 
 /**
  * MapLibre starts its worker from a file next to its own chunk (`new URL('./maplibre-gl-worker.mjs', import.meta.url)`).
@@ -77,6 +78,26 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       react(),
       emitMaplibreWorker(),
+      VitePWA({
+        registerType: 'prompt',
+        injectRegister: false,
+        manifest: false,
+        devOptions: { enabled: false },
+        workbox: {
+          globPatterns: ['**/*.{js,css,html,svg,png,woff2,woff}'],
+          globIgnores: ['stats/**'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
+          cleanupOutdatedCaches: true,
+          runtimeCaching: [
+            {
+              urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+            },
+          ],
+        },
+      }),
       shouldAnalyze && createBundleAnalyzerPlugin(),
     ].filter(Boolean) as PluginOption[],
     // MapLibre locates its worker file relative to its own module, which pre-bundling would break.

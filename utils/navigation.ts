@@ -121,3 +121,16 @@ export const PHONE_BAR_HUBS = ['overview', 'accounts', 'transactions', 'planning
 
 export const hubForPage = (page: Page): Hub =>
   HUBS.find(hub => hub.home === page || hub.tabs.some(tab => tab.page === page) || hub.otherPages?.includes(page)) ?? HUBS[0];
+
+/** Window / tab title shown in Safari, Mission Control, and macOS Dock Web Apps. */
+export const pageTitleForRoute = (
+  page: Page,
+  options?: { accountName?: string | null; holdingSymbol?: string | null; isLocked?: boolean },
+): string => {
+  if (options?.isLocked) return 'Locked — Crystal';
+  if (page === 'AccountDetail' && options?.accountName) return `${options.accountName} — Crystal`;
+  if (page === 'HoldingDetail' && options?.holdingSymbol) return `${options.holdingSymbol} — Crystal`;
+  if (page === 'Dashboard') return 'Crystal';
+  if (page === 'EnableBankingCallback') return 'Connecting bank — Crystal';
+  return `${page} — Crystal`;
+};

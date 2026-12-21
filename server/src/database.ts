@@ -98,6 +98,7 @@ export const initializeDatabase = async () => {
                 FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             )
         `);
+        await db.query(`ALTER TABLE enable_banking_auth_states ADD COLUMN IF NOT EXISTS completed_session JSONB`);
         await db.query(`CREATE INDEX IF NOT EXISTS idx_eb_auth_states_expires ON enable_banking_auth_states(expires_at)`);
 
         // Per-user Enable Banking settings. `redirect_url` is the callback URL registered in Enable Banking; the

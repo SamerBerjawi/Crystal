@@ -296,16 +296,53 @@ const InvoicesPage: React.FC = () => {
 
   const printDocument = (doc: Invoice) => {
     const html = renderPrintableInvoiceHtml(doc, formatCurrency);
-    const win = window.open('', '_blank', 'noopener,noreferrer,width=860,height=900');
-    if (!win) {
-      toast.error('Allow pop-ups to print this document');
-      return;
-    }
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
-    win.focus();
-    setTimeout(() => win.print(), 150);
+    // Print through a hidden same-origin iframe so iOS/iPadOS/macOS standalone PWAs open the native print/PDF sheet
+    // instead of returning null from `window.open(..., 'noopener')`.
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      iframe.remove();
+    };
+    const fallbackTimer = window.setTimeout(cleanup, 60_000);
+
+    iframe.onload = () => {
+      const frameWin = iframe.contentWindow;
+      if (!frameWin) {
+        window.clearTimeout(fallbackTimer);
+        cleanup();
+        toast.error('Unable to open the print preview');
+        return;
+      }
+      frameWin.addEventListener('afterprint', () => {
+        window.clearTimeout(fallbackTimer);
+        cleanup();
+      }, { once: true });
+      window.setTimeout(() => {
+        try {
+          frameWin.focus();
+          frameWin.print();
+        } catch {
+          window.clearTimeout(fallbackTimer);
+          cleanup();
+          toast.error('Unable to open the print preview');
+        }
+      }, 100);
+    };
+
+    iframe.srcdoc = html;
+    document.body.appendChild(iframe);
   };
 
   const menuFor = (doc: Invoice): MenuAction[] => [

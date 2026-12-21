@@ -24,6 +24,19 @@ interface PullToRefreshProps {
  * Note: Only works on mobile (touch devices). On desktop, this
  * simply renders children.
  */
+const findScrollContainer = (el: HTMLElement | null): HTMLElement | null => {
+  let node: HTMLElement | null = el;
+  while (node && node !== document.body) {
+    const style = window.getComputedStyle(node);
+    const overflowY = style.overflowY;
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight >= node.clientHeight) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return document.getElementById('main-content');
+};
+
 const PullToRefresh: React.FC<PullToRefreshProps> = ({
   children,
   onRefresh,
@@ -34,16 +47,26 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const startY = useRef(0);
+  const startX = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLElement | null>(null);
   const isPulling = useRef(false);
+  const pullDistanceRef = useRef(0);
+
+  const setPull = (distance: number) => {
+    pullDistanceRef.current = distance;
+    setPullDistance(distance);
+  };
 
   const handleTouchStart = useCallback(
     (e: React.TouchEvent) => {
-      if (!enabled || isRefreshing) return;
-      const container = containerRef.current;
-      if (!container || container.scrollTop > 0) return;
+      if (!enabled || isRefreshing || e.touches.length > 1) return;
+      const scroller = findScrollContainer(containerRef.current);
+      if (scroller && scroller.scrollTop > 0) return;
 
+      scrollContainerRef.current = scroller;
       startY.current = e.touches[0].clientY;
+      startX.current = e.touches[0].clientX;
       isPulling.current = true;
     },
     [enabled, isRefreshing]
@@ -52,14 +75,35 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
   const handleTouchMove = useCallback(
     (e: React.TouchEvent) => {
       if (!isPulling.current || !enabled || isRefreshing) return;
+      if (e.touches.length > 1) {
+        isPulling.current = false;
+        setPull(0);
+        return;
+      }
 
-      const currentY = e.touches[0].clientY;
-      const diff = currentY - startY.current;
+      const scroller = scrollContainerRef.current;
+      if (scroller && scroller.scrollTop > 0) {
+        isPulling.current = false;
+        setPull(0);
+        return;
+      }
 
-      if (diff > 0) {
+      const diffY = e.touches[0].clientY - startY.current;
+      const diffX = e.touches[0].clientX - startX.current;
+
+      // Cancel pull when the gesture is predominantly horizontal so tab swipes win cleanly.
+      if (Math.abs(diffX) > Math.abs(diffY) && Math.abs(diffX) > 10) {
+        isPulling.current = false;
+        setPull(0);
+        return;
+      }
+
+      if (diffY > 0) {
         // Apply diminishing returns for overscroll feel
-        const dampened = Math.min(diff * 0.5, threshold * 1.5);
-        setPullDistance(dampened);
+        const dampened = Math.min(diffY * 0.5, threshold * 1.5);
+        setPull(dampened);
+      } else if (pullDistanceRef.current > 0) {
+        setPull(0);
       }
     },
     [enabled, isRefreshing, threshold]
@@ -68,10 +112,11 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
   const handleTouchEnd = useCallback(async () => {
     if (!isPulling.current) return;
     isPulling.current = false;
+    const distance = pullDistanceRef.current;
 
-    if (pullDistance >= threshold && !isRefreshing) {
+    if (distance >= threshold && !isRefreshing) {
       setIsRefreshing(true);
-      setPullDistance(threshold * 0.6); // Hold at spinner position
+      setPull(threshold * 0.6); // Hold at spinner position
 
       try {
         await onRefresh();
@@ -82,8 +127,8 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
       setIsRefreshing(false);
     }
 
-    setPullDistance(0);
-  }, [pullDistance, threshold, isRefreshing, onRefresh]);
+    setPull(0);
+  }, [threshold, isRefreshing, onRefresh]);
 
   const showIndicator = pullDistance > 10 || isRefreshing;
   const progress = Math.min(pullDistance / threshold, 1);
@@ -95,6 +140,7 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
       className={`relative ${className}`}
     >
       {/* Pull indicator */}
@@ -108,12 +154,11 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
             scale: isTriggered || isRefreshing ? 1 : 0.5 + progress * 0.5,
           }}
         >
-          <div className={`w-9 h-9 rounded-full bg-solid shadow-[var(--elev-sm)] border border-line-strong flex items-center justify-center ${isRefreshing || isTriggered ? 'ptr-spinner' : ''}`}>
+          <div className={`w-9 h-9 rounded-full bg-solid shadow-[var(--elev-sm)] border border-line-strong flex items-center justify-center ${isRefreshing ? 'ptr-spinner' : ''}`}>
             <Icon
               name={isRefreshing ? 'refresh' : isTriggered ? 'check' : 'arrow_downward'}
-              className={`text-base transition-transform ${!isRefreshing ? `rotate-[${Math.min(progress * 180, 180)}deg]` : ''} ${
-                isTriggered ? 'text-money-in' : 'text-primary'
-              }`}
+              style={!isRefreshing && !isTriggered ? { transform: `rotate(${Math.min(progress * 180, 180)}deg)` } : undefined}
+              className={`text-base transition-transform ${isTriggered ? 'text-money-in' : 'text-primary'}`}
             />
           </div>
         </motion.div>

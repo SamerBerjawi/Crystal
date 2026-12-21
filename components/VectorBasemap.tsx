@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useMap } from 'react-leaflet';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import '@maplibre/maplibre-gl-leaflet';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { BASEMAP_ATTRIBUTION, RASTER_ATTRIBUTION, RASTER_TILES, loadBasemapStyle } from '../utils/mapStyle';

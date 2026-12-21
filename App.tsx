@@ -14,6 +14,9 @@ import { PrivacyContext } from './components/ui/Money';
 import { ReviewProvider } from './contexts/ReviewContext';
 import { applyAppFont } from './hooks/useFont';
 import { pageRegistry, useAppRouter } from './hooks/useAppRouter';
+import { pageTitleForRoute } from './utils/navigation';
+import { updateAppBadge } from './utils/pwa';
+import StandaloneBankCallback from './components/StandaloneBankCallback';
 import { hasMaterialData, readLocalDevSnapshot, useFinancialPersistence } from './hooks/useFinancialPersistence';
 import { PERSISTED_SLICE_KEYS, type PersistedSliceKey } from './utils/sliceRegistry';
 import { useDomainCrudHandlers } from './hooks/useDomainCrudHandlers';
@@ -1117,19 +1120,51 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const root = document.documentElement;
-    const isDark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    root.classList.toggle('dark', isDark);
+    const mql = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    const syncTheme = () => {
+      const isDark = theme === 'dark' || (theme === 'system' && Boolean(mql?.matches));
+      root.classList.toggle('dark', isDark);
+      const metaThemeColor = document.getElementById('theme-color-meta');
+      if (metaThemeColor) {
+        const canvas = getComputedStyle(root).getPropertyValue('--canvas').trim();
+        metaThemeColor.setAttribute('content', canvas || (isDark ? '#100F0C' : '#EBE8E1'));
+      }
+    };
     safeLocalStorage.setItem('theme', theme);
-
-    const metaThemeColor = document.getElementById('theme-color-meta');
-    if (metaThemeColor) {
-      const canvas = getComputedStyle(root).getPropertyValue('--canvas').trim();
-      metaThemeColor.setAttribute('content', canvas || (isDark ? '#100F0C' : '#EBE8E1'));
+    syncTheme();
+    if (theme === 'system' && mql) {
+      mql.addEventListener('change', syncTheme);
+      return () => mql.removeEventListener('change', syncTheme);
     }
   }, [theme]);
 
   const viewingAccount = useMemo(() => accounts.find(a => a.id === viewingAccountId), [accounts, viewingAccountId]);
   const viewingHolding = useMemo(() => holdingsOverview.holdings.find(h => h.symbol === viewingHoldingSymbol), [holdingsOverview, viewingHoldingSymbol]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (!isAuthenticated && !isDemoMode && !isLocked) {
+      document.title = 'Sign in — Crystal';
+      return;
+    }
+    document.title = pageTitleForRoute(currentPage, {
+      accountName: viewingAccount?.name,
+      holdingSymbol: viewingHolding?.symbol,
+      isLocked,
+    });
+  }, [currentPage, isAuthenticated, isDemoMode, isLocked, viewingAccount?.name, viewingHolding?.symbol]);
+
+  useEffect(() => {
+    if ((!isAuthenticated && !isDemoMode) || isLocked || !isDataLoaded || typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('action') === 'new-transaction') {
+      url.searchParams.delete('action');
+      try {
+        window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+      } catch { /* ignore history errors */ }
+      setIsQuickAddTxModalOpen(true);
+    }
+  }, [isAuthenticated, isDataLoaded, isDemoMode, isLocked]);
   const cashAccounts = useMemo(() => accounts.filter(a => a.type === 'Checking' || a.type === 'Savings'), [accounts]);
 
   const dismissedBillNotifications = useMemo(() => preferences.dismissedBillNotifications ?? [], [preferences.dismissedBillNotifications]);
@@ -1364,10 +1399,16 @@ const App: React.FC = () => {
         setIsCommandCenterOpen(false);
         setIsAssistantOpen(prev => !prev);
       }
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        setIsShortcutsModalOpen(false);
+        setIsCommandCenterOpen(false);
+        setCurrentPage('Preferences');
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAuthenticated, isDataLoaded, isDemoMode, isLocked]);
+  }, [isAuthenticated, isDataLoaded, isDemoMode, isLocked, setCurrentPage]);
 
   const preferencesContextValue = useMemo(() => ({ preferences, setPreferences }), [preferences]);
   const accountsContextValue = useMemo(() => ({ accounts, accountOrder, setAccountOrder, saveAccount: handleSaveAccount }), [accounts, accountOrder, setAccountOrder, handleSaveAccount]);
@@ -1420,6 +1461,12 @@ const App: React.FC = () => {
     () => transactions.filter(isUnreviewedSync).length,
     [transactions],
   );
+  const totalBadgeCount = (!isAuthenticated || isLocked || isDemoMode) ? 0 : (notificationCount + smartAlerts.length + newlySyncedCount);
+
+  useEffect(() => {
+    updateAppBadge(totalBadgeCount);
+    return () => { updateAppBadge(0); };
+  }, [totalBadgeCount]);
 
   if (isLocked && user) {
     return (
@@ -1435,6 +1482,25 @@ const App: React.FC = () => {
   if (isAuthLoading || !isDataLoaded) return <div role="status" aria-label="Loading Crystal" className="flex min-h-screen items-center justify-center bg-canvas text-primary"><Spinner className="size-10" /></div>;
 
   if (!isAuthenticated && !isDemoMode) {
+    if (typeof window !== 'undefined' && window.location.pathname === '/enable-banking/callback') {
+      const cbParams = new URLSearchParams(window.location.search);
+      const cbHash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const hasOAuthParams = Boolean(
+        cbParams.get('code') || cbParams.get('state') || cbParams.get('error') ||
+        cbHash.get('code') || cbHash.get('state') || cbHash.get('error')
+      );
+      if (hasOAuthParams) {
+        return (
+          <StandaloneBankCallback
+            onContinueToSignIn={() => {
+              setAuthError(null);
+              setAuthPage('signIn');
+              window.history.replaceState(null, '', '/');
+            }}
+          />
+        );
+      }
+    }
     return (
       <Suspense fallback={<PageLoader label="Preparing sign-in experience..." />}>
         {authPage === 'signIn' ? (
@@ -1531,7 +1597,7 @@ const App: React.FC = () => {
             </header>
             {!isPhone && <ToolRail {...shellProps} />}
             <main className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-touch focus:outline-none" id="main-content" tabIndex={-1} {...(isPhone ? pageSwipe : {})}>
-              <div className="mx-auto w-full max-w-[1488px] px-4 pb-[calc(96px+env(safe-area-inset-bottom,0px))] pt-4 md:pb-24 md:px-6 md:pt-6 lg:px-8 lg:pt-8">
+              <div className="mx-auto w-full max-w-[1488px] pb-[calc(96px+env(safe-area-inset-bottom,0px))] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] pt-4 md:pb-24 md:pl-[max(1.5rem,env(safe-area-inset-left,0px))] md:pr-[max(1.5rem,env(safe-area-inset-right,0px))] md:pt-6 lg:pl-[max(2rem,env(safe-area-inset-left,0px))] lg:pr-[max(2rem,env(safe-area-inset-right,0px))] lg:pt-8">
                 <ErrorBoundary resetKey={`${currentPage}|${viewingAccountId || ''}|${viewingHoldingSymbol || ''}`}>
                   {ratelessCurrencies.length > 0 && (
                     <Banner tone="attention" className="mb-4" actionLabel="Add a rate" onAction={() => setCurrentPage('Preferences')}>
