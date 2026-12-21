@@ -77,12 +77,15 @@ import Icon from '../ui/Icon';
 import { Popover } from '../ui/Overlays';
 import { MultiSelect, Select } from '../ui/Pickers';
 import {
-  AccountsSummary,
   KeyRatios,
-  NeedsYou,
-  NetWorthHero,
-  SafeToSpendWidget,
 } from '../ui/Summaries';
+import { OverviewNeedsYou, OverviewNetWorthHero } from './overview/OverviewHeroBand';
+import { SafeToSpendCard } from './overview/SafeToSpendCard';
+import { NetWorthHorizonCard } from './overview/NetWorthHorizonCard';
+import { AccountsVaultCard } from './overview/AccountsVaultCard';
+import { RecentActivityCard } from './overview/RecentActivityCard';
+import { CardsStageCard } from './overview/CardsStageCard';
+import type { OverviewInspectorKind } from './overview/OverviewInspectors';
 import { useWidgetBox } from '../ui/WidgetGrid';
 
 import { lazyWithRetry } from '../../utils/lazyWithRetry';
@@ -233,6 +236,8 @@ export interface BuildDashboardWidgetsParams {
   onRemoveWatchlist: (id: string) => void;
   onMoveWatchlist: (id: string, step: number) => void;
   onPinDefaultWatchlist: () => void;
+  onInspect: (kind: OverviewInspectorKind, cardId?: string) => void;
+  toCategoriseCount: number;
 }
 
 export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] => [
@@ -260,14 +265,14 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'What is left until your next income',
     defaultW: 2,
     defaultH: 3,
-    component: SafeToSpendWidget,
+    component: SafeToSpendCard,
     props: {
       data: p.safeToSpend,
       currency: p.preferredCurrency,
       toDisplay: p.eurToDisplay,
-      fromDisplay: p.displayToEur,
+      transactions: p.transactions,
       countUp: true,
-      onCushionChange: p.setCushion,
+      onInspect: () => p.onInspect('safeToSpend'),
     },
   },
   {
@@ -276,16 +281,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     icon: 'wallet-02',
     description: 'Your biggest accounts',
     defaultW: 2,
-    defaultH: 4,
-    component: AccountsSummary,
+    defaultH: 3,
+    component: AccountsVaultCard,
     props: {
       accounts: p.accounts,
-      transactions: p.transactions,
-      conversionRates: p.conversionRates,
       toDisplay: p.toPreferred,
       currency: p.preferredCurrency,
-      onOpen: p.onOpenAccount,
-      onAll: () => p.setCurrentPage('Accounts'),
+      onInspect: () => p.onInspect('accounts'),
     },
   },
   {
@@ -358,14 +360,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Every card in a deck: tap one to see its spend or credit used',
     defaultW: 6,
     defaultH: 3,
-    component: CardsStackWidget,
+    component: CardsStageCard,
     props: {
       accounts: p.accounts,
       transactions: p.transactions,
       currency: p.preferredCurrency,
       toDisplay: p.toPreferred,
-      onOpen: p.onOpenAccount,
-      onAll: () => p.setCurrentPage('Accounts', 'cards'),
+      onInspect: (cardId?: string) => p.onInspect('cards', cardId),
     },
   },
   {
@@ -432,17 +433,17 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     icon: 'chart-line-data-01',
     description: 'How your net worth has changed',
     defaultW: 12,
-    defaultH: 2,
-    component: NetWorthChart,
+    defaultH: 3,
+    component: NetWorthHorizonCard,
     props: {
       data: p.netWorthData,
-      lineColor: p.netWorthTrendColor,
+      currency: p.preferredCurrency,
       showForecast: p.showForecast,
       showGoals: p.showGoals,
       goals: p.financialGoals.filter(
         g => g.date && (!g.paymentAccountId || p.selectedAccountIds.includes(g.paymentAccountId))
       ),
-      lifeEvents: p.lifeEvents,
+      onInspect: () => p.onInspect('netWorth'),
     },
   },
   {
@@ -471,12 +472,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Latest transactions',
     defaultW: 12,
     defaultH: 3,
-    component: TransactionList,
+    component: RecentActivityCard,
     props: {
       transactions: p.recentTransactions,
-      allCategories: p.allCategories,
-      onTransactionClick: p.handleTransactionClick,
-      maxItems: 15,
+      accounts: p.accounts,
+      toCategoriseCount: p.toCategoriseCount,
+      currency: p.preferredCurrency,
+      onInspect: () => p.onInspect('activity'),
     },
   },
   {
@@ -819,6 +821,7 @@ export const DashboardSummarySection: React.FC<{
   toCategorise: number;
   billsDue: number;
   tasksDue: number;
+  onInspect: (kind: OverviewInspectorKind) => void;
 }> = ({
   firstName,
   priorityItems,
@@ -835,11 +838,9 @@ export const DashboardSummarySection: React.FC<{
   setCurrentPage,
   openMatches,
   openReview,
-  totalPendingMatchesCount,
   transferCount,
   billCount,
   likelyCount,
-  dismissAllMatches,
   confirmLikelyMatches,
   netWorthDisplay,
   netWorthChangeDisplay,
@@ -850,6 +851,7 @@ export const DashboardSummarySection: React.FC<{
   toCategorise,
   billsDue,
   tasksDue,
+  onInspect,
 }) => (
   <>
     <WelcomePriorityCenter
@@ -871,27 +873,13 @@ export const DashboardSummarySection: React.FC<{
         className="!mt-3"
       />
     )}
-
-    {totalPendingMatchesCount > 0 && (
-      <div className="!mt-3 md:!mt-4">
-        <UnifiedPendingMatcherCard
-          transferCount={transferCount}
-          billCount={billCount}
-          highConfidenceCount={likelyCount}
-          onReview={openMatches}
-          onDismissAll={dismissAllMatches}
-          onQuickReconcileHighConfidence={confirmLikelyMatches}
-        />
-      </div>
-    )}
-
     <div
-      className={`grid gap-6 max-md:gap-4 lg:grid-cols-3 ${
+      className={`grid gap-6 max-md:gap-4 lg:grid-cols-6 ${
         isFirstVisit ? 'crystal-stagger' : ''
       }`}
     >
-      <div className="lg:col-span-2">
-        <NetWorthHero
+      <div className="lg:col-span-4">
+        <OverviewNetWorthHero
           value={netWorthDisplay}
           change={netWorthChangeDisplay}
           period={periodLabel}
@@ -899,52 +887,43 @@ export const DashboardSummarySection: React.FC<{
           debts={debtsDisplay}
           currency={preferredCurrency}
           countUp
-          onOpen={() => setCurrentPage('Accounts')}
+          onInspect={() => onInspect('wealth')}
         />
       </div>
-      <NeedsYou
-        items={[
-          { id: 'categorise', label: 'To categorise', count: toCategorise, onOpen: openReview },
-          {
-            id: 'transfers',
-            label: 'Transfers to match',
-            count: transferCount,
-            onOpen: () => openMatches('transfer'),
-          },
-          {
-            id: 'bill-matches',
-            label: 'Bills to match',
-            count: billCount,
-            onOpen: () => openMatches('bill'),
-          },
-          {
-            id: 'bills',
-            label: 'Bills due soon',
-            count: billsDue,
-            onOpen: () => setCurrentPage('Schedule & Bills'),
-          },
-          {
-            id: 'tasks',
-            label: 'Tasks due',
-            count: tasksDue,
-            onOpen: () => setCurrentPage('Tasks'),
-          },
-        ]}
-        footer={
-          totalPendingMatchesCount > 0 && (
-            <>
-              {likelyCount > 0 && (
-                <Button size="sm" variant="soft" onPress={confirmLikelyMatches}>
-                  Confirm {likelyCount} likely
-                </Button>
-              )}
-              <Button size="sm" variant="ghost" onPress={() => openMatches('all')}>
-                Review matches
-              </Button>
-            </>
-          )
-        }
-      />
+      <div className="lg:col-span-2">
+        <OverviewNeedsYou
+          items={[
+            { id: 'categorise', label: 'To categorise', count: toCategorise, onOpen: openReview },
+            {
+              id: 'transfers',
+              label: 'Transfers to match',
+              count: transferCount,
+              onOpen: () => openMatches('transfer'),
+            },
+            {
+              id: 'bill-matches',
+              label: 'Bills to match',
+              count: billCount,
+              onOpen: () => openMatches('bill'),
+            },
+            {
+              id: 'bills',
+              label: 'Bills due soon',
+              count: billsDue,
+              onOpen: () => setCurrentPage('Schedule & Bills'),
+            },
+            {
+              id: 'tasks',
+              label: 'Tasks due',
+              count: tasksDue,
+              onOpen: () => setCurrentPage('Tasks'),
+            },
+          ]}
+          likelyCount={likelyCount}
+          onConfirmLikely={likelyCount > 0 ? confirmLikelyMatches : undefined}
+          onInspect={() => onInspect('triage')}
+        />
+      </div>
     </div>
   </>
 );

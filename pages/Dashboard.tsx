@@ -81,6 +81,7 @@ import {
 } from '../utils/dashboardModel';
 import { countsIn } from '../utils/accountScope';
 import { DashboardFilterToolbar, DashboardSummarySection, buildDashboardWidgets } from '../components/dashboard/DashboardWidgets';
+import { OverviewInspectors, type OverviewInspectorKind } from '../components/dashboard/overview/OverviewInspectors';
 
 interface DashboardProps {
   user: User;
@@ -204,6 +205,10 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const [isPhoneEditOpen, setPhoneEditOpen] = useState(false);
   const [isMatchesModalOpen, setMatchesModalOpen] = useState(false);
   const [matchesModalFilter, setMatchesModalFilter] = useState<'all' | 'transfer' | 'bill'>('all');
+  const [inspector, setInspector] = useState<{ kind: OverviewInspectorKind; cardId?: string } | null>(null);
+  const handleInspect = useCallback((kind: OverviewInspectorKind, cardId?: string) => {
+    setInspector({ kind, cardId });
+  }, []);
 
   const review = useReview();
   const allCategories = useMemo(() => [...incomeCategories, ...expenseCategories], [incomeCategories, expenseCategories]);
@@ -323,6 +328,12 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     setDetailModalOpen(false);
     deleteTransactions(ids);
   }, [deleteTransactions]);
+
+  const handleQuickCategorize = useCallback((tx: DisplayTransaction, categoryName: string) => {
+    const original = transactions.find(t => t.id === tx.id);
+    if (!original) return;
+    saveTransaction([{ ...original, category: categoryName }], []);
+  }, [transactions, saveTransaction]);
 
   const { filteredTransactions, income, expenses } = useMemo(() => {
     return computePeriodAggregate({ duration, analyticsTransactions: economicTransactions, analyticsSelectedAccountIds, transferLookup, excludeTransfersFromAnalytics: preferences.excludeTransfersFromAnalytics });
@@ -480,6 +491,12 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const periodLabel = (DURATION_OPTIONS.find(option => option.value === duration)?.label ?? 'this period').toLowerCase();
 
+  const isSummaryTab = activeTab === 'summary';
+  const toCategorise = useMemo(() => {
+    if (!isSummaryTab) return 0;
+    return analyticsTransactions.filter(tx => isUncategorised(tx) && analyticsSelectedAccountIds.includes(tx.accountId)).length;
+  }, [isSummaryTab, analyticsTransactions, analyticsSelectedAccountIds]);
+
   const needsHealth = activeTab === 'wealth' || activeWidgetIds.has('financialHealth');
   const financialHealth = useMemo(() => {
     if (!needsHealth) return EMPTY_HEALTH;
@@ -627,8 +644,10 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       onRemoveWatchlist: removeWatchlistItem,
       onMoveWatchlist: moveWatchlistItem,
       onPinDefaultWatchlist: pinDefaultWatchlist,
+      onInspect: handleInspect,
+      toCategoriseCount: toCategorise,
     });
-  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview, investmentSnapshot, spendingActivity, goalsOverview, opportunities, watchlistEntries, watchlistOptions, addWatchlistItem, removeWatchlistItem, moveWatchlistItem, pinDefaultWatchlist, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions]);
+  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview, investmentSnapshot, spendingActivity, goalsOverview, opportunities, watchlistEntries, watchlistOptions, addWatchlistItem, removeWatchlistItem, moveWatchlistItem, pinDefaultWatchlist, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions, handleInspect, toCategorise]);
 
   const saveLayout = useCallback((next: WidgetConfig[]) => {
     setPreferences(prev => ({ ...prev, dashboardLayouts: { ...(prev.dashboardLayouts || {}), [layoutKey]: sortPinnedFirst(next) } }));
@@ -710,7 +729,6 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     });
   }, [layout, allWidgets]);
 
-  const isSummaryTab = activeTab === 'summary';
   const dedupedTransferSuggestions = useMemo(() => {
     if (!isSummaryTab) return [];
     return selectedAccountIds.length === 0 ? review.transfers : review.transfers.filter(s => selectedAccountIds.includes(s.expenseTx.accountId) || selectedAccountIds.includes(s.incomeTx.accountId));
@@ -723,10 +741,6 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const totalPendingMatchesCount = dedupedTransferSuggestions.length + dedupedBillSuggestions.length;
   const { notificationCount: billsDue } = useBillNotifications({ recurringTransactions, billsAndPayments, dismissedIds: usePreferencesSelector(p => p.dismissedBillNotifications) ?? EMPTY_IDS });
-  const toCategorise = useMemo(() => {
-    if (!isSummaryTab) return 0;
-    return analyticsTransactions.filter(tx => isUncategorised(tx) && analyticsSelectedAccountIds.includes(tx.accountId)).length;
-  }, [isSummaryTab, analyticsTransactions, analyticsSelectedAccountIds]);
 
   const tasksDue = useMemo(() => {
     if (!isSummaryTab) return 0;
@@ -872,6 +886,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       title: meta.title,
       defaultSpan: meta.span,
       rows: entry.h ?? meta.rows,
+      headless: meta.headless,
       render: size => (
         <WidgetErrorBoundary widgetTitle={meta.title}>
           <Suspense fallback={<Skeleton variant="card" />}>
@@ -947,6 +962,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
           toCategorise={toCategorise}
           billsDue={billsDue}
           tasksDue={tasksDue}
+          onInspect={handleInspect}
         />
       )}
 
@@ -996,7 +1012,15 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
             const entry = layout.find(w => w.id === item.id);
             const collapsed = Boolean(entry?.collapsed);
             const pinned = Boolean(entry?.pinned);
-            const height = collapsed ? undefined : OVERVIEW_WIDGETS[item.id].phoneHeight;
+            const meta = OVERVIEW_WIDGETS[item.id];
+            const height = collapsed ? undefined : meta.phoneHeight;
+            if (meta.headless && !collapsed) {
+              return (
+                <section key={item.id} aria-label={item.title} className="overflow-hidden rounded-[30px]" style={height ? { height } : undefined}>
+                  <WidgetBody size="m" className="w-full">{item.render('m')}</WidgetBody>
+                </section>
+              );
+            }
             return (
               <section key={item.id} aria-label={item.title} className="flex flex-col overflow-hidden rounded-[var(--radius-xl)] surface-card p-5" style={{ height }}>
                 <div className={`flex shrink-0 items-center gap-2 ${collapsed ? '' : 'mb-3'}`}>
@@ -1107,6 +1131,54 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       <LifeEventsDialog isOpen={isLifeEventsOpen} onClose={() => setLifeEventsOpen(false)} events={lifeEvents} onSave={saveLifeEvent} onDelete={deleteLifeEvent} today={toLocalISOString(new Date())} />
 
       <PendingMatchesModal isOpen={isMatchesModalOpen} onClose={() => setMatchesModalOpen(false)} initialFilter={matchesModalFilter} previewLikely={matchesPreviewLikely} onOpenFullQueue={openReview} />
+
+      <OverviewInspectors
+        active={inspector}
+        onClose={() => setInspector(null)}
+        currency={preferredCurrency}
+        accounts={accounts}
+        transactions={transactions}
+        recentTransactions={recentTransactions}
+        conversionRates={conversionRates}
+        toDisplay={toPreferred}
+        eurToDisplay={eurToDisplay}
+        displayToEur={displayToEur}
+        onOpenAccount={onOpenAccount}
+        setCurrentPage={setCurrentPage}
+        onAddTransaction={() => handleOpenTransactionModal()}
+        onTransactionClick={handleTransactionClick}
+        onQuickCategorize={handleQuickCategorize}
+        expenseCategories={expenseCategories}
+        netWorthDisplay={eurToDisplay(netWorth)}
+        netWorthChangeDisplay={netWorthChange === null ? null : eurToDisplay(netWorthChange)}
+        periodLabel={periodLabel}
+        heroParts={heroParts}
+        debtsDisplay={eurToDisplay(Math.abs(totalDebt))}
+        needsYouItems={[
+          { id: 'categorise', label: 'To categorise', count: toCategorise, onOpen: openReview },
+          { id: 'transfers', label: 'Transfers to match', count: dedupedTransferSuggestions.length, onOpen: () => openMatches('transfer') },
+          { id: 'bill-matches', label: 'Bills to match', count: dedupedBillSuggestions.length, onOpen: () => openMatches('bill') },
+          { id: 'bills', label: 'Bills due soon', count: billsDue, onOpen: () => setCurrentPage('Schedule & Bills') },
+          { id: 'tasks', label: 'Tasks due', count: tasksDue, onOpen: () => setCurrentPage('Tasks') },
+        ]}
+        likelyCount={review.likelyCount}
+        onConfirmLikely={previewLikelyMatches}
+        safeToSpend={safeToSpend}
+        onCushionChange={setCushion}
+        netWorthData={netWorthData}
+        goals={financialGoals}
+        duration={duration}
+        setDuration={setDuration}
+        forecastDuration={forecastDuration}
+        setForecastDuration={setForecastDuration}
+        showForecast={showForecast}
+        setShowForecast={setShowForecast}
+        showGoals={showGoals}
+        setShowGoals={setShowGoals}
+        showLifeEvents={showLifeEvents}
+        setShowLifeEvents={setShowLifeEvents}
+        onManageLifeEvents={() => setLifeEventsOpen(true)}
+      />
     </div>
   );
 };

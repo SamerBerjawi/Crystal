@@ -32,17 +32,19 @@ export interface OverviewWidgetMeta {
   phoneHeight?: number;
   /** Optional heavy data dependencies computed only when mounted. */
   deps?: WidgetDataDep[];
+  /** Renders without WidgetGrid's forced card surface, padding, and title header. */
+  headless?: boolean;
 }
 
 export const OVERVIEW_WIDGETS: Record<string, OverviewWidgetMeta> = {
-  safeToSpend: { title: 'Safe to spend', tab: 'summary', purpose: 'Spendable cash until next income', icon: 'wallet', span: 2, rows: 3 },
+  safeToSpend: { title: 'Safe to spend', tab: 'summary', purpose: 'Spendable cash until next income', icon: 'wallet', span: 2, rows: 3, headless: true },
   forecastHorizon: { title: 'Forecast', tab: 'upcoming', purpose: 'Lowest projected balance per period', icon: 'fast_forward', span: 4, rows: 3, deps: ['forecast'] },
-  accountsSummary: { title: 'Accounts', tab: 'summary', purpose: 'Top accounts and current balances', icon: 'nav_accounts', span: 2, rows: 4 },
-  netWorthOverTime: { title: 'Net worth over time', tab: 'summary', purpose: 'Net worth history and projection', icon: 'trending_up', span: 4, rows: 4, phoneHeight: 320, deps: ['forecast'] },
+  accountsSummary: { title: 'Accounts', tab: 'summary', purpose: 'Top accounts and current balances', icon: 'nav_accounts', span: 2, rows: 3, headless: true },
+  netWorthOverTime: { title: 'Net worth over time', tab: 'summary', purpose: 'Net worth history and projection', icon: 'trending_up', span: 4, rows: 3, phoneHeight: 300, deps: ['forecast'], headless: true },
   todayWidget: { title: 'Today & upcoming', tab: 'upcoming', purpose: 'Due today and next two weeks', icon: 'calendar_check', span: 3, rows: 6 },
-  recentActivity: { title: 'Recent activity', tab: 'summary', purpose: 'Latest posted transactions', icon: 'rows', span: 4, rows: 6 },
+  recentActivity: { title: 'Recent activity', tab: 'summary', purpose: 'Latest posted transactions', icon: 'rows', span: 4, rows: 3, headless: true },
   outflowsByCategory: { title: 'Spending by category', tab: 'spending', purpose: 'Category spend vs budgets', icon: 'pie_chart', span: 3, rows: 4, phoneHeight: 400, deps: ['categoryOutflows'] },
-  cardsStack: { title: 'Cards', tab: 'summary', purpose: 'Card spend and credit utilization', icon: 'credit_card', span: 6, rows: 3 },
+  cardsStack: { title: 'Cards', tab: 'summary', purpose: 'Card spend and credit utilization', icon: 'credit_card', span: 6, rows: 3, headless: true },
   creditCardStatements: { title: 'Credit card statements', tab: 'upcoming', purpose: 'Last, current, and next statements', icon: 'credit_card', span: 6, rows: 3, deps: ['creditCards'] },
   financialOverview: { title: 'This period', tab: 'spending', purpose: 'Income, spending, and net saved', icon: 'Activity', span: 3, rows: 4 },
   overviewKpis: { title: 'Key ratios', tab: 'wealth', purpose: 'Liquidity, savings, debt, net flow', icon: 'scale', span: 6, rows: 3, deps: ['ratios'] },
@@ -90,7 +92,7 @@ const DEFAULT_PHONE_ORDER = ['safeToSpend', 'forecastHorizon', 'accountsSummary'
  */
 type TabDefault = string | [string, number, number];
 const TAB_DEFAULTS: Record<OverviewTab, TabDefault[]> = {
-  summary: [['safeToSpend', 2, 4], ['netWorthOverTime', 4, 4], ['financialSnapshot', 6, 3], ['opportunities', 6, 3], ['accountsSummary', 2, 4], ['recentActivity', 4, 4], ['financialTimeline', 6, 4], ['cardsStack', 6, 3], ['askCrystal', 6, 2]],
+  summary: [['safeToSpend', 2, 3], ['netWorthOverTime', 4, 3], ['financialSnapshot', 6, 3], ['opportunities', 6, 3], ['accountsSummary', 2, 3], ['recentActivity', 4, 3], ['financialTimeline', 6, 4], ['cardsStack', 6, 3], ['askCrystal', 6, 2]],
   upcoming: [['cashFlowSnapshot', 6, 3], ['upcomingEvents', 3, 4], ['calendarPreview', 3, 4], ['forecastHorizon', 3, 3], ['financialRunway', 3, 3], ['insights', 6, 2], 'creditCardStatements'],
   spending: [['spendingActivity', 6, 4], ['moneyFlow', 6, 5], ['financialOverview', 3, 4], ['merchantPareto', 3, 4], 'spendingCalendar', ['outflowsByCategory', 6, 4], 'cashflowSankey'],
   wealth: [['financialHealth', 6, 4], ['investmentSnapshot', 6, 4], ['goalsOverview', 6, 4], ['overviewKpis', 6, 3], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
