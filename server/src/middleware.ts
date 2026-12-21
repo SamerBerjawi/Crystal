@@ -2,7 +2,7 @@ import { Request as ExpressRequest, Response as ExpressResponse, NextFunction } 
 import { isOpenWhileLocked } from './lockRules';
 import jwt from 'jsonwebtoken';
 import { db } from './database';
-import { AUTH_COOKIE_NAME, JWT_SECRET } from './authConfig';
+import { AUTH_COOKIE_NAME, JWT_SECRET, SESSION_DURATION_MS, SESSION_MAX_DURATION_MS, SESSION_SLIDING, setAuthCookie } from './authConfig';
 
 export interface AuthRequest extends ExpressRequest {
     user?: { id: number; email: string; sessionId: string; isLocked?: boolean };
@@ -63,7 +63,7 @@ export const authenticateToken = async (req: AuthRequest, res: ExpressResponse, 
         }
 
         const sessionResult = await db.query(
-            `SELECT id, locked_at
+            `SELECT id, locked_at, created_at, expires_at
              FROM user_sessions
              WHERE id = $1
                AND user_id = $2
@@ -76,10 +76,34 @@ export const authenticateToken = async (req: AuthRequest, res: ExpressResponse, 
             return res.status(403).json({ message: 'Session expired or revoked.' });
         }
 
-        const isLocked = Boolean(sessionResult.rows[0].locked_at);
+        const sessionRow = sessionResult.rows[0];
+        const isLocked = Boolean(sessionRow.locked_at);
         // A locked session keeps its sign-in but can't read or change anything (D-107).
         if (isLocked && !isOpenWhileLocked(req.originalUrl)) {
             return res.status(423).json({ message: 'Crystal is locked.', isLocked: true });
+        }
+
+        // Slide active sessions forward once less than half the window remains, capped by SESSION_MAX_DURATION_MS.
+        if (SESSION_SLIDING && !isLocked) {
+            const nowMs = Date.now();
+            const currentExpiresMs = new Date(sessionRow.expires_at).getTime();
+            const createdAtMs = new Date(sessionRow.created_at).getTime();
+            if (Number.isFinite(currentExpiresMs) && Number.isFinite(createdAtMs) && currentExpiresMs - nowMs < SESSION_DURATION_MS / 2) {
+                const nextExpiresMs = Math.min(nowMs + SESSION_DURATION_MS, createdAtMs + SESSION_MAX_DURATION_MS);
+                if (nextExpiresMs > currentExpiresMs + 60_000) {
+                    const nextExpires = new Date(nextExpiresMs);
+                    await db.query(
+                        `UPDATE user_sessions SET expires_at = $1, last_seen_at = NOW() WHERE id = $2`,
+                        [nextExpires.toISOString(), payload.sid]
+                    );
+                    const refreshedToken = jwt.sign(
+                        { id: payload.id, email: payload.email, sid: payload.sid },
+                        JWT_SECRET,
+                        { expiresIn: Math.max(60, Math.floor((nextExpiresMs - nowMs) / 1000)) }
+                    );
+                    setAuthCookie(res, refreshedToken, nextExpires);
+                }
+            }
         }
 
         // last_seen_at is informational: refresh it at most every 5 minutes instead of on every request.

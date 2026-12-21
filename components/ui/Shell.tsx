@@ -7,6 +7,8 @@ import type { Page, Theme, User } from '../../types';
 import { HUBS, PHONE_BAR_HUBS, hubForPage } from '../../utils/navigation';
 import { setUrlTab, useUrlTab } from '../../hooks/useUrlTab';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
+import { useIsDark } from '../../hooks/useIsDark';
+import { useCanHover, usePointerCoarse } from '../../hooks/usePointerCoarse';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   SearchingIcon,
@@ -51,9 +53,6 @@ export interface ShellProps {
   syncStatus?: 'saved' | 'saving' | 'unsaved';
 }
 
-const isDarkNow = (theme: Theme) =>
-  theme === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : theme === 'dark';
-
 /** Keyboard users jump past the navigation straight to the page. */
 export const SkipLink: React.FC = () => (
   <a
@@ -77,11 +76,26 @@ const Avatar: React.FC<{ user: User; size?: number }> = ({ user, size = 36 }) =>
 /** Collapsible left sidebar with nested sub-page tree and collapsed hover flyout. */
 export const Sidebar: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'>> = ({ currentPage, setCurrentPage }) => {
   const [isCollapsed, setCollapsed] = useLocalStorage<boolean>('crystal-sidebar-collapsed', typeof window !== 'undefined' && window.innerWidth < 1024);
+  const canHover = useCanHover();
   const activeHub = hubForPage(currentPage);
   const urlTab = useUrlTab();
   const [openHubIds, setOpenHubIds] = useState<Record<string, boolean>>(() => ({ [activeHub.id]: true }));
   const [hoveredHubId, setHoveredHubId] = useState<string | null>(null);
   const hoverTimeoutRef = useRef<number | null>(null);
+
+  // Auto-collapse when resizing into a narrow tablet Split View / Stage Manager window.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(max-width: 1023px)');
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setCollapsed(true);
+        setHoveredHubId(null);
+      }
+    };
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [setCollapsed]);
 
   useEffect(() => {
     setOpenHubIds(prev => (prev[activeHub.id] ? prev : { ...prev, [activeHub.id]: true }));
@@ -173,7 +187,7 @@ export const Sidebar: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'
     <aside
       aria-label="Sidebar"
       className={cn(
-        'safe-top relative z-[var(--z-sticky)] flex h-dvh shrink-0 flex-col bg-black/[0.015] dark:bg-white/[0.02] transition-[width] duration-[var(--duration-base)] ease-[var(--ease-standard)]',
+        'safe-top safe-left relative z-[var(--z-sticky)] flex h-dvh shrink-0 flex-col bg-black/[0.015] dark:bg-white/[0.02] transition-[width] duration-[var(--duration-base)] ease-[var(--ease-standard)]',
         isCollapsed ? 'w-[76px]' : 'w-[252px]'
       )}
     >
@@ -191,10 +205,11 @@ export const Sidebar: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'
         type="button"
         onClick={() => setCollapsed(prev => !prev)}
         aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        className=" 
+        className="
           absolute -right-3.5 top-[22px] z-20 flex size-7 cursor-pointer items-center justify-center
           rounded-full border border-line bg-solid/90 backdrop-blur-md text-muted hover:text-ink shadow-xs
           transition-transform duration-[var(--duration-fast)] hover:scale-105 active:scale-95
+          pointer-coarse:before:absolute pointer-coarse:before:-inset-2 pointer-coarse:before:content-['']
         "
       >
         <Icon name={isCollapsed ? 'chevron_right' : 'chevron_left'} size={15} />
@@ -238,11 +253,11 @@ export const Sidebar: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'
               <li
                 key={hub.id}
                 className="relative"
-                onMouseEnter={() => isCollapsed && handleMouseEnterHub(hub.id)}
-                onMouseLeave={() => isCollapsed && handleMouseLeaveHub()}
-                onFocus={() => isCollapsed && handleMouseEnterHub(hub.id)}
+                onMouseEnter={() => isCollapsed && canHover && handleMouseEnterHub(hub.id)}
+                onMouseLeave={() => isCollapsed && canHover && handleMouseLeaveHub()}
+                onFocus={() => isCollapsed && canHover && handleMouseEnterHub(hub.id)}
                 onBlur={e => {
-                  if (isCollapsed && !e.currentTarget.contains(e.relatedTarget as Node)) {
+                  if (isCollapsed && canHover && !e.currentTarget.contains(e.relatedTarget as Node)) {
                     handleMouseLeaveHub();
                   }
                 }}
@@ -295,8 +310,8 @@ export const Sidebar: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'
                   </div>
                 )}
 
-                {/* Collapsed mode: floating label pill + submenu tree card on hover */}
-                {isCollapsed && isHovered && (
+                {/* Collapsed mode: floating label pill + submenu tree card on hover (hover-capable pointers only) */}
+                {isCollapsed && canHover && isHovered && (
                   <div
                     role={hasTabs ? 'region' : 'tooltip'}
                     aria-label={hasTabs ? `${hub.label} submenu` : hub.label}
@@ -420,7 +435,9 @@ export const usePageTabSwipe = (currentPage: Page, setCurrentPage: ShellProps['s
   return {
     onTouchStart: (e: React.TouchEvent) => {
       const t = e.touches[0];
-      start.current = { x: t.clientX, y: t.clientY, blocked: e.touches.length > 1 || ownsHorizontalSwipe(e.target) };
+      // Preserve iOS/iPadOS native edge-swipe back/forward history gestures.
+      const nearScreenEdge = t.clientX < 28 || t.clientX > window.innerWidth - 28;
+      start.current = { x: t.clientX, y: t.clientY, blocked: e.touches.length > 1 || nearScreenEdge || ownsHorizontalSwipe(e.target) };
     },
     onTouchEnd: (e: React.TouchEvent) => {
       const s0 = start.current;
@@ -564,16 +581,18 @@ export const ToolRail: React.FC<ShellProps> = ({
   onSearch,
   onCreate,
 }) => {
-  const isDark = isDarkNow(theme);
+  const isDark = useIsDark();
+  const isCoarsePointer = usePointerCoarse();
 
   return (
     <Dock
       direction="middle"
       role="toolbar"
       aria-label="Tools"
-      iconSize={36}
+      iconSize={isCoarsePointer ? 44 : 36}
       iconMagnification={48}
-      className="glass-float fixed bottom-[calc(16px+env(safe-area-inset-bottom,0px))] left-1/2 z-[var(--z-bar)] mt-0 max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-2xl"
+      disableMagnification={isCoarsePointer}
+      className="tool-rail-dock glass-float fixed bottom-[calc(16px+env(safe-area-inset-bottom,0px))] left-1/2 z-[var(--z-bar)] mt-0 max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-2xl"
     >
       <DockTool icon={SearchingIcon} label="Search (⌘K)" onPress={onSearch} />
       <DockTool icon={AddInvoiceIcon} label="Add transaction (N)" onPress={onCreate} />
@@ -654,7 +673,7 @@ export const ToolRail: React.FC<ShellProps> = ({
 
 /** Logo, Search, notifications and Create. Phones. */
 export const PhoneTopBar: React.FC<ShellProps> = ({ setCurrentPage, onSearch, onCreate, notifications }) => (
-  <div className="flex h-14 items-center justify-between gap-2 px-4">
+  <div className="flex h-14 items-center justify-between gap-2 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))]">
     <button type="button" onClick={() => { setCurrentPage('Dashboard', null); setUrlTab(null); }} aria-label="Crystal, go to Home" className="flex min-h-11 cursor-pointer items-center">
       <CrystalLogo showText={false} />
     </button>
@@ -672,7 +691,8 @@ const useKeyboardOpen = () => {
   useEffect(() => {
     const viewport = window.visualViewport;
     if (!viewport) return;
-    const check = () => setOpen(window.innerHeight - viewport.height > 150);
+    // Ignore pinch-zoom (scale > 1), which shrinks visualViewport.height without opening the keyboard.
+    const check = () => setOpen((viewport.scale ?? 1) <= 1.05 && window.innerHeight - viewport.height > 150);
     viewport.addEventListener('resize', check);
     return () => viewport.removeEventListener('resize', check);
   }, []);
@@ -690,7 +710,7 @@ export const PhoneBar: React.FC<ShellProps> = props => {
   const barHubs = HUBS.filter(hub => PHONE_BAR_HUBS.includes(hub.id));
   const moreHubs = HUBS.filter(hub => !PHONE_BAR_HUBS.includes(hub.id));
   const isMoreActive = moreHubs.includes(activeHub);
-  const isDark = isDarkNow(theme);
+  const isDark = useIsDark();
 
   const go = (page: Page) => {
     setCurrentPage(page, null);
@@ -701,7 +721,7 @@ export const PhoneBar: React.FC<ShellProps> = props => {
   return (
     <>
       {!isKeyboardOpen && (
-        <nav aria-label="Main" className="glass-float fixed inset-x-3 bottom-[calc(8px+env(safe-area-inset-bottom,0px))] z-[var(--z-bar)] flex gap-0.5 rounded-[var(--radius-2xl)] p-[7px]">
+        <nav aria-label="Main" className="glass-float fixed left-[max(0.75rem,env(safe-area-inset-left,0px))] right-[max(0.75rem,env(safe-area-inset-right,0px))] bottom-[calc(8px+env(safe-area-inset-bottom,0px))] z-[var(--z-bar)] flex gap-0.5 rounded-[var(--radius-2xl)] p-[7px]">
           {barHubs.map(hub => {
             const isActive = hub.id === activeHub.id;
             return (

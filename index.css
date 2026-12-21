@@ -209,6 +209,20 @@ img {
 
 /* ─── Phone and installed-app foundation ─── */
 .safe-top { padding-top: env(safe-area-inset-top, 0px); }
+.safe-left { padding-left: env(safe-area-inset-left, 0px); }
+.safe-right { padding-right: env(safe-area-inset-right, 0px); }
+.safe-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Give the bottom dock a bit more clearance in desktop standalone windows (e.g. macOS Add to Dock)
+   so hovering Crystal's ToolRail doesn't accidentally wake an auto-hidden macOS Dock. */
+@media (display-mode: standalone) and (pointer: fine) {
+  .tool-rail-dock {
+    bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+}
 
 .touch-feedback {
   -webkit-tap-highlight-color: transparent;

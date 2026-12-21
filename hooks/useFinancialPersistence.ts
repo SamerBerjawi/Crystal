@@ -588,38 +588,60 @@ export function useFinancialPersistence({
 
   useEffect(() => {
     if (!isAuthenticated || isDemoMode || typeof window === 'undefined') return;
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return;
+    let lastKeepaliveVersion = -1;
+
+    const flushDirtyKeepalive = (): 'clean' | 'flushed' | 'needs-prompt' => {
+      if (!isDataLoaded || baselinePendingRef.current || restoreInProgressRef.current) return 'clean';
       const currentData = latestDataRef.current;
       const dirtyKeys = getDirtyKeys(currentData);
-      if (dirtyKeys.length === 0) return;
+      if (dirtyKeys.length === 0) return 'clean';
       const isFullSave = allowEmptySaveRef.current || dirtyKeys.length >= PERSISTED_SLICE_KEYS.length;
-      if (isFullSave && !allowEmptySaveRef.current && !hasMaterialData(currentData)) return;
+      if (isFullSave && !allowEmptySaveRef.current && !hasMaterialData(currentData)) return 'clean';
 
-      // Prompt rather than silently dropping edits when offline, mid-save, or after a prior save error/conflict.
       if (
         (typeof navigator !== 'undefined' && navigator.onLine === false) ||
         saveInFlightRef.current ||
         lastSaveFailureRef.current !== null
       ) {
-        event.preventDefault();
-        event.returnValue = '';
-        return;
+        return 'needs-prompt';
       }
 
       const fullDirtyPayload: Partial<FinancialData> = {};
       for (const key of dirtyKeys) (fullDirtyPayload as any)[key] = currentData[key];
       const { payload } = buildSavePayload('partial', fullDirtyPayload, lastUpdatedAtRef.current, { useDeltas: true });
       const estimatedBytes = estimateSerializedBytes(payload);
-      if (estimatedBytes <= KEEPALIVE_MAX_BYTES) {
-        void postData(payload, { keepalive: true, suppressErrors: true });
-      } else {
+      if (estimatedBytes > KEEPALIVE_MAX_BYTES) return 'needs-prompt';
+
+      if (lastKeepaliveVersion === dirtyVersionRef.current) return 'flushed';
+      lastKeepaliveVersion = dirtyVersionRef.current;
+      void postData(payload, { keepalive: true, suppressErrors: true });
+      return 'flushed';
+    };
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      // Prompt rather than silently dropping edits when offline, mid-save, after a prior error, or above keepalive size limit.
+      if (flushDirtyKeepalive() === 'needs-prompt') {
         event.preventDefault();
         event.returnValue = '';
       }
     };
+
+    // iOS/iPadOS WebKit rarely fires `beforeunload` when switching apps or suspending a standalone PWA.
+    const handlePageHide = () => {
+      flushDirtyKeepalive();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushDirtyKeepalive();
+    };
+
     window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [isAuthenticated, isDataLoaded, isDemoMode, buildSavePayload, postData, getDirtyKeys, allowEmptySaveRef, baselinePendingRef, lastUpdatedAtRef, latestDataRef, restoreInProgressRef]);
 
   return {

@@ -14,6 +14,10 @@ import SegmentedControl from '../components/ui/SegmentedControl';
 import { cn } from '../lib/utils';
 import { ACCENTS, applyAccent, readAccent, type AccentId } from '../utils/accent';
 import { useIsDark } from '../hooks/useIsDark';
+import { toast } from 'sonner';
+import { Button } from '../components/ui/Actions';
+import { detectPwaPlatform, getInstallPrompt, isStandalonePwa, subscribeInstallPrompt, triggerInstallPrompt } from '../utils/pwa';
+import { checkForAppUpdate } from '../utils/pwaRegister';
 
 interface PreferencesProps {
   preferences: AppPreferences;
@@ -74,6 +78,71 @@ const AccentPicker: React.FC = () => {
         );
       })}
     </div>
+  );
+};
+
+const AppInstallSection: React.FC = () => {
+  const [isInstalled] = useState(() => isStandalonePwa());
+  const [platform] = useState(() => detectPwaPlatform());
+  const [hasInstallPrompt, setHasInstallPrompt] = useState(() => Boolean(getInstallPrompt()));
+  const [isCheckingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => subscribeInstallPrompt(() => {
+    setHasInstallPrompt(Boolean(getInstallPrompt()));
+  }), []);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForAppUpdate();
+      if (result === 'current') toast.success('Crystal is up to date');
+      else if (result === 'unavailable') toast.info('Update checks are available in the installed production app.');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstall = async () => {
+    const outcome = await triggerInstallPrompt();
+    if (outcome === 'accepted') toast.success('Installing Crystal…');
+  };
+
+  return (
+    <SettingsGroup id="preferences-app" title="App" description="Install Crystal on your device or check for updates.">
+      {isInstalled ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="type-body-strong text-ink">Running as an installed app</p>
+            <p className="type-caption mt-0.5 text-muted">Crystal checks for updates automatically in the background.</p>
+          </div>
+          <Button variant="secondary" isBusy={isCheckingUpdate} onPress={() => void handleCheckUpdate()}>
+            Check for updates
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="type-body-strong text-ink">Add Crystal to your device</p>
+            <p className="type-caption mt-0.5 text-muted">
+              {platform === 'ios' || platform === 'ipados'
+                ? 'Open in Safari, tap the Share button, then choose Add to Home Screen.'
+                : platform === 'macos-safari'
+                  ? 'In Safari’s menu bar, choose File → Add to Dock.'
+                  : hasInstallPrompt
+                    ? 'Install Crystal for a standalone window and quick launch.'
+                    : 'Use your browser’s Install or Add to Home Screen menu to install Crystal.'}
+            </p>
+          </div>
+          {hasInstallPrompt ? (
+            <Button variant="primary" onPress={() => void handleInstall()}>Install Crystal</Button>
+          ) : (
+            <Button variant="secondary" isBusy={isCheckingUpdate} onPress={() => void handleCheckUpdate()}>
+              Check for updates
+            </Button>
+          )}
+        </div>
+      )}
+    </SettingsGroup>
   );
 };
 
@@ -225,6 +294,8 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
           />
         </div>
       </SettingsGroup>
+
+      <AppInstallSection />
     </div>
   );
 };

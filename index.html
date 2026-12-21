@@ -7,15 +7,14 @@
   <title>Crystal - Personal Finance Dashboard</title>
   <meta name="description" content="Track your finances, budgets, investments and net worth — all in one beautiful dashboard." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="apple-touch-icon" href="/icon-maskable.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.json" />
   <meta name="theme-color" content="#EBE8E1" id="theme-color-meta" />
-  <!-- Apple PWA -->
+  <!-- Apple & installable PWA -->
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Crystal" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <style>
     :root {
       --light-card: rgba(255, 255, 255, 0.6);
@@ -235,6 +234,10 @@
         (!storedTheme && !prefersDark);
 
       document.documentElement.classList.toggle('dark', !shouldUseLight);
+      const initialThemeMeta = document.getElementById('theme-color-meta');
+      if (initialThemeMeta) {
+        initialThemeMeta.setAttribute('content', shouldUseLight ? '#EBE8E1' : '#100F0C');
+      }
 
       // Apply the accent preset before first paint, so a non-default accent does not flash green.
       const storedAccent = localStorage.getItem('accent');

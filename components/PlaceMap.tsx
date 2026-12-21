@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { MapContainer, Marker, useMap } from 'react-leaflet';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { useIsDark } from '../hooks/useIsDark';
 import { cn } from '../lib/utils';
 import { safeImageSrcAttr } from '../utils/safeImageUrl';

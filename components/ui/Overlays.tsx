@@ -196,7 +196,14 @@ export const ResponsiveOverlay: React.FC<ResponsiveOverlayProps> = ({ kind, isOp
             className="flex min-h-0 flex-1 flex-col outline-none"
           >
             {!hideHeader && (
-              <header className="flex shrink-0 items-start justify-between gap-4 px-6 pb-3 pt-5">
+              <header
+                className={cn(
+                  'flex shrink-0 items-start justify-between gap-4 px-6 pb-3 pt-5',
+                  (kind === 'side' || kind === 'full') && 'pt-[max(1.25rem,env(safe-area-inset-top,0px))]',
+                  kind === 'side' && 'pr-[max(1.5rem,env(safe-area-inset-right,0px))]',
+                  kind === 'full' && 'pl-[max(1.5rem,env(safe-area-inset-left,0px))] pr-[max(1.5rem,env(safe-area-inset-right,0px))]',
+                )}
+              >
                 <div className={cn('min-w-0', kind === 'full' && 'mx-auto w-full max-w-[960px]')}>
                   {title && <Heading slot="title" className="type-section-title text-ink">{title}</Heading>}
                   {description && <div className="type-body mt-1 text-muted">{description}</div>}
@@ -204,11 +211,26 @@ export const ResponsiveOverlay: React.FC<ResponsiveOverlayProps> = ({ kind, isOp
                 <IconButton icon="cancel-01" label="Close" onPress={requestClose} />
               </header>
             )}
-            <div className={cn("min-h-0 flex-1 overflow-y-auto overflow-x-hidden", contentPadding !== false && "px-6 pb-6")}>
+            <div
+              className={cn(
+                'min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-touch',
+                contentPadding !== false && 'px-6 pb-6',
+                contentPadding !== false && kind === 'side' && 'pr-[max(1.5rem,env(safe-area-inset-right,0px))]',
+                contentPadding !== false && kind === 'full' && 'pl-[max(1.5rem,env(safe-area-inset-left,0px))] pr-[max(1.5rem,env(safe-area-inset-right,0px))]',
+                contentPadding !== false && !footerContent && (kind === 'side' || kind === 'full') && 'pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]',
+              )}
+            >
               <div className={cn(kind === 'full' && 'mx-auto max-w-[960px]')}>{children}</div>
             </div>
             {footerContent && (
-              <footer className="shrink-0 border-t border-line px-6 py-4">
+              <footer
+                className={cn(
+                  'shrink-0 border-t border-line px-6 py-4',
+                  (kind === 'side' || kind === 'full') && 'pb-[max(1rem,env(safe-area-inset-bottom,0px))]',
+                  kind === 'side' && 'pr-[max(1.5rem,env(safe-area-inset-right,0px))]',
+                  kind === 'full' && 'pl-[max(1.5rem,env(safe-area-inset-left,0px))] pr-[max(1.5rem,env(safe-area-inset-right,0px))]',
+                )}
+              >
                 <div className={cn(kind === 'full' && 'mx-auto max-w-[960px]')}>{footerContent}</div>
               </footer>
             )}

@@ -26,7 +26,11 @@ const configuredSecret = resolveJwtSecret();
 
 export const JWT_SECRET = configuredSecret;
 export const AUTH_COOKIE_NAME = process.env.AUTH_COOKIE_NAME || 'crystal_session';
-export const SESSION_DURATION_MS = Number(process.env.SESSION_DURATION_MS || 1000 * 60 * 60 * 12);
+// 48-hour sliding window capped at 30 days so daily Home Screen / Dock PWA users stay signed in
+// while PIN lock and explicit revocation protect idle or shared devices.
+export const SESSION_DURATION_MS = Number(process.env.SESSION_DURATION_MS || 1000 * 60 * 60 * 48);
+export const SESSION_MAX_DURATION_MS = Number(process.env.SESSION_MAX_DURATION_MS || 1000 * 60 * 60 * 24 * 30);
+export const SESSION_SLIDING = process.env.SESSION_SLIDING !== 'false';
 export const PASSWORD_HASH_ROUNDS = Number(process.env.BCRYPT_ROUNDS || 12);
 
 const secureCookies = process.env.AUTH_COOKIE_SECURE !== undefined
