@@ -33,6 +33,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { cn } from '../lib/utils';
 import ForecastWaterfall from '../components/ForecastWaterfall';
+import { MerchantLogo } from '../components/EntityIcon';
 import AnnualPlannerPanel from '../components/AnnualPlannerPanel';
 import type { AnnualDraftIntention } from '../utils/annualPlanner';
 import {
@@ -40,8 +41,8 @@ import {
   type ChartGranularity,
 } from '../utils/forecastCommandModel';
 import {
-  accountingBridge, blockedContractualMoves, forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, hasAssumptions, horizonSummary, lowestPoints, nextIncomeAfter, previewSeriesEdit, recurrenceScopeCounts, rangeEnd, rangeFromDuration,
-  type Assumptions, type BufferSuggestion, type Bubble, type ForecastEvent, type ForecastRange,
+  accountingBridge, blockedContractualMoves, forecastScopeAccounts, projectionImpact, FORECAST_RANGES, NO_ASSUMPTIONS, mergeWarrantTaxBills, WEEKLY_AFTER_DAYS, biggestAhead, bufferSuggestions, drivers, isDerivedBill, forecastBubbles, forecastRateGaps, hasUnassignedForecastMovements, isForecastCashAccount, forecastFromData, horizonSummary, lowestPoints, nextIncomeAfter, previewSeriesEdit, recurrenceScopeCounts, rangeEnd, rangeFromDuration,
+  type BufferSuggestion, type Bubble, type Driver, type EventKind, type ForecastEvent, type ForecastRange,
 } from '../utils/forecastModel';
 import { addDays, iso, makeConverter, moveFuture, moveSeries, parseAmountInput, type Occurrence } from '../utils/scheduleModel';
 
@@ -60,6 +61,16 @@ const LINE_COLOURS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var
 const BUFFER_STEP = 100;
 
 const shortDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+const EVENT_KIND_LABEL: Record<EventKind, string> = {
+  recurring: 'Recurring',
+  bill: 'Bill',
+  loan: 'Loan',
+  card: 'Card',
+  property: 'Property',
+  goal: 'Goal',
+  ledger: 'Booked',
+};
 
 type Pending = { event: ForecastEvent; toDate: string };
 
@@ -87,7 +98,6 @@ const Forecasting: React.FC = () => {
   const [subview, setSubview] = useLocalStorage<'overview' | 'annual'>('crystal-forecast-subview', 'overview');
   const [granularity, setGranularity] = useLocalStorage<ChartGranularity>('crystal-forecast-granularity', 'daily');
   const [showCashOnly, setShowCashOnly] = useLocalStorage<boolean>('crystal-forecast-cash-only', false);
-  const [compareBaseline, setCompareBaseline] = useLocalStorage<boolean>('crystal-forecast-compare-baseline', false);
   const [draftIntentions, setDraftIntentions] = useLocalStorage<AnnualDraftIntention[]>('crystal-annual-draft-intentions', []);
   const [view, setView] = useState('chart');
   const [showGoals, setShowGoals] = useLocalStorage<boolean>('crystal-forecast-show-goals', true);
@@ -109,7 +119,6 @@ const Forecasting: React.FC = () => {
   const [formMode, setFormMode] = useState<'recurring' | 'one-time' | null>(null);
   const [formDate, setFormDate] = useState<string | undefined>();
   const [editingGoal, setEditingGoal] = useState<FinancialGoal | null>(null);
-  const [assumptions, setAssumptions] = useState<Assumptions>(NO_ASSUMPTIONS);
 
   const safeSubview: 'overview' | 'annual' = subview === 'annual' ? 'annual' : 'overview';
   const safeGranularity: ChartGranularity = granularity === 'weekly' || granularity === 'monthly' ? granularity : 'daily';
@@ -130,22 +139,13 @@ const Forecasting: React.FC = () => {
     [billsAndPayments, warrants, selectedAccounts, accounts]
   );
 
-  const baselineProjection = useMemo(() => {
+  const projection = useMemo(() => {
     return forecastFromData(
       { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
       selectedAccounts, financialGoals, activeGoalIds, today, end, convert, NO_ASSUMPTIONS,
       { goalOrder, globalCushion: cushion },
     );
   }, [recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, convert, goalOrder, cushion]);
-
-  const projection = useMemo(() => {
-    if (!hasAssumptions(assumptions)) return baselineProjection;
-    return forecastFromData(
-      { recurring: recurringTransactions, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
-      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
-      { goalOrder, globalCushion: cushion },
-    );
-  }, [assumptions, baselineProjection, recurringTransactions, recurringTransactionOverrides, allBills, invoices, expenseCategories, accounts, transactions, loanPaymentOverrides, today, end, selectedAccounts, financialGoals, activeGoalIds, convert, goalOrder, cushion]);
 
   const summary = useMemo(() => horizonSummary(projection, cushion), [projection, cushion]);
   const bridge = useMemo(() => accountingBridge(projection, selectedAccounts, undefined, convert), [projection, selectedAccounts, convert]);
@@ -213,33 +213,32 @@ const Forecasting: React.FC = () => {
     }));
   }, [splitAccounts, selectedAccounts, chartDays]);
 
-  const hasComparisonOverlay = hasAssumptions(assumptions);
-
   const chartBuckets = useMemo(() => {
     if (safeGranularity === 'daily') return undefined;
     return aggregateForecastBuckets(
       chartDays,
       safeGranularity,
       cushion,
-      compareBaseline && hasComparisonOverlay ? baselineProjection.days : undefined,
+      undefined,
       chartDays[0] ? round2((chartDays[0].cash ?? chartDays[0].total) - chartDays[0].net) : projection.start,
     );
-  }, [safeGranularity, chartDays, cushion, compareBaseline, hasComparisonOverlay, baselineProjection.days, projection.start]);
-
-  const dailyBaselineLine = useMemo(() => {
-    if (!compareBaseline || !hasComparisonOverlay || safeGranularity !== 'daily' || chartDays.length === 0) return undefined;
-    const baseByDate = new Map(baselineProjection.days.map(d => [d.date, showCashOnly ? (d.cash ?? d.total) : d.total]));
-    return {
-      label: 'Expected baseline',
-      values: chartDays.map(d => baseByDate.get(d.date) ?? (showCashOnly ? (d.cash ?? d.total) : d.total)),
-    };
-  }, [compareBaseline, hasComparisonOverlay, safeGranularity, chartDays, baselineProjection.days, showCashOnly]);
+  }, [safeGranularity, chartDays, cushion, projection.start]);
 
   const accountName = (id?: string) => accounts.find(account => account.id === id)?.name;
   const { saveSeriesEdit, reviewDialog } = useSeriesOverrideReview(iso(today), accountName);
   const dayOf = (date: string) => projection.days.find(day => day.date === date);
 
   const openDay = (date: string) => setPanel({ date, events: dayOf(date)?.events ?? [] });
+  const openMover = (mover: Driver) => {
+    if (mover.key === 'other') {
+      const topKeys = new Set(movers.filter(item => item.key !== 'other').map(item => item.key));
+      const events = projection.events.filter(event => Math.abs(event.amount) >= 0.005 && !topKeys.has(event.seriesKey));
+      if (events.length) setPanel({ date: events[0].date, events, title: 'Other movements' });
+      return;
+    }
+    const events = projection.events.filter(event => event.seriesKey === mover.key);
+    if (events.length) setPanel({ date: events[0].date, events, title: mover.label });
+  };
   const openBubble = (bubble: Bubble) => {
     const dates = new Set(bubble.events.map(event => event.date));
     setPanel({ date: bubble.date, events: bubble.events, title: dates.size > 1 ? `Week of ${shortDay(bubble.date)}` : undefined });
@@ -323,7 +322,7 @@ const Forecasting: React.FC = () => {
     const { toDate } = pendingMove;
     const run = (recurring: RecurringTransaction[], overrides = recurringTransactionOverrides) => projectionImpact(projection, forecastFromData(
       { recurring, overrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
-      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+      selectedAccounts, financialGoals, activeGoalIds, today, end, convert, NO_ASSUMPTIONS,
     ));
     const others = recurringTransactions.filter(rt => rt.id !== series.id);
     const existing = recurringTransactionOverrides.find(item => item.recurringTransactionId === occurrence.sourceId && item.originalDate === occurrence.originalDate);
@@ -428,22 +427,46 @@ const Forecasting: React.FC = () => {
   const hasBufferRisk = hasIncompleteCoverage || dipsBelow || hasIntradayRisk;
 
   const biggestCard = biggest.length > 0 && (
-  <section aria-label="Biggest ahead" className="surface-card rounded-[var(--radius-xl)] p-5">
-    <h2 className="type-card-title text-ink">Biggest ahead</h2>
-    <p className="type-caption text-muted">Open one to change its date.</p>
-    <ul className="mt-2 grid gap-x-8 md:grid-cols-2 [&>li]:border-b [&>li]:border-line">
-      {biggest.map(event => (
-        <li key={event.key}>
-          <button type="button" onClick={() => setPanel({ date: event.date, events: [event] })} className="flex min-h-12 w-full cursor-pointer items-center gap-3 py-1 text-left">
-            <span className="type-caption w-12 shrink-0 text-muted">{shortDay(event.date)}</span>
-            <span className="type-body min-w-0 flex-1 truncate text-ink">{event.description}</span>
-            <span className="type-figure-row shrink-0"><Amount value={event.amount} currency={getMainCurrency()} tone="flow" /></span>
-          </button>
-        </li>
-      ))}
-    </ul>
-  </section>
-);
+    <section aria-label="Biggest ahead" className="surface-card rounded-[var(--radius-xl)] p-5 max-md:p-4">
+      <h2 className="type-card-title text-ink">Biggest ahead</h2>
+      <p className="type-caption text-muted">Select an item to reschedule or inspect.</p>
+      <ul className="mt-3 grid gap-x-8 border-t border-line md:grid-cols-2">
+        {biggest.map(event => {
+          const acct = accountName(event.accountId);
+          return (
+            <li key={event.key} className="border-b border-line">
+              <button
+                type="button"
+                onClick={() => setPanel({ date: event.date, events: [event] })}
+                className="flex min-h-14 w-full cursor-pointer items-center gap-3 py-2 text-left transition-colors hover:bg-inset/40"
+              >
+                <MerchantLogo
+                  merchant={event.occurrence?.merchant || event.description}
+                  description={event.description}
+                  size={34}
+                  isTransfer={event.occurrence?.type === 'transfer'}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="type-body-strong truncate text-ink">{event.description}</span>
+                    <Badge tone="neutral" className="shrink-0">{EVENT_KIND_LABEL[event.kind]}</Badge>
+                  </div>
+                  <p className="type-caption mt-0.5 truncate text-muted">
+                    {shortDay(event.date)}{acct ? ` · ${acct}` : ''}
+                  </p>
+                </div>
+                <span className="type-figure-row shrink-0"><Amount value={event.amount} currency={getMainCurrency()} tone="flow" /></span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+
+  const globalLowValue = lows.length > 0 ? Math.min(...lows.map(low => low.value)) : null;
+  const globalLowIdx = globalLowValue !== null ? lows.findIndex(low => low.value === globalLowValue) : -1;
+
   const lowCard = lows.length > 0 && (
     <section aria-label="Low points" className="surface-card rounded-[var(--radius-xl)] p-5 max-md:p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -453,14 +476,17 @@ const Forecasting: React.FC = () => {
         </div>
         {dipsBelow && (
           <Badge tone="attention" icon="alert-02">
-            {summary.below.count} {summary.below.count === 1 ? 'dip' : 'dips'}
+            {summary.below.count} {summary.below.count === 1 ? 'day' : 'days'} below buffer
           </Badge>
         )}
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {lows.map(low => {
+        {lows.map((low, index) => {
           const isDeficit = low.value < 0;
           const isBelowCushion = !isDeficit && low.value < cushion;
+          const isLowest = index === globalLowIdx && (isDeficit || isBelowCushion || globalLowValue! < cushion);
+          const isGlobalMin = index === globalLowIdx;
+          const matchesEarlier = lows.slice(0, index).some(prev => prev.date === low.date && prev.value === low.value);
           const bufferDiff = round2(low.value - cushion);
 
           return (
@@ -468,11 +494,22 @@ const Forecasting: React.FC = () => {
               key={low.label}
               type="button"
               onClick={() => openDay(low.date)}
-              className="group flex flex-col justify-between rounded-[var(--radius-lg)] border border-line bg-inset/50 p-3.5 text-left transition-all hover:border-line-strong hover:bg-inset hover:shadow-xs cursor-pointer"
+              className={cn(
+                'group flex cursor-pointer flex-col justify-between rounded-[var(--radius-lg)] border p-3.5 text-left transition-all hover:shadow-xs',
+                isGlobalMin && !matchesEarlier
+                  ? 'border-money-out/60 bg-money-out/12 hover:border-money-out'
+                  : (isDeficit || isBelowCushion) && !matchesEarlier
+                    ? 'border-attention-text/50 bg-amber-soft/75 hover:border-attention-text'
+                    : 'border-line bg-inset/50 hover:border-line-strong hover:bg-inset',
+              )}
             >
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="type-caption font-semibold uppercase tracking-wider text-muted">{low.label}</span>
-                {isDeficit ? (
+                {matchesEarlier ? (
+                  <span className="type-caption text-muted">Same dip</span>
+                ) : isGlobalMin ? (
+                  <Badge tone="tomato">{isDeficit ? 'Deficit · Lowest' : 'Lowest'}</Badge>
+                ) : isDeficit ? (
                   <Badge tone="tomato">Deficit</Badge>
                 ) : isBelowCushion ? (
                   <Badge tone="attention">Below buffer</Badge>
@@ -481,7 +518,16 @@ const Forecasting: React.FC = () => {
                 )}
               </div>
               <div className="mt-3">
-                <span className={cn('type-figure-lg block', isDeficit ? 'font-bold text-money-out' : 'text-ink')}>
+                <span
+                  className={cn(
+                    'type-figure-lg block',
+                    isGlobalMin && !matchesEarlier
+                      ? 'font-bold text-money-out'
+                      : (isDeficit || isBelowCushion) && !matchesEarlier
+                        ? 'font-bold text-attention-text'
+                        : 'text-ink',
+                  )}
+                >
                   <Amount value={low.value} currency={getMainCurrency()} />
                 </span>
                 <p className="type-caption mt-1 flex flex-wrap items-center gap-1.5 text-muted">
@@ -490,7 +536,17 @@ const Forecasting: React.FC = () => {
                   {cushion > 0 && (
                     <>
                       <span>·</span>
-                      <span className={isDeficit || isBelowCushion ? 'font-medium text-attention-text' : 'text-muted'}>
+                      <span
+                        className={cn(
+                          isGlobalMin && !matchesEarlier
+                            ? 'font-medium text-money-out'
+                            : (isDeficit || isBelowCushion) && !matchesEarlier
+                              ? 'font-medium text-attention-text'
+                              : isLowest
+                                ? 'font-medium text-money-out'
+                                : 'text-muted',
+                        )}
+                      >
                         {bufferDiff >= 0
                           ? `+${formatCurrency(bufferDiff, getMainCurrency())}`
                           : `${formatCurrency(bufferDiff, getMainCurrency())}`}
@@ -506,96 +562,75 @@ const Forecasting: React.FC = () => {
     </section>
   );
 
-  const PRESET_ASSUMPTIONS = [
-    { label: 'High inflation', values: { incomeChange: 0, inflation: 5, marketReturn: 0 } },
-    { label: 'Growth', values: { incomeChange: 5, inflation: 2, marketReturn: 7 } },
-    { label: 'Downturn', values: { incomeChange: -10, inflation: 4, marketReturn: -5 } },
-  ];
-
-  const assumptionControls = (
-    <div className="w-72 max-w-full space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="type-body-strong text-ink">What-if stress overlay</span>
-        {hasAssumptions(assumptions) && (
-          <Button variant="ghost" size="sm" onPress={() => setAssumptions(NO_ASSUMPTIONS)}>Reset</Button>
-        )}
-      </div>
-      <p className="type-caption text-muted">Test how income changes, inflation, or market returns affect your horizon without touching your ledger.</p>
-
-      <div className="flex flex-wrap gap-1.5">
-        {PRESET_ASSUMPTIONS.map(preset => {
-          const isActive =
-            assumptions.incomeChange === preset.values.incomeChange &&
-            assumptions.inflation === preset.values.inflation &&
-            assumptions.marketReturn === preset.values.marketReturn && !assumptions.excludeConditionalIncome;
-          return (
-            <button
-              key={preset.label}
-              type="button"
-              onClick={() => setAssumptions(preset.values)}
-              className={cn(
-                'cursor-pointer rounded-full px-2.5 py-1 type-caption font-medium transition-colors',
-                isActive
-                  ? 'bg-pill text-on-pill'
-                  : 'bg-inset text-muted hover:bg-line/40 hover:text-ink'
-              )}
-            >
-              {preset.label}
-            </button>
-          );
-        })}
+  const maxMoverAbs = Math.max(1, ...movers.map(m => Math.abs(m.total)));
+  const topMoversCard = (
+    <section aria-label="Top movers" className="surface-card flex flex-col rounded-[var(--radius-xl)] p-5 max-md:p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="type-card-title text-ink">Top movers</h2>
+          <p className="type-caption text-muted">Largest series from today to {shortDay(iso(end))}</p>
+        </div>
+        <span className="type-caption tabular-nums text-muted">
+          Net <strong className="font-semibold text-ink"><Amount value={bridge.netCash} currency={getMainCurrency()} tone="flow" /></strong>
+        </span>
       </div>
 
-      <div className="grid grid-cols-3 gap-2">
-        <label className="block">
-          <span className="type-caption text-muted">Income</span>
-          <div className="relative mt-1 flex items-center">
-            <input
-              type="number"
-              step="1"
-              value={assumptions.incomeChange}
-              onChange={e => setAssumptions(prev => ({ ...prev, incomeChange: Number(e.target.value) || 0 }))}
-              className="h-9 w-full rounded-[var(--radius-md)] border border-line-strong bg-inset px-2.5 pr-6 text-sm text-ink tabular-nums transition-colors focus:border-pill focus:outline-hidden"
-            />
-            <span className="pointer-events-none absolute right-2 type-caption text-muted">%</span>
-          </div>
-        </label>
-        <label className="block">
-          <span className="type-caption text-muted">Inflation</span>
-          <div className="relative mt-1 flex items-center">
-            <input
-              type="number"
-              step="0.5"
-              value={assumptions.inflation}
-              onChange={e => setAssumptions(prev => ({ ...prev, inflation: Number(e.target.value) || 0 }))}
-              className="h-9 w-full rounded-[var(--radius-md)] border border-line-strong bg-inset px-2.5 pr-6 text-sm text-ink tabular-nums transition-colors focus:border-pill focus:outline-hidden"
-            />
-            <span className="pointer-events-none absolute right-2 type-caption text-muted">%</span>
-          </div>
-        </label>
-        <label className="block">
-          <span className="type-caption text-muted">Market</span>
-          <div className="relative mt-1 flex items-center">
-            <input
-              type="number"
-              step="0.5"
-              value={assumptions.marketReturn}
-              onChange={e => setAssumptions(prev => ({ ...prev, marketReturn: Number(e.target.value) || 0 }))}
-              className="h-9 w-full rounded-[var(--radius-md)] border border-line-strong bg-inset px-2.5 pr-6 text-sm text-ink tabular-nums transition-colors focus:border-pill focus:outline-hidden"
-            />
-            <span className="pointer-events-none absolute right-2 type-caption text-muted">%</span>
-          </div>
-        </label>
+      {movers.length === 0 ? (
+        <p className="type-caption mt-4 text-muted">No scheduled movements in this period.</p>
+      ) : (
+        <ul className="mt-4 flex-1 space-y-3">
+          {movers.map(mover => {
+            const pct = Math.max(3, Math.round((Math.abs(mover.total) / maxMoverAbs) * 100));
+            const isPositive = mover.total > 0;
+            const isFixed = mover.kind === 'loan' || mover.kind === 'card' || mover.kind === 'property' || mover.kind === 'goal';
+            const barColor = isPositive ? 'bg-money-in' : isFixed ? 'bg-[var(--chart-1)]' : 'bg-money-out/85';
+            return (
+              <li key={mover.key}>
+                <button
+                  type="button"
+                  onClick={() => openMover(mover)}
+                  className="group block w-full cursor-pointer rounded-[var(--radius-md)] p-1 -m-1 text-left transition-colors hover:bg-inset/40"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <MerchantLogo
+                        merchant={mover.key === 'other' ? undefined : mover.label}
+                        description={mover.label}
+                        size={24}
+                        fallbackIcon={mover.key === 'other' ? 'more-horizontal' : undefined}
+                      />
+                      <span className="type-body-strong truncate text-ink group-hover:text-primary">{mover.label}</span>
+                      {mover.count > 1 && (
+                        <span className="type-caption shrink-0 rounded-[var(--radius-sm)] border border-line bg-inset/60 px-1.5 py-0.5 tabular-nums text-muted">
+                          ×{mover.count}
+                        </span>
+                      )}
+                    </div>
+                    <span className="type-figure-row shrink-0">
+                      <Amount value={mover.total} currency={getMainCurrency()} tone="flow" />
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-inset">
+                    <div className={cn('h-full rounded-full transition-all duration-300', barColor)} style={{ width: `${pct}%` }} />
+                  </div>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+
+  const displayControls = (
+    <div className="w-60 max-w-full space-y-3">
+      <p className="type-caption text-muted">Customize what is drawn on the cash horizon chart.</p>
+      <div className="space-y-2.5">
+        <Switch isSelected={showHistory} onChange={setShowHistory}>Past 30 days</Switch>
+        <Switch isSelected={showGoals} onChange={setShowGoals}>Goal markers</Switch>
+        {bridge.valuation !== 0 && <Switch isSelected={showCashOnly} onChange={setShowCashOnly}>Cash only</Switch>}
+        {selectedAccounts.length > 1 && <Switch isSelected={splitAccounts} onChange={setSplitAccounts}>Split by account</Switch>}
       </div>
-      <Switch isSelected={!!assumptions.excludeConditionalIncome}
-        onChange={excludeConditionalIncome => setAssumptions(prev => ({ ...prev, excludeConditionalIncome }))}>
-        Exclude conditional income
-      </Switch>
-      <Switch isSelected={!!assumptions.creditedInterestOnly}
-        onChange={creditedInterestOnly => setAssumptions(prev => ({ ...prev, creditedInterestOnly }))}>
-        Credited interest only
-      </Switch>
-      <p className="type-caption text-muted">Omit daily savings APY accrual until interest is actually credited.</p>
     </div>
   );
 
@@ -667,24 +702,52 @@ const Forecasting: React.FC = () => {
         </div>
       </div>
 
-      {!!projection.pendingLedger?.length && (
-        <details className="surface-card mb-4 rounded-[var(--radius-xl)] px-5 py-3">
-          <summary className="type-body-strong cursor-pointer text-ink">
-            Pending bank transactions ({projection.pendingLedger.length})
-          </summary>
-          <p className="type-caption mt-2 text-muted">Authorizations are shown separately from cash and upcoming commitments.</p>
-          <ul className="mt-2 max-h-64 divide-y divide-line overflow-y-auto">
-            {projection.pendingLedger.map(tx => (
-              <li key={tx.id} className="flex items-center justify-between gap-3 py-2">
-                <div className="min-w-0">
-                  <p className="type-body-strong break-words text-ink">{tx.merchant || tx.description}</p>
-                  <p className="type-caption text-muted">{shortDay(tx.date.slice(0, 10))} · {accountName(tx.accountId)}</p>
-                </div>
-                <Amount value={tx.amount} currency={tx.currency} />
-              </li>
-            ))}
-          </ul>
-        </details>
+      {(!!projection.pendingLedger?.length || !!projection.overdueGoals?.length || !!projection.excludedGoals?.some(event => event.goalOccurrence?.override)) && (
+        <div className="space-y-3">
+          {!!projection.pendingLedger?.length && (
+            <details className="surface-card rounded-[var(--radius-xl)] px-5 py-3">
+              <summary className="type-body-strong cursor-pointer text-ink">
+                Pending bank transactions ({projection.pendingLedger.length})
+              </summary>
+              <p className="type-caption mt-2 text-muted">Authorizations are shown separately from cash and upcoming commitments.</p>
+              <ul className="mt-2 max-h-64 divide-y divide-line overflow-y-auto">
+                {projection.pendingLedger.map(tx => (
+                  <li key={tx.id} className="flex items-center justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <p className="type-body-strong break-words text-ink">{tx.merchant || tx.description}</p>
+                      <p className="type-caption text-muted">{shortDay(tx.date.slice(0, 10))} · {accountName(tx.accountId)}</p>
+                    </div>
+                    <Amount value={tx.amount} currency={tx.currency} />
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {!!projection.overdueGoals?.length && (
+            <details className="surface-card rounded-[var(--radius-xl)] px-5 py-3">
+              <summary className="type-body-strong cursor-pointer text-ink">
+                Overdue goals ({projection.overdueGoals.length})
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {projection.overdueGoals.map(event => (
+                  <Button key={event.key} size="sm" variant="ghost" onPress={() => setDetailEvent(event)}>{event.description}</Button>
+                ))}
+              </div>
+            </details>
+          )}
+          {!!projection.excludedGoals?.some(event => event.goalOccurrence?.override) && (
+            <details className="surface-card rounded-[var(--radius-xl)] px-5 py-3">
+              <summary className="type-body-strong cursor-pointer text-ink">
+                Excluded goal occurrences ({projection.excludedGoals.filter(event => event.goalOccurrence?.override).length})
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {projection.excludedGoals.filter(event => event.goalOccurrence?.override).map(event => (
+                  <Button key={event.key} size="sm" variant="ghost" onPress={() => setDetailEvent(event)}>{event.description}</Button>
+                ))}
+              </div>
+            </details>
+          )}
+        </div>
       )}
 
       {!hasAccounts ? (
@@ -706,7 +769,7 @@ const Forecasting: React.FC = () => {
           tripSettings={preferences.trips}
           goalOrder={goalOrder}
           globalCushion={cushion}
-          assumptions={assumptions}
+          assumptions={NO_ASSUMPTIONS}
           modeLabel="Expected"
           convert={convert}
           today={today}
@@ -763,10 +826,10 @@ const Forecasting: React.FC = () => {
           }}
         />
       ) : (
-        <div className="grid gap-6 max-md:gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-          <div className="min-w-0 space-y-6 max-md:space-y-4">
-            {showChart && (
-              <section aria-label="Cash horizon" className="surface-card rounded-[var(--radius-xl)] p-5 max-md:p-4">
+        <div className="space-y-6 max-md:space-y-4">
+          {showChart && (
+            <div className="grid gap-6 max-md:gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+              <section aria-label="Cash horizon" className="surface-card min-w-0 rounded-[var(--radius-xl)] p-5 max-md:p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                   <div className="min-w-0">
                     <h2 className="type-card-title text-ink">Cash horizon</h2>
@@ -776,27 +839,22 @@ const Forecasting: React.FC = () => {
                         : isPhone ? 'Select a row below to change a date.' : isWeekly ? 'Bubbles are grouped by week on this range. Choose 90 days or fewer to drag them.' : 'Drag a bill to another day. Loans, cards and goals are fixed.'}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <SegmentedControl
                       items={CHART_GRANULARITIES}
                       activeId={safeGranularity}
                       onChange={id => setGranularity(id as ChartGranularity)}
                     />
-                    <Switch isSelected={showHistory} onChange={setShowHistory}>Past 30d</Switch>
-                    <Switch isSelected={showGoals} onChange={setShowGoals}>Goals</Switch>
-                    {bridge.valuation !== 0 && <Switch isSelected={showCashOnly} onChange={setShowCashOnly}>Cash only</Switch>}
-                    {hasComparisonOverlay && <Switch isSelected={compareBaseline} onChange={setCompareBaseline}>Compare Expected</Switch>}
-                    {selectedAccounts.length > 1 && <Switch isSelected={splitAccounts} onChange={setSplitAccounts}>By account</Switch>}
                     <Popover
-                      title="What-if stress overlay"
+                      title="Display options"
                       placement="bottom end"
                       trigger={
-                        <Button size="sm" variant={hasAssumptions(assumptions) ? 'primary' : 'secondary'}>
-                          What-if
+                        <Button size="sm" variant="secondary" icon="sliders-horizontal">
+                          Display
                         </Button>
                       }
                     >
-                      {assumptionControls}
+                      {displayControls}
                     </Popover>
                   </div>
                 </div>
@@ -814,7 +872,6 @@ const Forecasting: React.FC = () => {
                   granularity={safeGranularity}
                   buckets={chartBuckets}
                   showCashOnly={showCashOnly}
-                  baselineLine={dailyBaselineLine}
                   onOpen={openBubble}
                   onOpenDay={openDay}
                   onMove={(bubble, toDate) => requestMove(bubble.events[0], toDate)}
@@ -830,9 +887,6 @@ const Forecasting: React.FC = () => {
                   {safeGranularity !== 'daily' && (
                     <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="size-2.5 rounded-full bg-attention-text" />Intra-period low</li>
                   )}
-                  {compareBaseline && hasComparisonOverlay && (
-                    <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="w-3 border-t-2 border-dashed border-muted" />Expected baseline</li>
-                  )}
                   {!isPhone && safeGranularity === 'daily' && <li className="type-caption flex items-center gap-1.5 text-muted"><span aria-hidden="true" className="h-3 w-0 border-l-2 border-dotted border-muted" />Dotted line: expected transaction</li>}
                   {accountLines?.map(line => (
                     <li key={line.id} className="type-caption flex items-center gap-1.5 text-muted">
@@ -841,170 +895,115 @@ const Forecasting: React.FC = () => {
                   ))}
                 </ul>
               </section>
-            )}
-            {showChart && (
-              <>
-                <ForecastWaterfall waterfall={waterfall} hasMissingRates={hasMissingRates} />
-                {biggestCard}
-                {lowCard}
-              </>
-            )}
-            {showList && (
-              <>
-                {lowCard}
-                <ForecastList days={projection.days} cushion={cushion} accountName={accountName} onOpen={event => setPanel({ date: event.date, events: [event] })} onMove={requestMove} />
-              </>
-            )}
-          </div>
 
-          <aside className="min-w-0 space-y-4">
-            <section aria-label="Buffer & health" className="surface-card rounded-[var(--radius-xl)] p-5">
-              <div className="flex items-start gap-3">
-                <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-md)]', hasBufferRisk ? 'bg-amber-soft text-attention-text' : 'bg-primary-soft text-primary')}>
-                  <Icon name={hasBufferRisk ? 'alert-02' : 'checkmark-circle-02'} size={20} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  {hasIncompleteCoverage ? (
-                    <>
-                      <h2 className="type-body-strong text-ink">Forecast coverage is incomplete</h2>
-                      {hasMissingRates && <p className="type-caption mt-0.5 text-muted">Add exchange rates for {missingForecastRates.join(', ')} to assess your cash buffer.</p>}
-                      {hasMissingAccounts && <p className="type-caption mt-0.5 text-muted">Some planned movements reference unavailable accounts. Review their funding accounts in Commitments.</p>}
-                      {hasUnassigned && <p className="type-caption mt-0.5 text-muted">Some planned movements need a funding account. Review them in Commitments.</p>}
-                      {hasNonCashAccounts && <p className="type-caption mt-0.5 text-muted">This selection includes balances outside cash accounts. Choose All cash to assess your buffer.</p>}
-                    </>
-                  ) : dipsBelow ? (
-                    <>
-                      <h2 className="type-body-strong text-ink">Under your buffer for {summary.below.count} {summary.below.count === 1 ? 'day' : 'days'}</h2>
-                      <p className="type-caption mt-0.5 text-muted">From {shortDay(summary.below.first!)}. The lowest point is {summary.lowest && <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span>}.</p>
-                    </>
-                  ) : (
-                    <>
-                      <h2 className="type-body-strong text-ink">Closing cash stays above your buffer</h2>
-                      {summary.lowest && <p className="type-caption mt-0.5 text-muted">Lowest point <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span> on {shortDay(summary.lowest.date)}. </p>}
-                    </>
+              <aside className="min-w-0">
+                <section aria-label="Buffer & health" className="surface-card flex h-full flex-col rounded-[var(--radius-xl)] p-5">
+                  <div className="flex items-start gap-3">
+                    <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-md)]', hasBufferRisk ? 'bg-amber-soft text-attention-text' : 'bg-primary-soft text-primary')}>
+                      <Icon name={hasBufferRisk ? 'alert-02' : 'checkmark-circle-02'} size={20} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      {hasIncompleteCoverage ? (
+                        <>
+                          <h2 className="type-body-strong text-ink">Forecast coverage is incomplete</h2>
+                          {hasMissingRates && <p className="type-caption mt-0.5 text-muted">Add exchange rates for {missingForecastRates.join(', ')} to assess your cash buffer.</p>}
+                          {hasMissingAccounts && <p className="type-caption mt-0.5 text-muted">Some planned movements reference unavailable accounts. Review their funding accounts in Commitments.</p>}
+                          {hasUnassigned && <p className="type-caption mt-0.5 text-muted">Some planned movements need a funding account. Review them in Commitments.</p>}
+                          {hasNonCashAccounts && <p className="type-caption mt-0.5 text-muted">This selection includes balances outside cash accounts. Choose All cash to assess your buffer.</p>}
+                        </>
+                      ) : dipsBelow ? (
+                        <>
+                          <h2 className="type-body-strong text-ink">Under your buffer for {summary.below.count} {summary.below.count === 1 ? 'day' : 'days'}</h2>
+                          <p className="type-caption mt-0.5 text-muted">From {shortDay(summary.below.first!)}. Lowest point is {summary.lowest && <span className="whitespace-nowrap font-semibold text-money-out"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span>}.</p>
+                        </>
+                      ) : (
+                        <>
+                          <h2 className="type-body-strong text-ink">Closing cash stays above your buffer</h2>
+                          {summary.lowest && <p className="type-caption mt-0.5 text-muted">Lowest point <span className="whitespace-nowrap font-medium text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></span> on {shortDay(summary.lowest.date)}.</p>}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {!hasIncompleteCoverage && hasIntradayRisk && (
+                    <p className="type-caption mt-3 text-attention-text">
+                      If payments go out before income arrives on {shortDay(intradayRisk.date)}, combined cash could reach <Amount value={intradayRisk.value} currency={getMainCurrency()} />.
+                    </p>
                   )}
-                </div>
-              </div>
 
-              {!hasIncompleteCoverage && hasIntradayRisk && (
-                <p className="type-caption mt-3 text-attention-text">
-                  If payments go out before income arrives on {shortDay(intradayRisk.date)}, combined cash could reach <Amount value={intradayRisk.value} currency={getMainCurrency()} />.
-                </p>
-              )}
-              <div className="mt-4 border-t border-line pt-3">
-                <div className="flex items-end gap-1">
-                  <IconButton icon="minus-sign" label="Lower the buffer" isDisabled={cushion <= 0} onPress={() => setCushion(cushion - BUFFER_STEP)} />
-                  <AmountInput key={cushion} className="min-w-0 flex-1" label="Cash buffer" currency={getMainCurrency()} defaultValue={cushion ? String(cushion) : ''} onBlur={e => { const v = parseAmountInput((e.target as HTMLInputElement).value); setCushion(Number.isFinite(v) ? v : 0); }} />
-                  <IconButton icon="add-01" label="Raise the buffer" onPress={() => setCushion(cushion + BUFFER_STEP)} />
-                </div>
-                <p className="type-caption mt-1 text-muted">The least you want to keep. Safe to spend uses the same number.</p>
-              </div>
+                  <div className="mt-4 border-t border-line pt-3">
+                    <div className="flex items-end gap-1">
+                      <IconButton icon="minus-sign" label="Lower the buffer" isDisabled={cushion <= 0} onPress={() => setCushion(cushion - BUFFER_STEP)} />
+                      <AmountInput key={cushion} className="min-w-0 flex-1" label="Cash buffer" currency={getMainCurrency()} defaultValue={cushion ? String(cushion) : ''} onBlur={e => { const v = parseAmountInput((e.target as HTMLInputElement).value); setCushion(Number.isFinite(v) ? v : 0); }} />
+                      <IconButton icon="add-01" label="Raise the buffer" onPress={() => setCushion(cushion + BUFFER_STEP)} />
+                    </div>
+                    <p className="type-caption mt-1 text-muted">The least you want to keep. Safe to spend uses the same number.</p>
+                  </div>
 
-              {dipsBelow && suggestions.length > 0 && (
-                <div className="-mx-5 mt-4 border-t border-line">
-                  <ul aria-label="Ways to stay above your buffer" className="divide-y divide-line">
-                    {suggestions.map(item => (
-                      <li key={item.id} className="px-5 py-3 transition-colors hover:bg-inset/30">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <p className="type-body-strong text-ink">{suggestionTitle(item)}</p>
-                            <p className="type-caption mt-0.5 text-muted">
-                              {item.action === 'pause-goal'
-                                ? <>Keeps <span className="whitespace-nowrap font-semibold text-ink"><Amount value={item.frees} currency={getMainCurrency()} /></span> from going to it before {shortDay(summary.below.first!)}.</>
-                                : <><span className="whitespace-nowrap font-semibold text-ink"><Amount value={item.frees} currency={getMainCurrency()} /></span> now due {shortDay(item.event.date)}, after your next income instead.</>}
-                            </p>
-                          </div>
-                          <Badge className="shrink-0" tone="neutral">{item.action === 'pause-goal' ? 'Goal' : item.event.kind === 'bill' ? 'One-time' : 'Recurring'}</Badge>
-                        </div>
-                        <div className="mt-2.5 flex items-center gap-2">
-                          <Button size="sm" variant="primary" onPress={() => startSuggestion(item)}>Apply</Button>
-                          <Button size="sm" variant="ghost" onPress={() => dismissSuggestion(item)}>Dismiss</Button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+                  {dipsBelow && suggestions.length > 0 && (
+                    <div className="-mx-5 mt-4 border-t border-line">
+                      <ul aria-label="Ways to stay above your buffer" className="divide-y divide-line">
+                        {suggestions.map(item => (
+                          <li key={item.id} className="px-5 py-3 transition-colors hover:bg-inset/30">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0 flex-1">
+                                <p className="type-body-strong text-ink">{suggestionTitle(item)}</p>
+                                <p className="type-caption mt-0.5 text-muted">
+                                  {item.action === 'pause-goal'
+                                    ? <>Keeps <span className="whitespace-nowrap font-semibold text-ink"><Amount value={item.frees} currency={getMainCurrency()} /></span> from going to it before {shortDay(summary.below.first!)}.</>
+                                    : <><span className="whitespace-nowrap font-semibold text-ink"><Amount value={item.frees} currency={getMainCurrency()} /></span> now due {shortDay(item.event.date)}, after your next income instead.</>}
+                                </p>
+                              </div>
+                              <Badge className="shrink-0" tone="neutral">{item.action === 'pause-goal' ? 'Goal' : item.event.kind === 'bill' ? 'One-time' : 'Recurring'}</Badge>
+                            </div>
+                            <div className="mt-2.5 flex items-center gap-2">
+                              <Button size="sm" variant="primary" onPress={() => startSuggestion(item)}>Apply</Button>
+                              <Button size="sm" variant="ghost" onPress={() => dismissSuggestion(item)}>Dismiss</Button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
-              {dismissedCount > 0 && dipsBelow && (
-                <div className="mt-3 border-t border-line pt-3">
-                  <Button size="sm" variant="ghost" onPress={() => setDismissed([])}>Show {dismissedCount} dismissed</Button>
-                </div>
-              )}
+                  {dismissedCount > 0 && dipsBelow && (
+                    <div className="mt-3 border-t border-line pt-3">
+                      <Button size="sm" variant="ghost" onPress={() => setDismissed([])}>Show {dismissedCount} dismissed</Button>
+                    </div>
+                  )}
 
-              {dipsBelow && blockedContracts.length > 0 && (
-                <p className="type-caption mt-3 border-t border-line pt-2.5 text-muted">
-                  Contractual or fixed-date obligation(s) ({blockedContracts.slice(0, 2).map(b => b.description).join(', ')}) cannot be deferred automatically.
-                </p>
-              )}
-            </section>
+                  {dipsBelow && blockedContracts.length > 0 && (
+                    <p className="type-caption mt-3 border-t border-line pt-2.5 text-muted">
+                      Contractual or fixed-date obligation(s) ({blockedContracts.slice(0, 2).map(b => b.description).join(', ')}) cannot be deferred automatically.
+                    </p>
+                  )}
+                </section>
+              </aside>
+            </div>
+          )}
 
-            <section aria-label="What moves the line" className="surface-card rounded-[var(--radius-xl)] p-5">
-              <h2 className="type-card-title text-ink">What moves the line</h2>
-              <p className="type-caption text-muted">Today to {shortDay(iso(end))}</p>
-              <dl className="mt-3 space-y-1.5">
-                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Today</dt><dd className="type-figure-row text-ink"><Amount value={summary.today} currency={getMainCurrency()} /></dd></div>
-                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Expected in</dt><dd className="type-figure-row"><Amount value={summary.expectedIn} currency={getMainCurrency()} tone="flow" /></dd></div>
-                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Going out</dt><dd className="type-figure-row text-ink"><Amount value={summary.goingOut} currency={getMainCurrency()} /></dd></div>
-                <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-body-strong text-ink">On {shortDay(iso(end))}</dt><dd className="type-figure-row text-ink"><Amount value={summary.end} currency={getMainCurrency()} /></dd></div>
-                {summary.lowest && <div className="flex justify-between gap-3"><dt className="type-body text-muted">Lowest, {shortDay(summary.lowest.date)}</dt><dd className="type-figure-row text-ink"><Amount value={summary.lowest.value} currency={getMainCurrency()} /></dd></div>}
-                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Days under buffer</dt><dd className="type-figure-row text-ink">{summary.below.count}</dd></div>
-              </dl>
-              {movers.length > 0 && (
-                <ul className="mt-3 space-y-1 border-t border-line pt-3">
-                  {movers.map(mover => (
-                    <li key={mover.key} className="flex justify-between gap-3">
-                      <span className="type-body min-w-0 truncate text-ink">{mover.label}{mover.count > 1 ? ` × ${mover.count}` : ''}</span>
-                      <span className="type-figure-row shrink-0"><Amount value={mover.total} currency={getMainCurrency()} tone="flow" /></span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
+          {lowCard}
 
-            <section aria-label="Cash and valuation bridge" className="surface-card rounded-[var(--radius-xl)] p-5">
-              <h2 className="type-card-title text-ink">Cash &amp; valuation bridge</h2>
-              <p className="type-caption text-muted">Separates liquid cash from accrued yield, market growth, and non-cash credit.</p>
-              <dl className="mt-3 space-y-1.5">
-                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Opening cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.openingTotal} currency={getMainCurrency()} /></dd></div>
-                <div className="flex justify-between gap-3"><dt className="type-body text-muted">Net cash flow</dt><dd className="type-figure-row"><Amount value={bridge.netCash} currency={getMainCurrency()} tone="flow" /></dd></div>
-                {bridge.creditedInterest > 0 && (
-                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Includes credited interest</dt><dd className="type-figure-row text-muted"><Amount value={bridge.creditedInterest} currency={getMainCurrency()} /></dd></div>
-                )}
-                {bridge.transferFees > 0 && (
-                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Transfer fees</dt><dd className="type-figure-row text-money-out"><Amount value={-bridge.transferFees} currency={getMainCurrency()} tone="flow" /></dd></div>
-                )}
-                <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-body-strong text-ink">Closing cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.closingCash} currency={getMainCurrency()} /></dd></div>
-                {bridge.reservedCash > 0 && (
-                  <>
-                    <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Reserved cash</dt><dd className="type-figure-row text-attention-text"><Amount value={bridge.reservedCash} currency={getMainCurrency()} /></dd></div>
-                    <div className="flex justify-between gap-3"><dt className="type-body text-muted">Discretionary cash</dt><dd className="type-figure-row text-ink"><Amount value={bridge.discretionaryCash} currency={getMainCurrency()} /></dd></div>
-                  </>
-                )}
-                {(bridge.accruedInterest !== 0 || bridge.marketValuation !== 0) && (
-                  <>
-                    {bridge.accruedInterest !== 0 && (
-                      <div className="flex justify-between gap-3"><dt className="type-body text-muted">Accrued APY interest</dt><dd className="type-figure-row text-ink"><Amount value={bridge.accruedInterest} currency={getMainCurrency()} tone="flow" /></dd></div>
-                    )}
-                    {bridge.marketValuation !== 0 && (
-                      <div className="flex justify-between gap-3"><dt className="type-body text-muted">Market valuation</dt><dd className="type-figure-row text-ink"><Amount value={bridge.marketValuation} currency={getMainCurrency()} tone="flow" /></dd></div>
-                    )}
-                    <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-body-strong text-ink">Closing total</dt><dd className="type-figure-row text-ink"><Amount value={bridge.closingTotal} currency={getMainCurrency()} /></dd></div>
-                  </>
-                )}
-                {(peakInTransit > 0 || bridge.inTransitStart > 0 || bridge.inTransitEnd > 0) && (
-                  <div className="flex justify-between gap-3"><dt className="type-caption text-muted">Funds in transit (peak)</dt><dd className="type-figure-row text-attention-text"><Amount value={peakInTransit} currency={getMainCurrency()} /></dd></div>
-                )}
-                {bridge.unassigned !== 0 && (
-                  <div className="flex justify-between gap-3"><dt className="type-caption text-attention-text">Unassigned exposure</dt><dd className="type-figure-row text-attention-text"><Amount value={bridge.unassigned} currency={getMainCurrency()} tone="flow" /></dd></div>
-                )}
-                {bridge.availableCredit > 0 && (
-                  <div className="flex justify-between gap-3 border-t border-line pt-1.5"><dt className="type-caption text-muted">Available credit (not cash)</dt><dd className="type-figure-row text-muted"><Amount value={bridge.availableCredit} currency={getMainCurrency()} /></dd></div>
-                )}
-              </dl>
-            </section>
-            {!showChart && biggestCard}
-          </aside>
+          {showChart && (
+            <div className="grid gap-6 max-md:gap-4 lg:grid-cols-2">
+              <ForecastWaterfall
+                waterfall={waterfall}
+                bridge={bridge}
+                peakInTransit={peakInTransit}
+                hasMissingRates={hasMissingRates}
+              />
+              {topMoversCard}
+            </div>
+          )}
+
+          {showChart && biggestCard}
+
+          {showList && (
+            <>
+              <ForecastList days={projection.days} cushion={cushion} accountName={accountName} onOpen={event => setPanel({ date: event.date, events: [event] })} onMove={requestMove} />
+              {!showChart && biggestCard}
+            </>
+          )}
         </div>
       )}
 
@@ -1042,24 +1041,6 @@ const Forecasting: React.FC = () => {
           tags={tags}
           onClose={() => setDetailEvent(null)}
         />
-      )}
-
-      {!!projection.overdueGoals?.length && (
-        <section aria-label="Overdue goals" className="surface-card rounded-[var(--radius-xl)] p-4">
-          <h2 className="type-card-title text-ink">Overdue goals</h2>
-          {projection.overdueGoals.map(event => (
-            <Button key={event.key} variant="ghost" onPress={() => setDetailEvent(event)}>{event.description}</Button>
-          ))}
-        </section>
-      )}
-
-      {!!projection.excludedGoals?.some(event => event.goalOccurrence?.override) && (
-        <section aria-label="Excluded goals" className="surface-card rounded-[var(--radius-xl)] p-4">
-          <h2 className="type-card-title text-ink">Excluded goal occurrences</h2>
-          {projection.excludedGoals.filter(event => event.goalOccurrence?.override).map(event => (
-            <Button key={event.key} variant="ghost" onPress={() => setDetailEvent(event)}>{event.description}</Button>
-          ))}
-        </section>
       )}
 
       {detailEvent?.kind === 'goal' && (
@@ -1128,7 +1109,7 @@ const Forecasting: React.FC = () => {
           onDelete={deleteRecurringOverride}
           preview={draft => projectionImpact(projection, forecastFromData(
             { recurring: recurringTransactions, overrides: withOverride(recurringTransactionOverrides, overrideItem.sourceId, overrideItem.originalDate, draft), bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
-            selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+            selectedAccounts, financialGoals, activeGoalIds, today, end, convert, NO_ASSUMPTIONS,
           ))}
         />
       )}
@@ -1156,7 +1137,7 @@ const Forecasting: React.FC = () => {
           previewSeries={editingRecurring && selectedAccounts.length ? draft => previewSeriesEdit(
             recurringTransactions, draft, pendingEndedRecurring, projection, recurring => forecastFromData(
               { recurring, overrides: recurringTransactionOverrides, bills: allBills, invoices, categories: expenseCategories, accounts, transactions, loanPaymentOverrides },
-              selectedAccounts, financialGoals, activeGoalIds, today, end, convert, assumptions,
+              selectedAccounts, financialGoals, activeGoalIds, today, end, convert, NO_ASSUMPTIONS,
             ),
           ) : undefined}
         />
