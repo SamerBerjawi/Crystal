@@ -182,6 +182,18 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
         <p className="type-label mb-1.5 text-ink">Theme</p>
         <SegmentedControl items={THEMES} activeId={theme} onChange={id => setTheme(id as Theme)} />
 
+        <div className="mt-5">
+          <Switch
+            isSelected={(preferences.backgroundStyle ?? 'glow') !== 'clean'}
+            onChange={enabled => set('backgroundStyle', enabled ? 'glow' : 'clean')}
+          >
+            <span className="type-body-strong block text-ink">Background glow</span>
+            <span className="type-caption mt-0.5 block text-muted">
+              Soft ambient colour glow behind the app. Turn off for a clean dark or light backdrop tuned for widgets.
+            </span>
+          </Switch>
+        </div>
+
         <p className="type-label mb-1.5 mt-6 text-ink">Accent colour</p>
         <AccentPicker />
 

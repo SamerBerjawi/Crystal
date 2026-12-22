@@ -1,4 +1,5 @@
 import React, { useContext, useId, useMemo, useState } from 'react';
+import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
 import type { Currency, FinancialGoal } from '../../../types';
 import { getMainCurrency, parseLocalDate } from '../../../utils';
 import { Amount, PrivacyContext } from '../../ui/Money';
@@ -32,6 +33,22 @@ interface ParsedPoint {
 
 const shortDate = (d: Date) =>
   Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+/** Convex 3-tap corner softening: gently rounds cliff corners with zero overshoot while keeping plateaus crisp. */
+function softenSeries(vals: number[], pinnedIndices: Set<number>, passes = 1): number[] {
+  let curr = vals.slice();
+  const n = curr.length;
+  if (n < 3) return curr;
+  for (let p = 0; p < passes; p++) {
+    const next = curr.slice();
+    for (let i = 1; i < n - 1; i++) {
+      if (pinnedIndices.has(i)) continue;
+      next[i] = 0.15 * curr[i - 1] + 0.7 * curr[i] + 0.15 * curr[i + 1];
+    }
+    curr = next;
+  }
+  return curr;
+}
 
 /** Locked Widget #2 · Net worth over time (DH1 · Midnight Sapphire Aurora — Dual-Epoch Danger Horizon). */
 export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
@@ -148,7 +165,8 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
   const activePt = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx] : null;
   const delta = endPt.val - todayPt.val;
   const hasForecast = points.length - 1 > todayIdx;
-  const deltaUp = delta >= 0;
+  const bridgeDelta = hasForecast ? delta : endPt.val - points[0].val;
+  const bridgeUp = bridgeDelta >= 0;
 
   const activeGoal =
     activePt && hoverIdx !== null
@@ -157,8 +175,8 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
 
   const W = 600;
   const H = 160;
-  const padTop = 14;
-  const padBot = 10;
+  const padTop = 16;
+  const padBot = isWide ? 30 : 16;
   const rangeY = Math.max(1, yMax - yMin);
   const xPct = (idx: number) => (points.length <= 1 ? 50 : (idx / (points.length - 1)) * 100);
   const yPct = (val: number) => ((padTop + (1 - (val - yMin) / rangeY) * (H - padTop - padBot)) / H) * 100;
@@ -168,16 +186,38 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
   const actualSlice = points.slice(0, todayIdx + 1);
   const projSlice = hasForecast ? points.slice(todayIdx) : [];
 
-  const actLine =
-    actualSlice.length > 1
-      ? `M ${actualSlice.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.val).toFixed(1)}`).join(' L ')}`
-      : '';
-  const projLine =
-    projSlice.length > 1
-      ? `M ${projSlice.map((p, i) => `${xOf(todayIdx + i).toFixed(1)},${yOf(p.val).toFixed(1)}`).join(' L ')}`
-      : '';
-  const actArea = actLine ? `${actLine} L ${xOf(todayIdx).toFixed(1)},${H} L 0,${H} Z` : '';
-  const projArea = projLine ? `${projLine} L ${W},${H} L ${xOf(todayIdx).toFixed(1)},${H} Z` : '';
+  const actPinned = new Set<number>([0, Math.max(0, actualSlice.length - 1)]);
+  const projPinned = new Set<number>([0, Math.max(0, projSlice.length - 1)]);
+  if (lowIdx >= todayIdx) projPinned.add(lowIdx - todayIdx);
+  for (const g of goalMarks) {
+    if (g.idx <= todayIdx) actPinned.add(g.idx);
+    if (g.idx >= todayIdx) projPinned.add(g.idx - todayIdx);
+  }
+
+  const softActVals = softenSeries(actualSlice.map(p => p.val), actPinned, 1);
+  const softProjVals = softenSeries(projSlice.map(p => p.val), projPinned, 1);
+  const softYVal = (idx: number) => {
+    if (idx <= todayIdx) return softActVals[idx] ?? points[idx].val;
+    return softProjVals[idx - todayIdx] ?? points[idx].val;
+  };
+
+  const lineGen = d3Line<[number, number]>()
+    .x(d => d[0])
+    .y(d => d[1])
+    .curve(curveMonotoneX);
+  const areaGen = d3Area<[number, number]>()
+    .x(d => d[0])
+    .y0(H)
+    .y1(d => d[1])
+    .curve(curveMonotoneX);
+
+  const actualCoords: [number, number][] = actualSlice.map((_, i) => [xOf(i), yOf(softActVals[i])]);
+  const projCoords: [number, number][] = projSlice.map((_, i) => [xOf(todayIdx + i), yOf(softProjVals[i])]);
+
+  const actLine = actualCoords.length > 1 ? lineGen(actualCoords) ?? '' : '';
+  const projLine = projCoords.length > 1 ? lineGen(projCoords) ?? '' : '';
+  const actArea = actualCoords.length > 1 ? areaGen(actualCoords) ?? '' : '';
+  const projArea = projCoords.length > 1 ? areaGen(projCoords) ?? '' : '';
 
   const floorY = yOf(lowVal);
   const floorYPct = yPct(lowVal);
@@ -251,7 +291,7 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
                   'shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums',
                   activeGoal
                     ? 'border border-amber-300/45 bg-amber-400/22 text-amber-200'
-                    : deltaUp
+                    : bridgeUp
                       ? 'bg-emerald-400/20 text-emerald-200'
                       : 'bg-rose-500/22 text-rose-200'
                 )}
@@ -260,8 +300,8 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
                   `⚑ ${activeGoal.label}`
                 ) : (
                   <span className="inline-flex items-center gap-1">
-                    <Icon name={deltaUp ? 'arrow_upward' : 'arrow_downward'} size={12} />
-                    <Amount value={hasForecast ? delta : endPt.val - points[0].val} currency={currency} />
+                    <Icon name={bridgeUp ? 'arrow_upward' : 'arrow_downward'} size={12} />
+                    <Amount value={Math.abs(bridgeDelta)} currency={currency} />
                   </span>
                 )}
               </span>
@@ -323,15 +363,19 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
         {/* Crisp HTML overlays (never stretched or clipped!) */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute size-2.5 rounded-full border-2 border-[#090C12] bg-rose-400 shadow-[0_0_10px_#FB7185]"
+          className="pointer-events-none absolute z-10 size-2.5 rounded-full border-2 border-[#090C12] bg-rose-400 ring-2 ring-rose-400/40 shadow-[0_0_10px_#FB7185]"
           style={{ left: `${Math.min(97.5, Math.max(2.5, lowXPct))}%`, top: `${floorYPct}%`, transform: 'translate(-50%, -50%)' }}
         />
         <div
           className={cn(
-            'pointer-events-none absolute rounded-full border border-rose-400/45 bg-[#18080C]/85 px-2.5 py-0.5 text-[11px] font-bold text-rose-200 tabular-nums whitespace-nowrap',
+            'pointer-events-none absolute z-10 rounded-full border border-rose-400/45 bg-[#18080C]/85 px-2.5 py-0.5 text-[11px] font-bold text-rose-200 tabular-nums whitespace-nowrap',
             floorLabelSide
           )}
-          style={{ top: `calc(${Math.min(80, Math.max(12, floorYPct))}% + 8px)` }}
+          style={
+            floorYPct > 64
+              ? { bottom: `calc(${Math.min(86, Math.max(12, 100 - floorYPct))}% + 8px)` }
+              : { top: `calc(${Math.min(78, Math.max(12, floorYPct))}% + 8px)` }
+          }
         >
           {isCompact ? (
             <Amount value={lowVal} currency={currency} />
@@ -360,7 +404,7 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
               key={`${g.label}-${g.date}`}
               aria-hidden="true"
               className={cn(
-                'pointer-events-none absolute size-2.5 rounded-[2px] border-[1.5px] border-[#090C12] bg-amber-300 transition-transform duration-150',
+                'pointer-events-none absolute z-20 size-2.5 rounded-[2px] border-[1.5px] border-[#090C12] bg-amber-300 transition-transform duration-150',
                 isHot && 'scale-150 shadow-[0_0_12px_rgba(252,211,77,0.85)]'
               )}
               style={{
@@ -384,7 +428,7 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
               className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-white shadow-[0_0_12px_rgba(255,255,255,0.6)]"
               style={{
                 left: `${Math.min(98, Math.max(2, xPct(hoverIdx)))}%`,
-                top: `${yPct(activePt.val)}%`,
+                top: `${yPct(softYVal(hoverIdx))}%`,
                 borderColor: activePt.isProjected ? '#60A5FA' : '#F59E6C',
               }}
             />

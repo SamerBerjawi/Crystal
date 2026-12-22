@@ -222,7 +222,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
             type: 'future',
             heightPct:
               mood === 'over'
-                ? Math.max(0.22, 0.52 - (i - totalPast) * 0.025)
+                ? Math.max(0.36, 0.58 - (i - totalPast) * 0.022)
                 : Math.max(0.28, Math.min(0.88, stepRatio * 0.84 - (i - totalPast) * 0.015)),
             readoutTitle: shortDay(approxDate),
             readoutAmount: mood === 'over' ? null : toDisplay(Math.max(0, running)),
@@ -236,7 +236,14 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
 
   const visibleTicks = isCompact ? ticks.filter((_, i) => i === 0 || i === 3 || i === ticks.length - 1 || i % 2 === 1) : ticks;
   const activeTick = hoverIdx !== null ? visibleTicks[hoverIdx] : null;
-  const barMaxHeight = isWide ? 82 : isCompact ? 46 : 60;
+  const barMaxHeight =
+    box.height > 0
+      ? Math.max(46, Math.min(136, Math.round(box.height * (isWide ? 0.38 : 0.36))))
+      : isWide
+        ? 82
+        : isCompact
+          ? 46
+          : 64;
 
   if (mood === 'empty') {
     return (
@@ -302,7 +309,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
       onMouseLeave={() => setHoverIdx(null)}
     >
       {visibleTicks.map((t, idx) => {
-        const barH = Math.max(12, Math.round(t.heightPct * barMaxHeight));
+        const barH = Math.max(18, Math.round(t.heightPct * barMaxHeight));
         const isActive = hoverIdx === idx;
         let bg: string = theme.accent;
         let opacity = 0.92;
@@ -349,7 +356,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
             )}
             <div
               className={cn(
-                'w-full rounded-full transition-all duration-300',
+                'w-full max-w-[16px] rounded-full transition-all duration-300',
                 isActive && 'scale-x-[1.15] scale-y-[1.08] brightness-125'
               )}
               style={{
@@ -422,7 +429,16 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
               <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
             </div>
           </div>
-          <div className="my-2 w-full">{spectrum}</div>
+          <div className="my-2 w-full">
+            {spectrum}
+            {!isCompact && (box.height === 0 || box.height >= 260) && (
+              <div className="flex items-center justify-between pt-1.5 text-[11px] font-semibold text-white/55">
+                <span>Past 3d</span>
+                <span className="text-white/85">Today</span>
+                <span className="text-emerald-300">{untilLabel}</span>
+              </div>
+            )}
+          </div>
           <div className="flex w-full items-end justify-between gap-2">
             <div className={cn('min-w-0 whitespace-nowrap tabular-nums font-bold leading-none tracking-tight text-white', isCompact ? 'text-[clamp(1.2rem,2.4vw,1.625rem)]' : 'text-[34px]')}>
               <Amount value={toDisplay(data.amount)} currency={currency} countUp={countUp} />

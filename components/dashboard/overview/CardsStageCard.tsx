@@ -66,12 +66,16 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
 
   const monthSpend = useMemo(() => {
     const now = new Date();
-    const spent: Record<string, number> = {};
+    const spent: Record<string, { spent: number; count: number }> = {};
     for (const t of transactions) {
       if (t.amount >= 0 || t.transferId) continue;
       const d = parseLocalDate(t.date);
       if (d.getFullYear() !== now.getFullYear() || d.getMonth() !== now.getMonth() || d > now) continue;
-      spent[t.accountId] = (spent[t.accountId] ?? 0) + Math.abs(toDisplay(t.amount, t.currency));
+      const prev = spent[t.accountId] ?? { spent: 0, count: 0 };
+      spent[t.accountId] = {
+        spent: prev.spent + Math.abs(toDisplay(t.amount, t.currency)),
+        count: prev.count + 1,
+      };
     }
     return spent;
   }, [transactions, toDisplay]);
@@ -99,7 +103,10 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
   const aurora = auroraForCard(front);
 
   const cardMetric = (card: Account) => {
-    const spent = monthSpend[card.id] ?? 0;
+    const entry = monthSpend[card.id];
+    const spent = entry?.spent ?? 0;
+    const txCount = entry?.count ?? 0;
+    const balance = toDisplay(card.balance, card.currency);
     const limit = card.creditLimit ? toDisplay(card.creditLimit, card.currency) : 0;
     const used =
       card.type === 'Credit Card'
@@ -107,7 +114,7 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
         : spent;
     const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
     const isHigh = card.type === 'Credit Card' && limit > 0 && pct >= 80;
-    return { used, limit, spent, pct, isHigh };
+    return { used, limit, spent, txCount, balance, pct, isHigh };
   };
 
   const frontMetric = cardMetric(front);
@@ -128,7 +135,7 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
         }
       }}
       aria-label={`Cards stage showing ${front.name}. Open cards inspector.`}
-      className="di-dark group grid h-full w-full cursor-pointer grid-cols-1 items-center gap-4 overflow-hidden rounded-[30px] p-5 text-left text-white transition-all duration-500 ease-out hover:-translate-y-0.5 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 md:grid-cols-[minmax(188px,210px)_minmax(0,1fr)_minmax(196px,225px)] lg:grid-cols-[228px_minmax(0,1fr)_272px] lg:gap-5"
+      className="di-dark group grid h-full w-full cursor-pointer grid-cols-1 items-center gap-3.5 overflow-hidden rounded-[30px] p-5 text-left text-white transition-all duration-500 ease-out hover:-translate-y-0.5 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 md:grid-cols-[180px_minmax(0,1fr)_188px] lg:grid-cols-[228px_minmax(0,1fr)_minmax(240px,288px)] lg:gap-5"
       style={{
         backgroundColor: aurora.bgColor,
         backgroundImage: aurora.bgImage,
@@ -196,7 +203,7 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-baseline gap-2">
-          <span className="tabular-nums text-[34px] font-bold leading-none tracking-tight text-white">
+          <span className="whitespace-nowrap tabular-nums text-[clamp(1.375rem,2.4vw,2.125rem)] font-bold leading-none tracking-tight text-white">
             <Amount value={frontMetric.used} currency={currency} />
           </span>
           <span className="text-xs font-medium text-white/60">
@@ -210,7 +217,7 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
           </span>
         </div>
 
-        {frontMetric.limit > 0 && (
+        {frontMetric.limit > 0 ? (
           <>
             <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/12">
               <div
@@ -228,6 +235,18 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
               </span>
             </div>
           </>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-2.5 text-xs font-medium text-white/70 tabular-nums">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] px-2.5 py-1">
+              <span className="text-white/55">Balance</span>
+              <span className="font-bold text-white">
+                <Amount value={frontMetric.balance} currency={currency} />
+              </span>
+            </span>
+            <span className="inline-flex items-center rounded-full bg-white/[0.08] px-2.5 py-1 text-white/78">
+              {frontMetric.txCount} {frontMetric.txCount === 1 ? 'charge' : 'charges'} this month
+            </span>
+          </div>
         )}
       </div>
 

@@ -41,10 +41,7 @@ import type { PriorityItem, QuickActionId } from '../../utils/priorityCenter';
 import type { SafeToSpend } from '../../utils/safeToSpend';
 import type { Insight } from '../../utils/insightsModel';
 import type { HorizonTile } from '../../utils/forecastModel';
-import AskCrystalWidget from './AskCrystalWidget';
 import CashFlowSnapshotWidget from './CashFlowSnapshotWidget';
-import FinancialSnapshotWidget from './FinancialSnapshotWidget';
-import FinancialTimelineWidget from './FinancialTimelineWidget';
 import GoalsOverviewWidget from './GoalsOverviewWidget';
 import UpcomingEventsWidget from './UpcomingEventsWidget';
 import WelcomePriorityCenter from './WelcomePriorityCenter';
@@ -85,6 +82,11 @@ import { NetWorthHorizonCard } from './overview/NetWorthHorizonCard';
 import { AccountsVaultCard } from './overview/AccountsVaultCard';
 import { RecentActivityCard } from './overview/RecentActivityCard';
 import { CardsStageCard } from './overview/CardsStageCard';
+import { FinancialSnapshotCard } from './overview/FinancialSnapshotCard';
+import { OpportunitiesCard } from './overview/OpportunitiesCard';
+import { FinancialTimelineCard } from './overview/FinancialTimelineCard';
+import { AskCrystalCard } from './overview/AskCrystalCard';
+import { WatchlistCard } from './overview/WatchlistCard';
 import type { OverviewInspectorKind } from './overview/OverviewInspectors';
 import { useWidgetBox } from '../ui/WidgetGrid';
 
@@ -96,8 +98,6 @@ const FinancialHealthWidget = lazyWithRetry(() => import('./FinancialHealthWidge
 const CalendarPreviewWidget = lazyWithRetry(() => import('./CalendarPreviewWidget'));
 const InvestmentSnapshotWidget = lazyWithRetry(() => import('./InvestmentSnapshotWidget'));
 const SpendingActivityWidget = lazyWithRetry(() => import('./SpendingActivityWidget'));
-const OpportunitiesWidget = lazyWithRetry(() => import('./OpportunitiesWidget'));
-const WatchlistWidget = lazyWithRetry(() => import('./WatchlistWidget'));
 
 export const CreditCardStatementsWidget: React.FC<{
   statements: any[];
@@ -603,7 +603,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Quick prompts or tool shortcuts',
     defaultW: 6,
     defaultH: 2,
-    component: AskCrystalWidget,
+    component: AskCrystalCard,
     props: {
       aiReady: p.aiReady,
       onOpenAssistant: p.onOpenAssistant,
@@ -617,7 +617,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: '8 core metrics with module links',
     defaultW: 6,
     defaultH: 3,
-    component: FinancialSnapshotWidget,
+    component: FinancialSnapshotCard,
     props: {
       netWorth: p.eurToDisplay(p.netWorth),
       cashAvailable: p.eurToDisplay(p.cashAvailable),
@@ -633,7 +633,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       incomeDeltaBadge: p.incomeDeltaBadge,
       expenseDeltaBadge: p.expenseDeltaBadge,
       savingsDeltaBadge: p.savingsDeltaBadge,
-      setCurrentPage: p.setCurrentPage,
+      onInspect: () => p.onInspect('snapshot'),
     },
   },
   {
@@ -685,13 +685,14 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Past, today & future money stream',
     defaultW: 6,
     defaultH: 4,
-    component: FinancialTimelineWidget,
+    component: FinancialTimelineCard,
     props: {
       days: p.timelineDays,
       currency: p.preferredCurrency,
       eurToDisplay: p.eurToDisplay,
       onOpenTransactions: () => p.setCurrentPage('Transactions'),
       onOpenPlanning: () => p.setCurrentPage('Forecasting'),
+      onInspect: () => p.onInspect('timeline'),
     },
   },
   {
@@ -761,10 +762,11 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Actionable savings & cash moves',
     defaultW: 6,
     defaultH: 3,
-    component: OpportunitiesWidget,
+    component: OpportunitiesCard,
     props: {
       items: p.opportunities,
       onNavigate: p.setCurrentPage,
+      onInspect: (id?: string) => p.onInspect('opportunities', id),
     },
   },
   {
@@ -774,18 +776,15 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Pinned metrics, accounts & goals',
     defaultW: 3,
     defaultH: 4,
-    component: WatchlistWidget,
+    component: WatchlistCard,
     props: {
       entries: p.watchlistEntries,
-      options: p.watchlistOptions,
       currency: p.preferredCurrency,
       eurToDisplay: p.eurToDisplay,
-      onAdd: p.onAddWatchlist,
-      onRemove: p.onRemoveWatchlist,
-      onMove: p.onMoveWatchlist,
       onPinDefaults: p.onPinDefaultWatchlist,
       onNavigate: p.setCurrentPage,
       onOpenAccount: p.onOpenAccount,
+      onInspect: () => p.onInspect('watchlist'),
     },
   },
 ];
