@@ -2,10 +2,12 @@ import React, { useContext, useMemo, useState } from 'react';
 import type { Currency, Transaction } from '../../../types';
 import type { SafeToSpend } from '../../../utils/safeToSpend';
 import { convertToMain, parseLocalDate, toLocalISOString } from '../../../utils';
+import { useIsDark } from '../../../hooks/useIsDark';
 import { Amount, PrivacyContext } from '../../ui/Money';
 import Icon from '../../ui/Icon';
 import { useWidgetBox } from '../../ui/WidgetGrid';
 import { cn } from '../../../lib/utils';
+import { LIGHT_APPLE_SURFACE } from './overviewTheme';
 
 export interface SafeToSpendCardProps {
   data: SafeToSpend;
@@ -29,7 +31,7 @@ interface DayTick {
   readoutNote: string;
 }
 
-const MOOD_THEME: Record<
+const DARK_MOOD_THEME: Record<
   Mood,
   {
     bgColor: string;
@@ -37,6 +39,7 @@ const MOOD_THEME: Record<
     rim: string;
     accent: string;
     accent2: string;
+    dot: string;
     pillBg: string;
     pillText: string;
     billColor: string;
@@ -49,6 +52,7 @@ const MOOD_THEME: Record<
     rim: 'rgba(255,255,255,0.12)',
     accent: '#94A3B8',
     accent2: '#CBD5E1',
+    dot: '#94A3B8',
     pillBg: 'rgba(148,163,184,0.18)',
     pillText: '#E2E8F0',
     billColor: '#38BDF8',
@@ -60,6 +64,7 @@ const MOOD_THEME: Record<
     rim: 'rgba(255,150,170,0.22)',
     accent: '#FF5C72',
     accent2: '#FF8A5B',
+    dot: '#FF5C72',
     pillBg: 'rgba(255,92,114,0.22)',
     pillText: '#FFD1DA',
     billColor: '#60A5FA',
@@ -71,6 +76,7 @@ const MOOD_THEME: Record<
     rim: 'rgba(253,224,71,0.2)',
     accent: '#FBBF24',
     accent2: '#FB923C',
+    dot: '#FBBF24',
     pillBg: 'rgba(251,191,36,0.22)',
     pillText: '#FEF08A',
     billColor: '#38BDF8',
@@ -82,6 +88,7 @@ const MOOD_THEME: Record<
     rim: 'rgba(110,231,183,0.22)',
     accent: '#34D399',
     accent2: '#2DD4BF',
+    dot: '#34D399',
     pillBg: 'rgba(52,211,153,0.2)',
     pillText: '#A7F3D0',
     billColor: '#38BDF8',
@@ -89,10 +96,60 @@ const MOOD_THEME: Record<
   },
 };
 
+const LIGHT_MOOD_THEME: Record<
+  Mood,
+  {
+    accent: string;
+    accent2: string;
+    dot: string;
+    pillBg: string;
+    pillText: string;
+    billColor: string;
+    majorColor: string;
+  }
+> = {
+  empty: {
+    accent: '#64748B',
+    accent2: '#94A3B8',
+    dot: '#64748B',
+    pillBg: 'rgba(15,23,42,0.06)',
+    pillText: '#474D57',
+    billColor: '#0284C7',
+    majorColor: '#FBBF24',
+  },
+  over: {
+    accent: '#F43F5E',
+    accent2: 'rgba(244,63,94,0.38)',
+    dot: '#E11D48',
+    pillBg: '#FFE4E6',
+    pillText: '#BE123C',
+    billColor: '#0284C7',
+    majorColor: '#FBBF24',
+  },
+  tight: {
+    accent: '#F59E0B',
+    accent2: '#FB923C',
+    dot: '#D97706',
+    pillBg: '#FEF3C7',
+    pillText: '#B45309',
+    billColor: '#0284C7',
+    majorColor: '#F59E0B',
+  },
+  healthy: {
+    accent: '#10B981',
+    accent2: '#34D399',
+    dot: '#059669',
+    pillBg: '#D1FAE5',
+    pillText: '#047857',
+    billColor: '#0284C7',
+    majorColor: '#FBBF24',
+  },
+};
+
 const shortDay = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 const shortIso = (iso: string) => shortDay(parseLocalDate(iso));
 
-/** Locked Widget #1 · Safe to spend (A2·2 · Ambient Aurora Depth). */
+/** Locked Widget #1 · Safe to spend (A2·2 · Ambient Aurora Depth in dark, L2 Pure Apple Studio in light). */
 export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
   data,
   currency,
@@ -102,6 +159,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
   onInspect,
   size = 's',
 }) => {
+  const isDark = useIsDark();
   const box = useWidgetBox();
   const isPrivate = useContext(PrivacyContext);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -114,7 +172,8 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
         ? 'tight'
         : 'healthy';
 
-  const theme = MOOD_THEME[mood];
+  const darkTheme = DARK_MOOD_THEME[mood];
+  const theme = isDark ? darkTheme : LIGHT_MOOD_THEME[mood];
   const isWide = box.width > 0 ? box.width >= 480 : size === 'l';
   const isCompact = box.width > 0 ? box.width < 260 || box.height < 210 : false;
   const isVeryCompact = box.width > 0 && box.width < 220;
@@ -236,6 +295,11 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
 
   const visibleTicks = isCompact ? ticks.filter((_, i) => i === 0 || i === 3 || i === ticks.length - 1 || i % 2 === 1) : ticks;
   const activeTick = hoverIdx !== null ? visibleTicks[hoverIdx] : null;
+  const todaySlotIdx = visibleTicks.findIndex(t => t.type === 'today');
+  const todayLeftPct =
+    todaySlotIdx >= 0 && visibleTicks.length > 0 ? ((todaySlotIdx + 0.5) / visibleTicks.length) * 100 : 25;
+  const showTodayFooterLabel = todayLeftPct >= 18 && todayLeftPct <= 82;
+
   const barMaxHeight =
     box.height > 0
       ? Math.max(46, Math.min(136, Math.round(box.height * (isWide ? 0.38 : 0.36))))
@@ -245,30 +309,67 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
           ? 46
           : 64;
 
+  const cardSurfaceStyle: React.CSSProperties = isDark
+    ? {
+        backgroundColor: darkTheme.bgColor,
+        backgroundImage: darkTheme.bg,
+        boxShadow: `0 22px 44px -20px rgba(0,0,0,0.72), inset 0 1px 0 ${darkTheme.rim}`,
+      }
+    : LIGHT_APPLE_SURFACE;
+
   if (mood === 'empty') {
     return (
       <button
         type="button"
         onClick={onInspect}
         aria-label="Safe to spend: no spending account linked"
-        className="di-dark group flex h-full w-full cursor-pointer flex-col justify-between rounded-[30px] p-5 text-left text-white transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60"
-        style={{ backgroundColor: theme.bgColor, backgroundImage: theme.bg, boxShadow: `0 22px 44px -20px rgba(0,0,0,0.68), inset 0 1px 0 ${theme.rim}` }}
+        className={cn(
+          'group flex h-full w-full cursor-pointer flex-col justify-between rounded-[30px] p-5 text-left transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60',
+          isDark ? 'di-dark text-white' : 'di-light text-[#111315]'
+        )}
+        style={cardSurfaceStyle}
       >
         <div className="flex w-full items-center justify-between">
-          <span className="rounded-full bg-white/12 px-3 py-1 text-xs font-semibold text-white/85">Safe to spend</span>
-          <span aria-hidden="true" className="text-white/65 transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
+          <span
+            className={cn(
+              'rounded-full px-3 py-1 text-xs font-semibold',
+              isDark ? 'bg-white/12 text-white/85' : 'bg-black/[0.06] text-[#474D57]'
+            )}
+          >
+            Safe to spend
+          </span>
+          <span
+            aria-hidden="true"
+            className={cn('transition-transform group-hover:translate-x-0.5', isDark ? 'text-white/65' : 'text-[#8A909B]')}
+          >
+            <Icon name="ChevronRight" size={16} />
+          </span>
         </div>
         <div className="my-2 space-y-1">
           <p className="text-base font-bold tracking-tight">No spending account yet</p>
-          <p className="text-xs text-white/68">Add a checking or cash account to track your daily runway.</p>
+          <p className={cn('text-xs', isDark ? 'text-white/68' : 'text-[#646A75]')}>
+            Add a checking or cash account to track your daily runway.
+          </p>
         </div>
-        <span className="self-start rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-[#0D1012]">Set up ›</span>
+        <span
+          className={cn(
+            'self-start rounded-full px-3.5 py-1.5 text-xs font-bold',
+            isDark ? 'bg-white text-[#0D1012]' : 'bg-[#111315] text-white'
+          )}
+        >
+          Set up ›
+        </span>
       </button>
     );
   }
 
   const pacePill = activeTick ? (
-    <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full bg-white/16 px-2.5 py-1 text-[11px] font-bold text-white tabular-nums">
+    <span
+      className={cn(
+        'inline-flex max-w-full items-center gap-1.5 truncate rounded-full px-2.5 py-1 text-[11px] font-bold text-white tabular-nums',
+        isDark ? 'bg-white/16' : 'bg-[#111315]'
+      )}
+    >
       <span className="truncate">{activeTick.readoutTitle}</span>
       {activeTick.readoutAmount !== null && !isPrivate && (
         <Amount value={activeTick.readoutAmount} currency={currency} className="shrink-0" />
@@ -286,7 +387,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
       <span
         aria-hidden="true"
         className="di-live-dot size-1.5 shrink-0 rounded-full"
-        style={{ backgroundColor: theme.accent }}
+        style={{ backgroundColor: theme.dot }}
       />
       {mood === 'over' ? (
         <>
@@ -316,30 +417,36 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
         let glow = '';
 
         if (t.type === 'past') {
-          bg = 'rgba(255,255,255,0.28)';
-          opacity = 0.36;
+          bg = isDark ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.14)';
+          opacity = isDark ? 0.36 : 1;
         } else if (t.type === 'today') {
-          bg = '#FFFFFF';
+          bg = isDark ? '#FFFFFF' : '#111315';
           opacity = 1;
-          glow = `0 0 12px ${theme.accent}`;
+          glow = isDark ? `0 0 12px ${theme.accent}` : '';
         } else if (t.type === 'payday') {
-          bg = 'linear-gradient(180deg, #6EE7B7 0%, #10B981 100%)';
+          bg = isDark
+            ? 'linear-gradient(180deg, #6EE7B7 0%, #10B981 100%)'
+            : 'linear-gradient(180deg, #34D399 0%, #059669 100%)';
           opacity = 1;
-          glow = '0 0 10px rgba(52,211,153,0.55)';
+          glow = isDark ? '0 0 10px rgba(52,211,153,0.55)' : '';
         } else if (t.type === 'majorBill') {
-          bg = `linear-gradient(180deg, ${theme.majorColor} 0%, #F59E0B 100%)`;
+          bg = isDark
+            ? `linear-gradient(180deg, ${theme.majorColor} 0%, #F59E0B 100%)`
+            : 'linear-gradient(180deg, #FBBF24 0%, #D97706 100%)';
           opacity = 1;
-          glow = '0 0 11px rgba(251,191,36,0.58)';
+          glow = isDark ? '0 0 11px rgba(251,191,36,0.58)' : '';
         } else if (t.type === 'bill') {
-          bg = `linear-gradient(180deg, #7DD3FC 0%, ${theme.billColor} 100%)`;
+          bg = isDark
+            ? `linear-gradient(180deg, #7DD3FC 0%, ${theme.billColor} 100%)`
+            : 'linear-gradient(180deg, #38BDF8 0%, #0284C7 100%)';
           opacity = 1;
-          glow = '0 0 9px rgba(56,189,248,0.5)';
+          glow = isDark ? '0 0 9px rgba(56,189,248,0.5)' : '';
         } else if (mood === 'over') {
-          bg = idx < visibleTicks.length * 0.6 ? theme.accent : 'rgba(255,92,114,0.3)';
-          opacity = 0.85;
+          bg = idx < visibleTicks.length * 0.6 ? theme.accent : isDark ? 'rgba(255,92,114,0.3)' : theme.accent2;
+          opacity = isDark ? 0.85 : 0.92;
         } else if (idx > visibleTicks.length * 0.6) {
           bg = theme.accent2;
-          opacity = 0.72;
+          opacity = isDark ? 0.72 : 0.88;
         }
 
         return (
@@ -349,15 +456,17 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
             onMouseEnter={() => setHoverIdx(idx)}
           >
             {t.type === 'today' && (
-              <span aria-hidden="true" className="mb-1 text-[9px] leading-none text-white">▼</span>
+              <span aria-hidden="true" className={cn('mb-1 text-[9px] leading-none', isDark ? 'text-white' : 'text-[#111315]')}>
+                ▼
+              </span>
             )}
             {t.type === 'majorBill' && (
-              <span aria-hidden="true" className="mb-1 size-1.5 rounded-full bg-amber-300" />
+              <span aria-hidden="true" className={cn('mb-1 size-1.5 rounded-full', isDark ? 'bg-amber-300' : 'bg-amber-500')} />
             )}
             <div
               className={cn(
                 'w-full max-w-[16px] rounded-full transition-all duration-300',
-                isActive && 'scale-x-[1.15] scale-y-[1.08] brightness-125'
+                isActive && (isDark ? 'scale-x-[1.15] scale-y-[1.08] brightness-125' : 'scale-x-[1.15] scale-y-[1.08] brightness-95')
               )}
               style={{
                 height: barH,
@@ -372,6 +481,26 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
     </div>
   );
 
+  const footerRow = (
+    <div
+      className={cn(
+        'relative flex items-center justify-between pt-1.5 text-[11px] font-semibold',
+        isDark ? 'text-white/55' : 'text-[#646A75]'
+      )}
+    >
+      <span>Past 3d</span>
+      {showTodayFooterLabel && (
+        <span
+          className={cn('absolute font-bold', isDark ? 'text-white/90' : 'text-[#111315]')}
+          style={{ left: `${todayLeftPct}%`, transform: 'translateX(-50%)' }}
+        >
+          Today
+        </span>
+      )}
+      <span className={isDark ? 'text-emerald-300' : 'text-[#059669]'}>{untilLabel}</span>
+    </div>
+  );
+
   return (
     <div
       role="button"
@@ -383,71 +512,58 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
           onInspect();
         }
       }}
-      aria-label={`Safe to spend. Open inspector for bills and cushion controls.`}
+      aria-label="Safe to spend. Open inspector for bills and cushion controls."
       className={cn(
-        'di-dark group flex h-full w-full cursor-pointer overflow-hidden rounded-[30px] text-left text-white transition-transform duration-300 ease-out hover:-translate-y-0.5 active:scale-[0.994] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400',
+        'group flex h-full w-full cursor-pointer overflow-hidden rounded-[30px] text-left transition-transform duration-300 ease-out hover:-translate-y-0.5 active:scale-[0.994] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400',
+        isDark ? 'di-dark text-white' : 'di-light text-[#111315]',
         isWide ? 'flex-row items-stretch justify-between gap-6 p-6' : isVeryCompact ? 'flex-col justify-between p-3.5' : isCompact ? 'flex-col justify-between p-4' : 'flex-col justify-between p-5'
       )}
-      style={{
-        backgroundColor: theme.bgColor,
-        backgroundImage: theme.bg,
-        boxShadow: `0 22px 44px -20px rgba(0,0,0,0.72), inset 0 1px 0 ${theme.rim}`,
-      }}
+      style={cardSurfaceStyle}
     >
       {isWide ? (
         <>
           <div className="flex min-w-[180px] shrink-0 flex-col justify-between">
             <div className="max-w-[260px]">{pacePill}</div>
             <div>
-              <div className="tabular-nums text-[40px] font-bold leading-none tracking-tight text-white">
+              <div className={cn('tabular-nums text-[40px] font-bold leading-none tracking-tight', isDark ? 'text-white' : 'text-[#111315]')}>
                 <Amount value={toDisplay(data.amount)} currency={currency} countUp={countUp} />
               </div>
-              <p className="mt-1.5 text-xs font-medium text-white/70">
-                {untilReason} · <span className="font-bold text-white">{untilLabel}</span>
+              <p className={cn('mt-1.5 text-xs font-medium', isDark ? 'text-white/70' : 'text-[#646A75]')}>
+                {untilReason} · <span className={cn('font-bold', isDark ? 'text-white' : 'text-[#111315]')}>{untilLabel}</span>
               </p>
             </div>
           </div>
           <div className="flex min-w-0 flex-1 flex-col justify-between">
-            <div className="flex items-center justify-end gap-1 text-xs font-semibold text-white/75">
+            <div className={cn('flex items-center justify-end gap-1 text-xs font-semibold', isDark ? 'text-white/75' : 'text-[#646A75]')}>
               <span>{data.daysLeft}d left</span>
               <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
             </div>
             {spectrum}
-            <div className="flex items-center justify-between pt-1 text-[11px] font-semibold text-white/62">
-              <span>Past 3d</span>
-              <span className="text-white/90">Today</span>
-              <span className="text-emerald-300">{untilLabel}</span>
-            </div>
+            {footerRow}
           </div>
         </>
       ) : (
         <>
           <div className="flex w-full items-center justify-between gap-2">
             <div className="min-w-0 flex-1">{pacePill}</div>
-            <div className="flex shrink-0 items-center gap-0.5 text-xs font-semibold text-white/75">
+            <div className={cn('flex shrink-0 items-center gap-0.5 text-xs font-semibold', isDark ? 'text-white/75' : 'text-[#646A75]')}>
               <span>{data.daysLeft}d</span>
               <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
             </div>
           </div>
           <div className="my-2 w-full">
             {spectrum}
-            {!isCompact && (box.height === 0 || box.height >= 260) && (
-              <div className="flex items-center justify-between pt-1.5 text-[11px] font-semibold text-white/55">
-                <span>Past 3d</span>
-                <span className="text-white/85">Today</span>
-                <span className="text-emerald-300">{untilLabel}</span>
-              </div>
-            )}
+            {!isCompact && (box.height === 0 || box.height >= 260) && footerRow}
           </div>
           <div className="flex w-full items-end justify-between gap-2">
-            <div className={cn('min-w-0 whitespace-nowrap tabular-nums font-bold leading-none tracking-tight text-white', isCompact ? 'text-[clamp(1.2rem,2.4vw,1.625rem)]' : 'text-[34px]')}>
+            <div className={cn('min-w-0 whitespace-nowrap tabular-nums font-bold leading-none tracking-tight', isDark ? 'text-white' : 'text-[#111315]', isCompact ? 'text-[clamp(1.2rem,2.4vw,1.625rem)]' : 'text-[34px]')}>
               <Amount value={toDisplay(data.amount)} currency={currency} countUp={countUp} />
             </div>
             <div className="shrink-0 whitespace-nowrap text-right">
               {!isVeryCompact && (
-                <div className="text-[10px] font-bold uppercase tracking-wider text-white/65">{untilReason}</div>
+                <div className={cn('text-[10px] font-bold uppercase tracking-wider', isDark ? 'text-white/65' : 'text-[#646A75]')}>{untilReason}</div>
               )}
-              <div className="mt-0.5 text-xs font-bold text-white">{untilLabel}</div>
+              <div className={cn('mt-0.5 text-xs font-bold', isDark ? 'text-white' : 'text-[#111315]')}>{untilLabel}</div>
             </div>
           </div>
         </>

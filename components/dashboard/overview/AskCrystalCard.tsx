@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import type { Page } from '../../../types';
+import { useIsDark } from '../../../hooks/useIsDark';
 import Icon from '../../ui/Icon';
 import { useWidgetBox } from '../../ui/WidgetGrid';
 import { cn } from '../../../lib/utils';
+import { LIGHT_APPLE_SURFACE } from './overviewTheme';
 
 export interface AskCrystalCardProps {
   aiReady: boolean;
@@ -25,23 +27,26 @@ const FALLBACK_SHORTCUTS: { label: string; icon: string; page: Page }[] = [
   { label: 'Goals', icon: 'target', page: 'Goals' },
 ];
 
-/** Locked Widget #9 · Ask Crystal (D2 · Cobalt Glass Bar — Spotlight launcher). */
+/** Locked Widget #9 · Ask Crystal (D2 · Cobalt Glass Bar in dark, L2 Pure Apple Studio in light). */
 export const AskCrystalCard: React.FC<AskCrystalCardProps> = ({
   aiReady,
   onOpenAssistant,
   setCurrentPage,
 }) => {
+  const isDark = useIsDark();
   const box = useWidgetBox();
   const [query, setQuery] = useState('');
   const isShort = box.height > 0 && box.height < 130;
   const isCompact = box.width > 0 && box.width < 420;
 
-  const surfaceStyle: React.CSSProperties = {
-    backgroundColor: '#090E1A',
-    backgroundImage: 'linear-gradient(135deg, #0D1629 0%, #090E1A 100%)',
-    boxShadow:
-      '0 22px 44px -20px rgba(0,0,0,0.75), inset 0 1px 0 rgba(125,211,252,0.24)',
-  };
+  const surfaceStyle: React.CSSProperties = isDark
+    ? {
+        backgroundColor: '#090E1A',
+        backgroundImage: 'linear-gradient(135deg, #0D1629 0%, #090E1A 100%)',
+        boxShadow:
+          '0 22px 44px -20px rgba(0,0,0,0.75), inset 0 1px 0 rgba(125,211,252,0.24)',
+      }
+    : LIGHT_APPLE_SURFACE;
 
   const submitPrompt = (text: string) => {
     const trimmed = text.trim();
@@ -53,7 +58,8 @@ export const AskCrystalCard: React.FC<AskCrystalCardProps> = ({
   return (
     <div
       className={cn(
-        'di-dark flex h-full w-full flex-col justify-center overflow-hidden rounded-[30px] text-white',
+        'flex h-full w-full flex-col justify-center overflow-hidden rounded-[30px]',
+        isDark ? 'di-dark text-white' : 'di-light text-[#111315]',
         isShort ? 'px-4 py-3' : isCompact ? 'gap-2.5 p-4' : 'gap-3 px-5 py-4'
       )}
       style={surfaceStyle}
@@ -61,27 +67,36 @@ export const AskCrystalCard: React.FC<AskCrystalCardProps> = ({
       {aiReady ? (
         <>
           <form
-            className="flex w-full items-center gap-2.5 rounded-full border border-sky-300/22 bg-white/[0.06] py-1.5 pl-4 pr-1.5 transition-colors focus-within:border-sky-300/45 focus-within:bg-white/[0.09]"
+            className={cn(
+              'flex w-full items-center gap-2.5 rounded-full border py-1.5 pl-4 pr-1.5 transition-colors',
+              isDark
+                ? 'border-sky-300/22 bg-white/[0.06] focus-within:border-sky-300/45 focus-within:bg-white/[0.09]'
+                : 'border-black/[0.10] bg-[#F5F6F8] focus-within:border-sky-500/60 focus-within:bg-white'
+            )}
             onSubmit={e => {
               e.preventDefault();
               submitPrompt(query);
             }}
           >
-            <Icon name="auto_awesome" size={16} className="shrink-0 text-sky-400" />
+            <Icon name="auto_awesome" size={16} className={cn('shrink-0', isDark ? 'text-sky-400' : 'text-[#0284C7]')} />
             <input
               type="text"
               value={query}
               onChange={e => setQuery(e.target.value)}
               placeholder="Ask Crystal about your money…"
               aria-label="Ask Crystal"
-              className="min-w-0 flex-1 bg-transparent text-[13.5px] font-medium text-white outline-none placeholder:text-blue-100/55"
+              className={cn(
+                'min-w-0 flex-1 bg-transparent text-[13.5px] font-medium outline-none',
+                isDark ? 'text-white placeholder:text-blue-100/55' : 'text-[#111315] placeholder:text-[#64748B]'
+              )}
             />
             <button
               type="submit"
               aria-label="Send prompt"
               disabled={!query.trim()}
               className={cn(
-                'flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-sky-400 text-[#061926] transition-opacity',
+                'flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity',
+                isDark ? 'bg-sky-400 text-[#061926]' : 'bg-[#0284C7] text-white',
                 query.trim() ? 'hover:opacity-90' : 'cursor-default opacity-50'
               )}
             >
@@ -96,9 +111,14 @@ export const AskCrystalCard: React.FC<AskCrystalCardProps> = ({
                   key={chip.label}
                   type="button"
                   onClick={() => submitPrompt(chip.prompt)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/[0.07] px-3 py-1 text-[11.5px] font-semibold text-blue-50/90 transition-colors hover:bg-sky-400/22 hover:text-white"
+                  className={cn(
+                    'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-semibold transition-colors',
+                    isDark
+                      ? 'bg-white/[0.07] text-blue-50/90 hover:bg-sky-400/22 hover:text-white'
+                      : 'bg-[#F3F4F6] text-[#374151] hover:bg-[#E0F2FE] hover:text-[#0369A1]'
+                  )}
                 >
-                  <span aria-hidden="true" className="text-sky-400">✦</span>
+                  <span aria-hidden="true" className={isDark ? 'text-sky-400' : 'text-[#0284C7]'}>✦</span>
                   <span>{chip.label}</span>
                 </button>
               ))}
@@ -107,17 +127,25 @@ export const AskCrystalCard: React.FC<AskCrystalCardProps> = ({
         </>
       ) : (
         <>
-          <div className="flex w-full items-center justify-between gap-2.5 rounded-full border border-sky-300/18 bg-white/[0.05] py-1.5 pl-4 pr-1.5">
+          <div
+            className={cn(
+              'flex w-full items-center justify-between gap-2.5 rounded-full border py-1.5 pl-4 pr-1.5',
+              isDark ? 'border-sky-300/18 bg-white/[0.05]' : 'border-black/[0.10] bg-[#F5F6F8]'
+            )}
+          >
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <Icon name="auto_awesome" size={15} className="shrink-0 text-sky-400" />
-              <span className="truncate text-[13px] font-medium text-blue-100/78">
+              <Icon name="auto_awesome" size={15} className={cn('shrink-0', isDark ? 'text-sky-400' : 'text-[#0284C7]')} />
+              <span className={cn('truncate text-[13px] font-medium', isDark ? 'text-blue-100/78' : 'text-[#475569]')}>
                 {isCompact ? 'AI off · Connect model' : 'AI off · Connect a model to ask your finances'}
               </span>
             </div>
             <button
               type="button"
               onClick={() => setCurrentPage('Integrations')}
-              className="shrink-0 cursor-pointer whitespace-nowrap rounded-full bg-sky-400 px-3.5 py-1.5 text-xs font-extrabold text-[#061926] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
+              className={cn(
+                'shrink-0 cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-extrabold transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300',
+                isDark ? 'bg-sky-400 text-[#061926]' : 'bg-[#0284C7] text-white'
+              )}
             >
               Enable AI ›
             </button>
@@ -130,9 +158,14 @@ export const AskCrystalCard: React.FC<AskCrystalCardProps> = ({
                   key={item.page}
                   type="button"
                   onClick={() => setCurrentPage(item.page)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/[0.07] px-3 py-1 text-[11.5px] font-semibold text-blue-50/90 transition-colors hover:bg-sky-400/20 hover:text-white"
+                  className={cn(
+                    'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-semibold transition-colors',
+                    isDark
+                      ? 'bg-white/[0.07] text-blue-50/90 hover:bg-sky-400/20 hover:text-white'
+                      : 'bg-[#F3F4F6] text-[#374151] hover:bg-[#E0F2FE] hover:text-[#0369A1]'
+                  )}
                 >
-                  <Icon name={item.icon} size={13} className="text-sky-400" />
+                  <Icon name={item.icon} size={13} className={isDark ? 'text-sky-400' : 'text-[#0284C7]'} />
                   <span>{item.label}</span>
                 </button>
               ))}

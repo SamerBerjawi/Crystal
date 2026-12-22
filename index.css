@@ -742,6 +742,17 @@ html[data-selection-bar] { --toast-bottom: 148px; --toast-phone-bottom: calc(164
 }
 
 /* Dynamic Island Overview card surfaces: lock WCAG-safe Amount colors independent of light/dark mode. */
+.di-dark {
+  color-scheme: dark;
+  --ink: #FFFFFF;
+  --muted: rgba(255, 255, 255, 0.62);
+  --surface: rgba(255, 255, 255, 0.08);
+  --inset: rgba(255, 255, 255, 0.09);
+  --line: rgba(255, 255, 255, 0.12);
+  --line-strong: rgba(255, 255, 255, 0.2);
+  --solid: #161512;
+  --rim: rgba(255, 255, 255, 0.12);
+}
 .di-dark .amount-symbol,
 .di-dark .amount-integer {
   color: inherit !important;
@@ -751,21 +762,21 @@ html[data-selection-bar] { --toast-bottom: 148px; --toast-phone-bottom: calc(164
 }
 .di-light {
   color-scheme: light;
-  --ink: #161512;
-  --muted: #5E584E;
-  --surface: #E4DFD4;
-  --inset: #DDD7CB;
-  --line: rgba(22, 21, 18, 0.09);
-  --line-strong: rgba(22, 21, 18, 0.16);
+  --ink: #111315;
+  --muted: #575C66;
+  --surface: #F4F5F7;
+  --inset: rgba(15, 17, 21, 0.055);
+  --line: rgba(15, 17, 21, 0.085);
+  --line-strong: rgba(15, 17, 21, 0.16);
   --solid: #FFFFFF;
-  --rim: rgba(22, 21, 18, 0.08);
+  --rim: rgba(255, 255, 255, 0.9);
 }
 .di-light .amount-symbol,
 .di-light .amount-integer {
   color: inherit !important;
 }
 .di-light .amount-fraction {
-  color: rgba(22, 21, 18, 0.54) !important;
+  color: rgba(17, 19, 21, 0.50) !important;
 }
 .di-gold .amount-symbol,
 .di-gold .amount-integer {

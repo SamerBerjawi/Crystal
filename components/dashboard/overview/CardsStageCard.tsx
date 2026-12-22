@@ -3,10 +3,12 @@ import type { Account, Currency, Transaction } from '../../../types';
 import { accountCardKind, accountHasCard } from '../../../utils/accountsModel';
 import { cardLook, cardStyleOf } from '../../../utils/cardStyle';
 import { parseLocalDate } from '../../../utils';
+import { useIsDark } from '../../../hooks/useIsDark';
 import CardFace from '../../CardFace';
 import { Amount } from '../../ui/Money';
 import Icon from '../../ui/Icon';
 import { cn } from '../../../lib/utils';
+import { LIGHT_APPLE_SURFACE } from './overviewTheme';
 
 export interface CardsStageCardProps {
   accounts: Account[];
@@ -47,7 +49,7 @@ const auroraForCard = (card: Account) => {
   };
 };
 
-/** Locked Widget #5 · Cards (B2 · Adaptive Card-Tint Aurora). */
+/** Locked Widget #5 · Cards (B2 · Adaptive Card-Tint Aurora in dark, L2 Pure Apple Studio in light). */
 export const CardsStageCard: React.FC<CardsStageCardProps> = ({
   accounts,
   transactions,
@@ -55,6 +57,7 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
   toDisplay,
   onInspect,
 }) => {
+  const isDark = useIsDark();
   const cards = useMemo(
     () =>
       accounts
@@ -86,14 +89,30 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
         type="button"
         onClick={() => onInspect()}
         aria-label="Cards: none added yet"
-        className="di-dark group flex h-full w-full cursor-pointer items-center justify-between gap-4 rounded-[30px] p-6 text-left text-white transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60"
-        style={{ background: '#0A0B0F', boxShadow: '0 22px 44px -20px rgba(0,0,0,0.72), inset 0 1px 0 rgba(255,255,255,0.1)' }}
+        className={cn(
+          'group flex h-full w-full cursor-pointer items-center justify-between gap-4 rounded-[30px] p-6 text-left transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60',
+          isDark ? 'di-dark text-white' : 'di-light text-[#111315]'
+        )}
+        style={
+          isDark
+            ? { background: '#0A0B0F', boxShadow: '0 22px 44px -20px rgba(0,0,0,0.72), inset 0 1px 0 rgba(255,255,255,0.1)' }
+            : LIGHT_APPLE_SURFACE
+        }
       >
         <div>
           <p className="text-base font-bold">No cards added yet</p>
-          <p className="mt-1 text-xs text-white/65">Add card details to any account to track utilization and due dates.</p>
+          <p className={cn('mt-1 text-xs', isDark ? 'text-white/65' : 'text-[#646A75]')}>
+            Add card details to any account to track utilization and due dates.
+          </p>
         </div>
-        <span className="shrink-0 rounded-full bg-white px-4 py-1.5 text-xs font-bold text-[#0A0B0F]">+ Add card</span>
+        <span
+          className={cn(
+            'shrink-0 rounded-full px-4 py-1.5 text-xs font-bold',
+            isDark ? 'bg-white text-[#0A0B0F]' : 'bg-[#111315] text-white'
+          )}
+        >
+          + Add card
+        </span>
       </button>
     );
   }
@@ -135,12 +154,19 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
         }
       }}
       aria-label={`Cards stage showing ${front.name}. Open cards inspector.`}
-      className="di-dark group grid h-full w-full cursor-pointer grid-cols-1 items-center gap-3.5 overflow-hidden rounded-[30px] p-5 text-left text-white transition-all duration-500 ease-out hover:-translate-y-0.5 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 md:grid-cols-[180px_minmax(0,1fr)_188px] lg:grid-cols-[228px_minmax(0,1fr)_minmax(240px,288px)] lg:gap-5"
-      style={{
-        backgroundColor: aurora.bgColor,
-        backgroundImage: aurora.bgImage,
-        boxShadow: `0 22px 44px -20px rgba(0,0,0,0.74), inset 0 1px 0 ${aurora.rim}`,
-      }}
+      className={cn(
+        'group grid h-full w-full cursor-pointer grid-cols-1 items-center gap-3.5 overflow-hidden rounded-[30px] p-5 text-left transition-all duration-500 ease-out hover:-translate-y-0.5 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 md:grid-cols-[180px_minmax(0,1fr)_188px] lg:grid-cols-[228px_minmax(0,1fr)_minmax(240px,288px)] lg:gap-5',
+        isDark ? 'di-dark text-white' : 'di-light text-[#111315]'
+      )}
+      style={
+        isDark
+          ? {
+              backgroundColor: aurora.bgColor,
+              backgroundImage: aurora.bgImage,
+              boxShadow: `0 22px 44px -20px rgba(0,0,0,0.74), inset 0 1px 0 ${aurora.rim}`,
+            }
+          : LIGHT_APPLE_SURFACE
+      }
     >
       {/* Left: Interactive overlapping card deck */}
       <div className="flex justify-center">
@@ -179,17 +205,23 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
       {/* Center: Hero utilization / spend readout */}
       <div className="min-w-0 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="truncate text-xs font-bold uppercase tracking-wider text-white/70">
+          <span className={cn('truncate text-xs font-bold uppercase tracking-wider', isDark ? 'text-white/70' : 'text-[#575C66]')}>
             {front.name} · {accountCardKind(front)}
           </span>
           <span
             className={cn(
               'rounded-full px-2.5 py-0.5 text-[10px] font-bold',
               frontMetric.isHigh
-                ? 'bg-rose-500/24 text-rose-200'
+                ? isDark
+                  ? 'bg-rose-500/24 text-rose-200'
+                  : 'bg-[#FFE4E6] text-[#BE123C]'
                 : front.status === 'closed'
-                  ? 'bg-white/12 text-white/70'
-                  : 'bg-white/14 text-white/90'
+                  ? isDark
+                    ? 'bg-white/12 text-white/70'
+                    : 'bg-black/[0.06] text-[#575C66]'
+                  : isDark
+                    ? 'bg-white/14 text-white/90'
+                    : 'bg-black/[0.06] text-[#1F242B]'
             )}
           >
             {frontMetric.isHigh
@@ -203,10 +235,10 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-baseline gap-2">
-          <span className="whitespace-nowrap tabular-nums text-[clamp(1.375rem,2.4vw,2.125rem)] font-bold leading-none tracking-tight text-white">
+          <span className={cn('whitespace-nowrap tabular-nums text-[clamp(1.375rem,2.4vw,2.125rem)] font-bold leading-none tracking-tight', isDark ? 'text-white' : 'text-[#111315]')}>
             <Amount value={frontMetric.used} currency={currency} />
           </span>
-          <span className="text-xs font-medium text-white/60">
+          <span className={cn('text-xs font-medium', isDark ? 'text-white/60' : 'text-[#646A75]')}>
             {frontMetric.limit > 0 ? (
               <>
                 of <Amount value={frontMetric.limit} currency={currency} /> limit
@@ -219,16 +251,16 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
 
         {frontMetric.limit > 0 ? (
           <>
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/12">
+            <div className={cn('h-2.5 w-full overflow-hidden rounded-full', isDark ? 'bg-white/12' : 'bg-black/[0.08]')}>
               <div
                 className="h-full rounded-full transition-all duration-500"
                 style={{
                   width: `${frontMetric.pct}%`,
-                  background: frontMetric.isHigh ? '#FB7185' : aurora.accent,
+                  background: frontMetric.isHigh ? (isDark ? '#FB7185' : '#F43F5E') : aurora.accent,
                 }}
               />
             </div>
-            <div className="flex items-center justify-between text-xs font-medium text-white/68 tabular-nums">
+            <div className={cn('flex items-center justify-between text-xs font-medium tabular-nums', isDark ? 'text-white/68' : 'text-[#646A75]')}>
               <span>{frontMetric.pct}% used</span>
               <span>
                 <Amount value={Math.max(0, frontMetric.limit - frontMetric.used)} currency={currency} /> left
@@ -236,14 +268,29 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
             </div>
           </>
         ) : (
-          <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-2.5 text-xs font-medium text-white/70 tabular-nums">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] px-2.5 py-1">
-              <span className="text-white/55">Balance</span>
-              <span className="font-bold text-white">
+          <div
+            className={cn(
+              'flex flex-wrap items-center gap-2 border-t pt-2.5 text-xs font-medium tabular-nums',
+              isDark ? 'border-white/[0.08] text-white/70' : 'border-black/[0.07] text-[#474D57]'
+            )}
+          >
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1',
+                isDark ? 'bg-white/[0.08]' : 'border border-black/[0.07] bg-[#F4F5F7]'
+              )}
+            >
+              <span className={isDark ? 'text-white/55' : 'text-[#646A75]'}>Balance</span>
+              <span className={cn('font-bold', isDark ? 'text-white' : 'text-[#111315]')}>
                 <Amount value={frontMetric.balance} currency={currency} />
               </span>
             </span>
-            <span className="inline-flex items-center rounded-full bg-white/[0.08] px-2.5 py-1 text-white/78">
+            <span
+              className={cn(
+                'inline-flex items-center rounded-full px-2.5 py-1',
+                isDark ? 'bg-white/[0.08] text-white/78' : 'border border-black/[0.07] bg-[#F4F5F7] text-[#474D57]'
+              )}
+            >
               {frontMetric.txCount} {frontMetric.txCount === 1 ? 'charge' : 'charges'} this month
             </span>
           </div>
@@ -253,7 +300,13 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
       {/* Right: Clean card pill switcher */}
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="hidden justify-end pb-0.5 md:flex">
-          <span aria-hidden="true" className="text-white/65 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-white">
+          <span
+            aria-hidden="true"
+            className={cn(
+              'transition-transform duration-200 group-hover:translate-x-0.5',
+              isDark ? 'text-white/65 group-hover:text-white' : 'text-[#8A909B] group-hover:text-[#111315]'
+            )}
+          >
             <Icon name="ChevronRight" size={16} />
           </span>
         </div>
@@ -271,7 +324,13 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
                 }}
                 className={cn(
                   'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[12px] px-3 py-1.5 text-xs font-semibold transition-colors',
-                  active ? 'bg-white/18 text-white' : 'bg-white/[0.06] text-white/78 hover:bg-white/12'
+                  isDark
+                    ? active
+                      ? 'bg-white/18 text-white'
+                      : 'bg-white/[0.06] text-white/78 hover:bg-white/12'
+                    : active
+                      ? 'border border-black/[0.10] bg-white text-[#111315] shadow-[0_4px_12px_-4px_rgba(15,17,21,0.16)]'
+                      : 'border border-transparent bg-black/[0.045] text-[#4C525C] hover:bg-black/[0.08]'
                 )}
               >
                 <span className="flex min-w-0 items-center gap-2">
@@ -282,7 +341,18 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
                   />
                   <span className="truncate">{card.name}</span>
                 </span>
-                <span className={cn('shrink-0 text-[11px] font-bold tabular-nums', m.isHigh ? 'text-rose-300' : 'text-white/90')}>
+                <span
+                  className={cn(
+                    'shrink-0 text-[11px] font-bold tabular-nums',
+                    m.isHigh
+                      ? isDark
+                        ? 'text-rose-300'
+                        : 'text-[#BE123C]'
+                      : isDark
+                        ? 'text-white/90'
+                        : 'text-[#111315]'
+                  )}
+                >
                   <Amount value={m.used} currency={currency} />
                 </span>
               </button>
@@ -290,7 +360,7 @@ export const CardsStageCard: React.FC<CardsStageCardProps> = ({
           })}
         </div>
         {cards.length > 4 && (
-          <span className="pt-0.5 text-right text-[10px] font-semibold text-white/55">
+          <span className={cn('pt-0.5 text-right text-[10px] font-semibold', isDark ? 'text-white/55' : 'text-[#6C727E]')}>
             +{cards.length - 4} more in Inspector
           </span>
         )}

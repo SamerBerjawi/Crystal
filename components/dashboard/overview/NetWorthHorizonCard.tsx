@@ -2,10 +2,12 @@ import React, { useContext, useId, useMemo, useState } from 'react';
 import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
 import type { Currency, FinancialGoal } from '../../../types';
 import { getMainCurrency, parseLocalDate } from '../../../utils';
+import { useIsDark } from '../../../hooks/useIsDark';
 import { Amount, PrivacyContext } from '../../ui/Money';
 import Icon from '../../ui/Icon';
 import { useWidgetBox } from '../../ui/WidgetGrid';
 import { cn } from '../../../lib/utils';
+import { LIGHT_APPLE_SURFACE } from './overviewTheme';
 
 export interface NetWorthSeriesPoint {
   name: string;
@@ -50,7 +52,14 @@ function softenSeries(vals: number[], pinnedIndices: Set<number>, passes = 1): n
   return curr;
 }
 
-/** Locked Widget #2 · Net worth over time (DH1 · Midnight Sapphire Aurora — Dual-Epoch Danger Horizon). */
+const DARK_NEUTRAL_SURFACE: React.CSSProperties = {
+  backgroundColor: '#0E0E10',
+  backgroundImage:
+    'radial-gradient(ellipse 85% 60% at 62% 16%, rgba(255,255,255,0.05) 0%, rgba(160,160,168,0.03) 44%, #0B0B0D 84%)',
+  boxShadow: '0 22px 44px -20px rgba(0,0,0,0.74), inset 0 1px 0 rgba(255,255,255,0.11)',
+};
+
+/** Locked Widget #2 · Net worth over time (Neutral Obsidian in dark, L2 Pure Apple Studio in light). */
 export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
   data,
   currency = getMainCurrency(),
@@ -60,6 +69,7 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
   onInspect,
   size = 'm',
 }) => {
+  const isDark = useIsDark();
   const uid = useId().replace(/:/g, '');
   const box = useWidgetBox();
   const isPrivate = useContext(PrivacyContext);
@@ -67,6 +77,7 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
 
   const isCompact = box.width > 0 ? box.width < 320 : size === 's';
   const isWide = box.width > 0 ? box.width >= 680 : size === 'l';
+  const surfaceStyle = isDark ? DARK_NEUTRAL_SURFACE : LIGHT_APPLE_SURFACE;
 
   const { points, todayIdx, lowIdx, lowVal, yMin, yMax, goalMarks } = useMemo(() => {
     const raw: ParsedPoint[] = [];
@@ -139,23 +150,42 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
         type="button"
         onClick={onInspect}
         aria-label="Net worth over time: no balance history yet"
-        className="di-dark group flex h-full w-full cursor-pointer flex-col justify-between rounded-[30px] p-6 text-left text-white transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
-        style={{
-          backgroundColor: '#070B14',
-          backgroundImage:
-            'radial-gradient(ellipse 92% 68% at 62% 24%, rgba(56,189,248,0.24) 0%, rgba(15,40,80,0.5) 45%, #070B14 82%)',
-          boxShadow: '0 22px 44px -20px rgba(0,0,0,0.72), inset 0 1px 0 rgba(125,211,252,0.2)',
-        }}
+        className={cn(
+          'group flex h-full w-full cursor-pointer flex-col justify-between rounded-[30px] p-6 text-left transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400',
+          isDark ? 'di-dark text-white' : 'di-light text-[#0F172A]'
+        )}
+        style={surfaceStyle}
       >
         <div className="flex w-full items-center justify-between">
-          <span className="rounded-full bg-white/12 px-3 py-1 text-xs font-semibold text-white/85">Net worth</span>
-          <span aria-hidden="true" className="text-white/65 transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
+          <span
+            className={cn(
+              'rounded-full px-3 py-1 text-xs font-semibold',
+              isDark ? 'bg-white/12 text-white/85' : 'bg-black/[0.06] text-[#474D57]'
+            )}
+          >
+            Net worth
+          </span>
+          <span
+            aria-hidden="true"
+            className={cn('transition-transform group-hover:translate-x-0.5', isDark ? 'text-white/65' : 'text-[#8A909B]')}
+          >
+            <Icon name="ChevronRight" size={16} />
+          </span>
         </div>
         <div className="my-2 space-y-1">
           <p className="text-lg font-bold tracking-tight">No balance history yet</p>
-          <p className="max-w-[30ch] text-xs text-blue-100/70">Add an account balance to plot your trajectory and floor.</p>
+          <p className={cn('max-w-[30ch] text-xs', isDark ? 'text-white/60' : 'text-[#64748B]')}>
+            Add an account balance to plot your trajectory and floor.
+          </p>
         </div>
-        <span className="self-start rounded-full bg-white px-4 py-1.5 text-xs font-bold text-[#070B14]">Open details ›</span>
+        <span
+          className={cn(
+            'self-start rounded-full px-4 py-1.5 text-xs font-bold',
+            isDark ? 'bg-white text-[#0E0E10]' : 'bg-[#111315] text-white'
+          )}
+        >
+          Open details ›
+        </span>
       </button>
     );
   }
@@ -225,6 +255,11 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
   const todayXPct = xPct(todayIdx);
   const floorLabelSide = lowXPct > 60 ? 'left-3.5' : 'right-3.5';
 
+  const actStroke = isDark ? '#F59E6C' : '#EA580C';
+  const projStroke = isDark ? '#60A5FA' : '#2563EB';
+  const floorStroke = isDark ? '#FB7185' : '#F43F5E';
+  const todayDashStroke = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(15,23,42,0.28)';
+
   const handleMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const rel = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
@@ -244,43 +279,41 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
         }
       }}
       aria-label="Net worth over time. Open trajectory inspector."
-      className="di-dark group flex h-full w-full cursor-pointer flex-col justify-between overflow-hidden rounded-[30px] text-left text-white transition-transform duration-300 ease-out hover:-translate-y-0.5 active:scale-[0.994] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
-      style={{
-        backgroundColor: '#070B14',
-        backgroundImage:
-          'radial-gradient(ellipse 92% 68% at 62% 24%, rgba(56,189,248,0.24) 0%, rgba(15,40,80,0.5) 45%, #070B14 82%)',
-        boxShadow: '0 22px 44px -20px rgba(0,0,0,0.74), inset 0 1px 0 rgba(125,211,252,0.2)',
-      }}
+      className={cn(
+        'group flex h-full w-full cursor-pointer flex-col justify-between overflow-hidden rounded-[30px] text-left transition-transform duration-300 ease-out hover:-translate-y-0.5 active:scale-[0.994] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400',
+        isDark ? 'di-dark text-white' : 'di-light text-[#0F172A]'
+      )}
+      style={surfaceStyle}
     >
       {/* Dual-Epoch From → Bridge → To Header */}
       <div className={cn('w-full shrink-0', isCompact ? 'px-4 pt-4 pb-2' : 'px-5 pt-5 pb-2')}>
         {isCompact ? (
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-blue-100/68">
+              <div className={cn('text-[10px] font-bold uppercase tracking-wider', isDark ? 'text-white/60' : 'text-[#64748B]')}>
                 {activePt ? shortDate(activePt.date) : 'Now → End'}
               </div>
               <div className="mt-1 flex items-center gap-1.5 tabular-nums text-lg font-bold leading-none">
                 <Amount value={activePt ? activePt.val : todayPt.val} currency={currency} />
                 {hasForecast && !activePt && (
                   <>
-                    <span className="text-white/40 font-normal">→</span>
-                    <Amount value={endPt.val} currency={currency} className="text-sky-400" />
+                    <span className={cn('font-normal', isDark ? 'text-white/40' : 'text-[#94A3B8]')}>→</span>
+                    <Amount value={endPt.val} currency={currency} className={isDark ? 'text-sky-400' : 'text-[#0284C7]'} />
                   </>
                 )}
               </div>
             </div>
-            <span aria-hidden="true" className="text-white/65"><Icon name="ChevronRight" size={16} /></span>
+            <span aria-hidden="true" className={isDark ? 'text-white/65' : 'text-[#8A909B]'}><Icon name="ChevronRight" size={16} /></span>
           </div>
         ) : (
           <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2 sm:flex-nowrap">
             <div className="min-w-0 shrink-0">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-blue-100/68">
+              <div className={cn('text-[11px] font-bold uppercase tracking-wider', isDark ? 'text-white/60' : 'text-[#64748B]')}>
                 {activePt
                   ? `${activePt.isProjected ? 'Est' : 'Actual'} · ${shortDate(activePt.date)}`
                   : `Today · ${shortDate(todayPt.date)}`}
               </div>
-              <div className="mt-1 whitespace-nowrap tabular-nums text-[clamp(1.35rem,2.4vw,1.875rem)] font-bold leading-none tracking-tight text-white">
+              <div className={cn('mt-1 whitespace-nowrap tabular-nums text-[clamp(1.35rem,2.4vw,1.875rem)] font-bold leading-none tracking-tight', isDark ? 'text-white' : 'text-[#0F172A]')}>
                 <Amount value={activePt ? activePt.val : todayPt.val} currency={currency} />
               </div>
             </div>
@@ -290,10 +323,16 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
                 className={cn(
                   'shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums',
                   activeGoal
-                    ? 'border border-amber-300/45 bg-amber-400/22 text-amber-200'
+                    ? isDark
+                      ? 'border border-amber-300/45 bg-amber-400/22 text-amber-200'
+                      : 'border border-amber-400/50 bg-[#FEF3C7] text-[#92400E]'
                     : bridgeUp
-                      ? 'bg-emerald-400/20 text-emerald-200'
-                      : 'bg-rose-500/22 text-rose-200'
+                      ? isDark
+                        ? 'bg-emerald-400/20 text-emerald-200'
+                        : 'bg-[#D1FAE5] text-[#047857]'
+                      : isDark
+                        ? 'bg-rose-500/22 text-rose-200'
+                        : 'bg-[#FFE4E6] text-[#BE123C]'
                 )}
               >
                 {activeGoal ? (
@@ -305,17 +344,17 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
                   </span>
                 )}
               </span>
-              <div className="h-px flex-1 bg-white/18 sm:mt-2 sm:w-full sm:flex-none" aria-hidden="true" />
+              <div className={cn('h-px flex-1 sm:mt-2 sm:w-full sm:flex-none', isDark ? 'bg-white/18' : 'bg-[#E2E8F0]')} aria-hidden="true" />
             </div>
 
             <div className="shrink-0 text-right">
-              <div className="flex items-center justify-end gap-1 text-[11px] font-bold uppercase tracking-wider text-blue-100/68">
+              <div className={cn('flex items-center justify-end gap-1 text-[11px] font-bold uppercase tracking-wider', isDark ? 'text-white/60' : 'text-[#64748B]')}>
                 <span>{hasForecast ? `${shortDate(endPt.date)} · Est` : shortDate(points[0].date)}</span>
-                <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5">
+                <span aria-hidden="true" className={cn('transition-transform group-hover:translate-x-0.5', isDark ? 'group-hover:text-white' : 'text-[#8A909B] group-hover:text-[#0F172A]')}>
                   <Icon name="ChevronRight" size={15} />
                 </span>
               </div>
-              <div className="mt-1 whitespace-nowrap tabular-nums text-[clamp(1.35rem,2.4vw,1.875rem)] font-bold leading-none tracking-tight text-sky-400">
+              <div className={cn('mt-1 whitespace-nowrap tabular-nums text-[clamp(1.35rem,2.4vw,1.875rem)] font-bold leading-none tracking-tight', isDark ? 'text-sky-400' : 'text-[#0284C7]')}>
                 <Amount value={hasForecast ? endPt.val : points[0].val} currency={currency} />
               </div>
             </div>
@@ -337,38 +376,46 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
         >
           <defs>
             <linearGradient id={`af-${uid}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#F59E6C" stopOpacity="0.34" />
-              <stop offset="100%" stopColor="#F59E6C" stopOpacity="0.02" />
+              <stop offset="0%" stopColor={actStroke} stopOpacity={isDark ? '0.32' : '0.18'} />
+              <stop offset="100%" stopColor={actStroke} stopOpacity="0.02" />
             </linearGradient>
             <linearGradient id={`pf-${uid}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.01" />
+              <stop offset="0%" stopColor={projStroke} stopOpacity={isDark ? '0.2' : '0.14'} />
+              <stop offset="100%" stopColor={projStroke} stopOpacity="0.01" />
             </linearGradient>
             <linearGradient id={`fl-${uid}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#FB7185" stopOpacity="0.28" />
-              <stop offset="100%" stopColor="#FB7185" stopOpacity="0.06" />
+              <stop offset="0%" stopColor={floorStroke} stopOpacity={isDark ? '0.26' : '0.13'} />
+              <stop offset="100%" stopColor={floorStroke} stopOpacity={isDark ? '0.06' : '0.03'} />
             </linearGradient>
           </defs>
           <rect x="0" y={floorY} width={W} height={Math.max(0, H - floorY)} fill={`url(#fl-${uid})`} />
-          <line x1="0" y1={floorY} x2={W} y2={floorY} stroke="#FB7185" strokeWidth="1.3" strokeDasharray="4 4" opacity="0.82" vectorEffect="non-scaling-stroke" />
+          <line x1="0" y1={floorY} x2={W} y2={floorY} stroke={floorStroke} strokeWidth="1.3" strokeDasharray="4 4" opacity={isDark ? '0.82' : '0.78'} vectorEffect="non-scaling-stroke" />
           {actArea && <path d={actArea} fill={`url(#af-${uid})`} />}
           {projArea && <path d={projArea} fill={`url(#pf-${uid})`} />}
           {hasForecast && (
-            <line x1={xOf(todayIdx)} y1="0" x2={xOf(todayIdx)} y2={H} stroke="rgba(255,255,255,0.4)" strokeWidth="1.2" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+            <line x1={xOf(todayIdx)} y1="0" x2={xOf(todayIdx)} y2={H} stroke={todayDashStroke} strokeWidth="1.2" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
           )}
-          {actLine && <path d={actLine} fill="none" stroke="#F59E6C" strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
-          {projLine && <path d={projLine} fill="none" stroke="#60A5FA" strokeWidth="2.2" strokeDasharray="5 4" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
+          {actLine && <path d={actLine} fill="none" stroke={actStroke} strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
+          {projLine && <path d={projLine} fill="none" stroke={projStroke} strokeWidth="2.2" strokeDasharray="5 4" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
         </svg>
 
         {/* Crisp HTML overlays (never stretched or clipped!) */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute z-10 size-2.5 rounded-full border-2 border-[#090C12] bg-rose-400 ring-2 ring-rose-400/40 shadow-[0_0_10px_#FB7185]"
+          className={cn(
+            'pointer-events-none absolute z-10 size-2.5 rounded-full border-2 ring-2',
+            isDark
+              ? 'border-[#0E0E10] bg-rose-400 ring-rose-400/40 shadow-[0_0_10px_#FB7185]'
+              : 'border-white bg-rose-500 ring-rose-500/25'
+          )}
           style={{ left: `${Math.min(97.5, Math.max(2.5, lowXPct))}%`, top: `${floorYPct}%`, transform: 'translate(-50%, -50%)' }}
         />
         <div
           className={cn(
-            'pointer-events-none absolute z-10 rounded-full border border-rose-400/45 bg-[#18080C]/85 px-2.5 py-0.5 text-[11px] font-bold text-rose-200 tabular-nums whitespace-nowrap',
+            'pointer-events-none absolute z-10 rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums whitespace-nowrap',
+            isDark
+              ? 'border-rose-400/45 bg-[#18080C]/85 text-rose-200'
+              : 'border-rose-300 bg-[#FFF1F2]/95 text-[#BE123C]',
             floorLabelSide
           )}
           style={
@@ -390,7 +437,10 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
         {!isCompact && hasForecast && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute top-1.5 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#0A0D12]"
+            className={cn(
+              'pointer-events-none absolute top-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold',
+              isDark ? 'bg-white text-[#0E0E10]' : 'bg-[#0F172A] text-white shadow-xs'
+            )}
             style={{ left: `${Math.min(84, todayXPct)}%`, transform: 'translateX(6px)' }}
           >
             Today
@@ -404,7 +454,8 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
               key={`${g.label}-${g.date}`}
               aria-hidden="true"
               className={cn(
-                'pointer-events-none absolute z-20 size-2.5 rounded-[2px] border-[1.5px] border-[#090C12] bg-amber-300 transition-transform duration-150',
+                'pointer-events-none absolute z-20 size-2.5 rounded-[2px] border-[1.5px] transition-transform duration-150',
+                isDark ? 'border-[#0E0E10] bg-amber-300' : 'border-white bg-amber-500',
                 isHot && 'scale-150 shadow-[0_0_12px_rgba(252,211,77,0.85)]'
               )}
               style={{
@@ -420,23 +471,23 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
           <>
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute bottom-0 top-0 w-[1.5px] -translate-x-1/2 bg-white/60"
+              className={cn('pointer-events-none absolute bottom-0 top-0 w-[1.5px] -translate-x-1/2', isDark ? 'bg-white/60' : 'bg-[#0F172A]/45')}
               style={{ left: `${xPct(hoverIdx)}%` }}
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-white shadow-[0_0_12px_rgba(255,255,255,0.6)]"
+              className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-white shadow-[0_0_12px_rgba(0,0,0,0.22)]"
               style={{
                 left: `${Math.min(98, Math.max(2, xPct(hoverIdx)))}%`,
                 top: `${yPct(softYVal(hoverIdx))}%`,
-                borderColor: activePt.isProjected ? '#60A5FA' : '#F59E6C',
+                borderColor: activePt.isProjected ? projStroke : actStroke,
               }}
             />
           </>
         )}
 
         {isWide && (
-          <div className="pointer-events-none absolute inset-x-5 bottom-2.5 flex items-center justify-between text-[11px] font-semibold text-blue-100/65">
+          <div className={cn('pointer-events-none absolute inset-x-5 bottom-2.5 flex items-center justify-between text-[11px] font-semibold', isDark ? 'text-white/55' : 'text-[#64748B]')}>
             <span>{shortDate(points[0].date)}</span>
             <span>{shortDate(endPt.date)}</span>
           </div>
