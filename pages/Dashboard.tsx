@@ -1178,6 +1178,31 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
         showLifeEvents={showLifeEvents}
         setShowLifeEvents={setShowLifeEvents}
         onManageLifeEvents={() => setLifeEventsOpen(true)}
+        snapshot={{
+          netWorth: eurToDisplay(netWorth),
+          cashAvailable: eurToDisplay(cashAvailable),
+          assets: eurToDisplay(totalAssets),
+          liabilities: eurToDisplay(Math.abs(totalDebt)),
+          investments: eurToDisplay(investmentsTotal),
+          monthlyIncome: eurToDisplay(income),
+          monthlyExpenses: eurToDisplay(expenses),
+          savingsRate,
+          netWorthDelta: netWorthChange !== null ? eurToDisplay(netWorthChange) : null,
+          periodLabel,
+          incomeDeltaBadge: incomeChange,
+          expenseDeltaBadge: expenseChange,
+          savingsDeltaBadge: monthDeltas.saved.badge,
+        }}
+        opportunities={opportunities}
+        timelineDays={timelineDays}
+        watchlist={{
+          entries: watchlistEntries,
+          options: watchlistOptions,
+          onAdd: addWatchlistItem,
+          onRemove: removeWatchlistItem,
+          onMove: moveWatchlistItem,
+          onPinDefaults: pinDefaultWatchlist,
+        }}
       />
     </div>
   );

@@ -37,8 +37,9 @@ export const AccountsVaultCard: React.FC<AccountsVaultCardProps> = ({
 }) => {
   const box = useWidgetBox();
   const isCompact = box.width > 0 && box.width < 245;
+  const isTall = box.height >= 420;
 
-  const { open, liquidTotal, topAccounts } = useMemo(() => {
+  const { open, liquidTotal, rankedAccounts } = useMemo(() => {
     const visible = accounts.filter(holdsMoney);
     const liquid = visible
       .filter(isLiquidAccount)
@@ -46,7 +47,7 @@ export const AccountsVaultCard: React.FC<AccountsVaultCardProps> = ({
     const ranked = [...visible].sort(
       (a, b) => Math.abs(toDisplay(b.balance, b.currency)) - Math.abs(toDisplay(a.balance, a.currency))
     );
-    return { open: visible, liquidTotal: liquid, topAccounts: ranked.slice(0, 4) };
+    return { open: visible, liquidTotal: liquid, rankedAccounts: ranked };
   }, [accounts, toDisplay]);
 
   if (open.length === 0) {
@@ -71,7 +72,11 @@ export const AccountsVaultCard: React.FC<AccountsVaultCardProps> = ({
     );
   }
 
-  const remaining = Math.max(0, open.length - topAccounts.length);
+  const rowEstimate = isTall ? 46 : 36;
+  const availListH = box.height > 0 ? Math.max(120, box.height - 150) : 156;
+  const maxVisible = Math.max(4, Math.min(open.length, Math.floor(availListH / rowEstimate)));
+  const visibleAccounts = rankedAccounts.slice(0, maxVisible);
+  const remaining = Math.max(0, open.length - visibleAccounts.length);
 
   return (
     <button
@@ -115,25 +120,30 @@ export const AccountsVaultCard: React.FC<AccountsVaultCardProps> = ({
       </div>
 
       {/* Ultra-clean ranked account rows */}
-      <div className={cn('flex min-h-0 flex-1 flex-col justify-between pb-3 pt-1', isCompact ? 'px-3.5' : 'px-4')}>
-        <ul className="divide-y divide-white/[0.07]">
-          {topAccounts.map(acc => {
+      <div className={cn('flex min-h-0 flex-1 flex-col pb-3 pt-1', isCompact ? 'px-3.5' : 'px-4')}>
+        <ul className="no-scrollbar min-h-0 flex-1 divide-y divide-white/[0.07] overflow-y-auto">
+          {visibleAccounts.map(acc => {
             const val = toDisplay(acc.balance, acc.currency);
             const dot = DOT_BY_TYPE[acc.type] ?? '#94A3B8';
             return (
-              <li key={acc.id} className="flex items-center justify-between gap-2 py-2">
+              <li key={acc.id} className={cn('flex items-center justify-between gap-2', isTall && !isCompact ? 'py-2.5' : 'py-2')}>
                 <span className="flex min-w-0 items-center gap-2.5">
                   <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: dot }} />
-                  <span className="truncate text-xs font-semibold text-white/92">{acc.name}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-xs font-semibold text-white/92">{acc.name}</span>
+                    {isTall && !isCompact && (
+                      <span className="block truncate text-[10px] font-medium text-white/48">{acc.type}</span>
+                    )}
+                  </span>
                 </span>
-                <span className={cn('shrink-0 text-xs font-bold tabular-nums', val < 0 ? 'text-rose-300' : 'text-white')}>
+                <span className={cn('shrink-0 whitespace-nowrap text-xs font-bold tabular-nums', val < 0 ? 'text-rose-300' : 'text-white')}>
                   <Amount value={val} currency={currency} />
                 </span>
               </li>
             );
           })}
         </ul>
-        <div className="flex items-center justify-between pt-1.5 text-[11px] font-medium text-white/55">
+        <div className="mt-1 flex shrink-0 items-center justify-between border-t border-white/[0.07] pt-2 text-[11px] font-medium text-white/55">
           <span>{remaining > 0 ? `+${remaining} more account${remaining > 1 ? 's' : ''}` : `${open.length} account${open.length > 1 ? 's' : ''}`}</span>
           <span className="font-semibold text-white/75">View all</span>
         </div>

@@ -61,18 +61,18 @@ export const OVERVIEW_WIDGETS: Record<string, OverviewWidgetMeta> = {
   wealthVelocity: { title: 'Wealth velocity', tab: 'wealth', purpose: 'Monthly savings vs average pace', icon: 'zap', span: 3, rows: 4 },
   netWorthBridge: { title: 'Net worth bridge', tab: 'wealth', purpose: 'Drivers of net worth change', icon: 'git_branch', span: 6, rows: 5, phoneHeight: 460 },
   insights: { title: 'Insights', tab: 'upcoming', purpose: 'Low balance alerts and anomalies', icon: 'lightbulb', span: 3, rows: 4, deps: ['insights', 'forecast'] },
-  askCrystal: { title: 'Ask Crystal', tab: 'summary', purpose: 'Quick prompts or tool shortcuts', icon: 'auto_awesome', span: 6, rows: 2 },
-  financialSnapshot: { title: 'Financial snapshot', tab: 'summary', purpose: '8 core metrics with module links', icon: 'dashboard-square-02', span: 6, rows: 3, deps: ['ratios'] },
+  askCrystal: { title: 'Ask Crystal', tab: 'summary', purpose: 'Quick prompts or tool shortcuts', icon: 'auto_awesome', span: 6, rows: 2, headless: true },
+  financialSnapshot: { title: 'Financial snapshot', tab: 'summary', purpose: '8 core metrics with module links', icon: 'dashboard-square-02', span: 6, rows: 3, deps: ['ratios'], headless: true },
   financialHealth: { title: 'Financial health', tab: 'wealth', purpose: 'Overall score across 7 pillars', icon: 'shield', span: 6, rows: 4, deps: ['forecast', 'ratios'] },
   cashFlowSnapshot: { title: 'Cash flow snapshot', tab: 'upcoming', purpose: 'Today, 30d, 90d & 1Y outlook', icon: 'fast_forward', span: 6, rows: 3, deps: ['forecast'] },
   upcomingEvents: { title: 'Upcoming events', tab: 'upcoming', purpose: 'Incoming & outgoing payments ahead', icon: 'calendar_check', span: 3, rows: 4, deps: ['forecast'] },
-  financialTimeline: { title: 'Financial timeline', tab: 'summary', purpose: 'Past, today & future money stream', icon: 'rows', span: 6, rows: 4, deps: ['forecast'] },
+  financialTimeline: { title: 'Financial timeline', tab: 'summary', purpose: 'Past, today & future money stream', icon: 'rows', span: 6, rows: 4, deps: ['forecast'], headless: true },
   calendarPreview: { title: 'Calendar preview', tab: 'upcoming', purpose: 'Mini month view of money dates', icon: 'calendar-03', span: 3, rows: 4, phoneHeight: 380, deps: ['forecast'] },
   investmentSnapshot: { title: 'Investment snapshot', tab: 'wealth', purpose: 'Portfolio value, return & movers', icon: 'show_chart', span: 6, rows: 4 },
   spendingActivity: { title: 'Spending activity', tab: 'spending', purpose: 'Heatmap, daily trend & top spend', icon: 'bar_chart', span: 6, rows: 4 },
   goalsOverview: { title: 'Goals overview', tab: 'wealth', purpose: 'Progress, milestones & ETA', icon: 'target', span: 6, rows: 4, deps: ['forecast'] },
-  opportunities: { title: 'Opportunities', tab: 'summary', purpose: 'Actionable savings & cash moves', icon: 'lightbulb', span: 6, rows: 3, deps: ['ratios'] },
-  watchlist: { title: 'Watchlist', tab: 'summary', purpose: 'Pinned metrics, accounts & goals', icon: 'pin', span: 3, rows: 4, deps: ['ratios', 'categoryOutflows'] },
+  opportunities: { title: 'Opportunities', tab: 'summary', purpose: 'Actionable savings & cash moves', icon: 'lightbulb', span: 6, rows: 3, deps: ['ratios'], headless: true },
+  watchlist: { title: 'Watchlist', tab: 'summary', purpose: 'Pinned metrics, accounts & goals', icon: 'pin', span: 3, rows: 4, deps: ['ratios', 'categoryOutflows'], headless: true },
 };
 
 /** Returns true if any mounted widget declares the given data dependency. */

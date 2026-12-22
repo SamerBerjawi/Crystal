@@ -79,7 +79,7 @@ export const OverviewNetWorthHero: React.FC<OverviewNetWorthHeroProps> = ({
                 )}
               >
                 <Icon name={isUp ? 'arrow_upward' : 'arrow_downward'} size={13} />
-                <Amount value={isUp ? Math.abs(change) : change} currency={currency} />
+                <Amount value={Math.abs(change)} currency={currency} />
                 <span className="font-medium opacity-85">{period}</span>
               </span>
             )}
@@ -115,7 +115,7 @@ export const OverviewNetWorthHero: React.FC<OverviewNetWorthHeroProps> = ({
         )}
         <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-4">
           {segments.map(seg => (
-            <div key={seg.label} className="min-w-0">
+            <div key={seg.label} className={cn('min-w-0', seg.value === 0 && 'opacity-50')}>
               <dt className="flex items-center gap-1.5 text-[11px] font-medium text-white/62">
                 <span
                   aria-hidden="true"
@@ -217,6 +217,33 @@ export const OverviewNeedsYou: React.FC<OverviewNeedsYouProps> = ({
             Bills, categories and matches are up to date.
           </p>
         </div>
+      ) : waiting.length === 1 ? (
+        <>
+          <div className="my-2 flex flex-1 flex-col justify-center">
+            <span className="tabular-nums text-[42px] font-bold leading-none tracking-tight text-white">
+              {waiting[0].count}
+            </span>
+            <p className="mt-1.5 truncate text-sm font-medium text-white/75">
+              {waiting[0].label}
+            </p>
+          </div>
+          {likelyCount > 0 && onConfirmLikely ? (
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                onConfirmLikely();
+              }}
+              className="mt-1 w-full cursor-pointer rounded-full bg-white py-2 text-center text-xs font-bold text-[#090B0E] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+            >
+              Confirm {likelyCount} likely
+            </button>
+          ) : (
+            <span className="mt-1 inline-flex w-full items-center justify-center rounded-full bg-white/12 py-2 text-xs font-bold text-white transition-colors group-hover:bg-white/18">
+              Review queue ›
+            </span>
+          )}
+        </>
       ) : (
         <>
           <ul className="my-2 w-full divide-y divide-white/[0.08] text-xs">
