@@ -31,6 +31,7 @@ import { mergeWarrantTaxBills } from '../utils/forecastModel';
 import { isUncategorised } from '../utils/overviewSummary';
 import { buildPriorityItems, type PriorityItem, type QuickActionId } from '../utils/priorityCenter';
 import { computeFinancialHealth, type FinancialHealthResult } from '../utils/financialHealthModel';
+import type { KeyRatiosData } from '../components/dashboard/wealth/KeyRatiosVitalsCard';
 import {
   buildCalendarPreview,
   buildFinancialTimeline,
@@ -484,6 +485,27 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
     return { cashAvailable: cash, investmentsTotal: inv };
   }, [analyticsSelectedAccounts, transactions, loanPaymentOverrides]);
 
+  const keyRatiosData: KeyRatiosData = useMemo(() => {
+    const { debtRatio, runway, saving, owing } = computeKeyRatioGauges(analyticsAccounts, analyticsTransactions, liquidityRatio, savingsRate);
+    return {
+      liquidityMonths: liquidityRatio,
+      runwayTone: runway.tone,
+      runwayStatus: runway.status,
+      savingsRate,
+      savingTone: saving.tone,
+      savingStatus: saving.status,
+      debtRatio,
+      owingTone: owing.tone,
+      owingStatus: owing.status,
+      income,
+      expenses,
+      netFlow: safeRound(income - expenses, 2),
+      totalAssets,
+      totalDebt,
+      cashAvailable,
+    };
+  }, [analyticsAccounts, analyticsTransactions, liquidityRatio, savingsRate, income, expenses, totalAssets, totalDebt, cashAvailable]);
+
   const netWorthChange = useMemo(() => {
     const history = netWorthData.filter(point => point.value !== undefined);
     return history.length < 2 ? null : safeRound(netWorth - history[0].value!, 2);
@@ -635,7 +657,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
 
   const allWidgets: Widget[] = useMemo(() => {
     return buildDashboardWidgets({
-      income, expenses, incomeChange, expenseChange, periodFlowBuckets, preferredCurrency, eurToDisplay, displayToEur, toPreferred, safeToSpend, setCushion, accounts, transactions, conversionRates, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, tasks, allRecurringItems, billsAndPayments, financialGoals: goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, next30, lowestBalanceForecasts, creditCardStatements, analyticsTransactions, analyticsSelectedAccountIds, expenseCategories, incomeCategories, allCategories, handleCategoryClick, calendarTransactions, handleCalendarDay, netWorthData, netWorthTrendColor, showForecast, showGoals, lifeEvents: showLifeEvents ? lifeEvents : EMPTY_EVENTS, selectedAccountIds, budgets, duration, handleBudgetClick, recentTransactions, handleTransactionClick, filteredTransactions, activeInsights, dismissInsight, aiReady, onOpenAssistant,
+      income, expenses, incomeChange, expenseChange, periodFlowBuckets, preferredCurrency, eurToDisplay, displayToEur, toPreferred, safeToSpend, setCushion, accounts, transactions, conversionRates, onOpenAccount, setCurrentPage, keyRatios, keyRatiosData, assetAllocationData, assetGroups, liabilityGroups, globalTotalAssets, globalTotalDebt, globalAssetBreakdown, globalDebtBreakdown, tasks, allRecurringItems, billsAndPayments, financialGoals: goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, next30, lowestBalanceForecasts, creditCardStatements, analyticsTransactions, analyticsSelectedAccountIds, expenseCategories, incomeCategories, allCategories, handleCategoryClick, calendarTransactions, handleCalendarDay, netWorthData, netWorthTrendColor, showForecast, showGoals, lifeEvents: showLifeEvents ? lifeEvents : EMPTY_EVENTS, selectedAccountIds, budgets, duration, forecastDuration, setForecastDuration, safetyBuffer: eurToDisplay(preferences.safeToSpendCushion ?? 0), handleBudgetClick, recentTransactions, handleTransactionClick, filteredTransactions, activeInsights, dismissInsight, aiReady, onOpenAssistant,
       netWorth, cashAvailable, totalAssets, totalDebt, investmentsTotal, savingsRate, netWorthChange, periodLabel, incomeDeltaBadge: incomeChange, expenseDeltaBadge: expenseChange, savingsDeltaBadge: monthDeltas.saved.badge, financialHealth,
       cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview,
       investmentSnapshot, spendingActivity, goalsOverview,
@@ -647,7 +669,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       onInspect: handleInspect,
       toCategoriseCount: toCategorise,
     });
-  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview, investmentSnapshot, spendingActivity, goalsOverview, opportunities, watchlistEntries, watchlistOptions, addWatchlistItem, removeWatchlistItem, moveWatchlistItem, pinDefaultWatchlist, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions, handleInspect, toCategorise]);
+  }, [next30, calendarTransactions, handleCalendarDay, conversionRates, periodFlowBuckets, activeInsights, dismissInsight, aiReady, onOpenAssistant, safeToSpend, eurToDisplay, displayToEur, toPreferred, isFirstVisit, setCushion, selectedAccounts, onOpenAccount, setCurrentPage, keyRatios, keyRatiosData, assetAllocationData, assetGroups, liabilityGroups, netWorth, cashAvailable, investmentsTotal, savingsRate, netWorthChange, periodLabel, monthDeltas.saved.badge, financialHealth, cashFlowHorizons, upcomingEventsSummary, timelineDays, calendarPreview, investmentSnapshot, spendingActivity, goalsOverview, opportunities, watchlistEntries, watchlistOptions, addWatchlistItem, removeWatchlistItem, moveWatchlistItem, pinDefaultWatchlist, income, expenses, incomeChange, expenseChange, incomeSparkline, expenseSparkline, tasks, allRecurringItems, billsAndPayments, goalProgress, recurringTransactionOverrides, saveTask, handleProcessItem, lowestBalanceForecasts, preferredCurrency, creditCardStatements, netWorthData, netWorthTrendColor, showForecast, showGoals, showLifeEvents, lifeEvents, selectedAccountIds, analyticsSelectedAccountIds, outflowsByCategory, handleCategoryClick, totalAssets, totalDebt, recentTransactions, allCategories, handleTransactionClick, globalTotalAssets, globalAssetBreakdown, globalTotalDebt, globalDebtBreakdown, budgets, transactions, expenseCategories, accounts, duration, forecastDuration, setForecastDuration, preferences.safeToSpendCushion, handleBudgetClick, filteredTransactions, incomeCategories, analyticsTransactions, handleInspect, toCategorise]);
 
   const saveLayout = useCallback((next: WidgetConfig[]) => {
     setPreferences(prev => ({ ...prev, dashboardLayouts: { ...(prev.dashboardLayouts || {}), [layoutKey]: sortPinnedFirst(next) } }));
@@ -1149,6 +1171,30 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
         onTransactionClick={handleTransactionClick}
         onQuickCategorize={handleQuickCategorize}
         expenseCategories={expenseCategories}
+        analyticsSelectedAccountIds={analyticsSelectedAccountIds}
+        onCategoryClick={handleCategoryClick}
+        periodFlow={{
+          income: eurToDisplay(income),
+          expenses: eurToDisplay(expenses),
+          incomeChange,
+          expenseChange,
+          buckets: periodFlowBuckets,
+        }}
+        calendarTransactions={calendarTransactions}
+        onCalendarDay={handleCalendarDay}
+        budgets={budgets}
+        onBudgetClick={handleBudgetClick}
+        filteredTransactions={filteredTransactions}
+        incomeCategories={incomeCategories}
+        financialHealth={financialHealth}
+        investmentSnapshot={investmentSnapshot}
+        keyRatiosData={keyRatiosData}
+        assetAllocation={{
+          assetGroups,
+          liabilityGroups,
+          totalAssets: globalTotalAssets,
+          totalDebt: globalTotalDebt,
+        }}
         netWorthDisplay={eurToDisplay(netWorth)}
         netWorthChangeDisplay={netWorthChange === null ? null : eurToDisplay(netWorthChange)}
         periodLabel={periodLabel}
@@ -1203,6 +1249,18 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
           onMove: moveWatchlistItem,
           onPinDefaults: pinDefaultWatchlist,
         }}
+        cashFlowHorizons={cashFlowHorizons}
+        next30={next30}
+        lowestBalanceForecasts={lowestBalanceForecasts}
+        activeInsights={activeInsights}
+        onDismissInsight={dismissInsight}
+        creditCardStatements={creditCardStatements}
+        agendaTasks={tasks}
+        agendaRecurring={allRecurringItems}
+        agendaBills={billsAndPayments}
+        agendaOverrides={recurringTransactionOverrides}
+        onAgendaTaskUpdate={saveTask}
+        onAgendaProcessItem={handleProcessItem}
       />
     </div>
   );

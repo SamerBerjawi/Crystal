@@ -324,8 +324,8 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
         onClick={onInspect}
         aria-label="Safe to spend: no spending account linked"
         className={cn(
-          'group flex h-full w-full cursor-pointer flex-col justify-between rounded-[30px] p-5 text-left transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60',
-          isDark ? 'di-dark text-white' : 'di-light text-[#111315]'
+          'group flex h-full w-full cursor-pointer flex-col justify-between rounded-[30px] p-5 text-left transition-transform duration-300 hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-offset-2',
+          isDark ? 'di-dark text-white focus-visible:outline-white/80' : 'di-light text-[#111315] focus-visible:outline-[#111315]'
         )}
         style={cardSurfaceStyle}
       >
@@ -363,20 +363,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
     );
   }
 
-  const pacePill = activeTick ? (
-    <span
-      className={cn(
-        'inline-flex max-w-full items-center gap-1.5 truncate rounded-full px-2.5 py-1 text-[11px] font-bold text-white tabular-nums',
-        isDark ? 'bg-white/16' : 'bg-[#111315]'
-      )}
-    >
-      <span className="truncate">{activeTick.readoutTitle}</span>
-      {activeTick.readoutAmount !== null && !isPrivate && (
-        <Amount value={activeTick.readoutAmount} currency={currency} className="shrink-0" />
-      )}
-      {activeTick.readoutNote && <span className="shrink-0 opacity-80">{activeTick.readoutNote}</span>}
-    </span>
-  ) : (
+  const pacePill = (
     <span
       className={cn(
         'inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full font-bold tabular-nums',
@@ -403,12 +390,96 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
     </span>
   );
 
+  const activeValueText = activeTick
+    ? `${activeTick.readoutTitle}${activeTick.readoutAmount !== null && !isPrivate ? `, ${activeTick.readoutAmount.toFixed(0)} ${currency}` : ''}${activeTick.readoutNote ? ` ${activeTick.readoutNote}` : ''}`
+    : `Today, ${mood === 'over' ? 'over budget' : `${toDisplay(data.perDay).toFixed(0)} ${currency} per day`}`;
+
+  const handleSpectrumPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (visibleTicks.length === 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const rel = Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const idx = Math.floor(rel * visibleTicks.length);
+    if (idx !== hoverIdx) setHoverIdx(idx);
+  };
+
+  const handleSpectrumKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (visibleTicks.length === 0) return;
+    const base = hoverIdx ?? (todaySlotIdx >= 0 ? todaySlotIdx : 0);
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setHoverIdx(Math.min(visibleTicks.length - 1, base + 1));
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setHoverIdx(Math.max(0, base - 1));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setHoverIdx(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setHoverIdx(visibleTicks.length - 1);
+    } else if (e.key === 'Escape') {
+      setHoverIdx(null);
+    }
+  };
+
+  const spectrumDividerPct =
+    todaySlotIdx > 0 && visibleTicks.length > 0 ? (todaySlotIdx / visibleTicks.length) * 100 : null;
+  const activeBarCenterPct =
+    hoverIdx !== null && visibleTicks.length > 0 ? ((hoverIdx + 0.5) / visibleTicks.length) * 100 : 50;
+
   const spectrum = (
     <div
-      className="flex w-full items-end gap-[4px]"
+      role="slider"
+      tabIndex={0}
+      aria-label="Daily spend spectrum"
+      aria-valuemin={1}
+      aria-valuemax={Math.max(1, visibleTicks.length)}
+      aria-valuenow={(hoverIdx ?? Math.max(0, todaySlotIdx)) + 1}
+      aria-valuetext={activeValueText}
+      className={cn(
+        'pointer-events-auto relative z-20 flex w-full touch-pan-y items-end gap-[4px] rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2',
+        isDark ? 'focus-visible:outline-emerald-400' : 'focus-visible:outline-[#111315]'
+      )}
       style={{ height: barMaxHeight + 14 }}
-      onMouseLeave={() => setHoverIdx(null)}
+      onPointerMove={handleSpectrumPointer}
+      onPointerDown={handleSpectrumPointer}
+      onPointerLeave={() => setHoverIdx(null)}
+      onBlur={() => setHoverIdx(null)}
+      onClick={onInspect}
+      onKeyDown={handleSpectrumKey}
     >
+      <span className="sr-only" aria-live="polite">{hoverIdx !== null ? activeValueText : ''}</span>
+      {/* Vertical hairline separating past 3-day spend from upcoming runway */}
+      {spectrumDividerPct !== null && (
+        <span
+          aria-hidden="true"
+          className={cn(
+            'pointer-events-none absolute bottom-0 top-1 w-px -translate-x-1/2 border-l border-dashed',
+            isDark ? 'border-white/25' : 'border-black/20'
+          )}
+          style={{ left: `${spectrumDividerPct}%` }}
+        />
+      )}
+      {/* Floating scrub tooltip anchored above the active spectrum bar */}
+      {activeTick && hoverIdx !== null && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            'pointer-events-none absolute -top-7 z-30 -translate-x-1/2 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums shadow-lg',
+            isDark ? 'border-white/15 bg-[#18181B]/95 text-white' : 'border-black/10 bg-[#111315]/95 text-white'
+          )}
+          style={{ left: `${Math.min(84, Math.max(16, activeBarCenterPct))}%` }}
+        >
+          <span>{activeTick.readoutTitle}</span>
+          {activeTick.readoutAmount !== null && !isPrivate && (
+            <>
+              <span className="mx-1 opacity-50">·</span>
+              <Amount value={activeTick.readoutAmount} currency={currency} />
+            </>
+          )}
+          {activeTick.readoutNote && <span className="ml-1 opacity-75">{activeTick.readoutNote}</span>}
+        </div>
+      )}
       {visibleTicks.map((t, idx) => {
         const barH = Math.max(18, Math.round(t.heightPct * barMaxHeight));
         const isActive = hoverIdx === idx;
@@ -456,16 +527,19 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
             onMouseEnter={() => setHoverIdx(idx)}
           >
             {t.type === 'today' && (
-              <span aria-hidden="true" className={cn('mb-1 text-[9px] leading-none', isDark ? 'text-white' : 'text-[#111315]')}>
+              <span aria-hidden="true" className={cn('mb-1 text-[11px] leading-none', isDark ? 'text-white' : 'text-[#111315]')}>
                 ▼
               </span>
             )}
             {t.type === 'majorBill' && (
               <span aria-hidden="true" className={cn('mb-1 size-1.5 rounded-full', isDark ? 'bg-amber-300' : 'bg-amber-500')} />
             )}
+            {t.type === 'bill' && (
+              <span aria-hidden="true" className={cn('mb-1 size-1.5 rounded-full', isDark ? 'bg-sky-300' : 'bg-sky-600')} />
+            )}
             <div
               className={cn(
-                'w-full max-w-[16px] rounded-full transition-all duration-300',
+                'w-full max-w-[16px] rounded-full transition-all duration-300 motion-reduce:transition-none',
                 isActive && (isDark ? 'scale-x-[1.15] scale-y-[1.08] brightness-125' : 'scale-x-[1.15] scale-y-[1.08] brightness-95')
               )}
               style={{
@@ -485,10 +559,10 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
     <div
       className={cn(
         'relative flex items-center justify-between pt-1.5 text-[11px] font-semibold',
-        isDark ? 'text-white/55' : 'text-[#646A75]'
+        isDark ? 'text-white/60' : 'text-[#646A75]'
       )}
     >
-      <span>Past 3d</span>
+      <span>{todayLeftPct < 30 ? '−3d' : 'Past 3d'}</span>
       {showTodayFooterLabel && (
         <span
           className={cn('absolute font-bold', isDark ? 'text-white/90' : 'text-[#111315]')}
@@ -497,46 +571,58 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
           Today
         </span>
       )}
-      <span className={isDark ? 'text-emerald-300' : 'text-[#059669]'}>{untilLabel}</span>
+      <span className={isDark ? 'text-emerald-300' : 'text-[#047857]'}>{untilLabel}</span>
     </div>
   );
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onInspect}
-      onKeyDown={e => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onInspect();
-        }
-      }}
-      aria-label="Safe to spend. Open inspector for bills and cushion controls."
+    <section
+      aria-label="Safe to spend."
       className={cn(
-        'group flex h-full w-full cursor-pointer overflow-hidden rounded-[30px] text-left transition-transform duration-300 ease-out hover:-translate-y-0.5 active:scale-[0.994] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400',
+        'group relative flex h-full w-full overflow-hidden rounded-[30px] text-left transition-transform duration-300 ease-out hover:-translate-y-0.5 active:scale-[0.994] motion-reduce:transition-none motion-reduce:transform-none',
         isDark ? 'di-dark text-white' : 'di-light text-[#111315]',
         isWide ? 'flex-row items-stretch justify-between gap-6 p-6' : isVeryCompact ? 'flex-col justify-between p-3.5' : isCompact ? 'flex-col justify-between p-4' : 'flex-col justify-between p-5'
       )}
       style={cardSurfaceStyle}
     >
+      <button
+        type="button"
+        onClick={onInspect}
+        aria-label="Safe to spend. Open inspector for bills and cushion controls."
+        className={cn(
+          'absolute inset-0 z-0 cursor-pointer rounded-[30px] focus-visible:outline-2 focus-visible:outline-offset-[-2px]',
+          isDark ? 'focus-visible:outline-emerald-400' : 'focus-visible:outline-[#111315]'
+        )}
+      />
       {isWide ? (
         <>
-          <div className="flex min-w-[180px] shrink-0 flex-col justify-between">
+          <div className="pointer-events-none relative z-10 flex min-w-[180px] shrink-0 flex-col justify-between">
             <div className="max-w-[260px]">{pacePill}</div>
             <div>
-              <div className={cn('tabular-nums text-[40px] font-bold leading-none tracking-tight', isDark ? 'text-white' : 'text-[#111315]')}>
+              <div className={cn('text-[11px] font-bold uppercase tracking-[0.08em]', isDark ? 'text-white/60' : 'text-[#646A75]')}>
+                Safe to spend
+              </div>
+              <div className={cn('mt-1 tabular-nums text-[40px] font-bold leading-none tracking-tight', isDark ? 'text-white' : 'text-[#111315]')}>
                 <Amount value={toDisplay(data.amount)} currency={currency} countUp={countUp} />
               </div>
-              <p className={cn('mt-1.5 text-xs font-medium', isDark ? 'text-white/70' : 'text-[#646A75]')}>
-                {untilReason} · <span className={cn('font-bold', isDark ? 'text-white' : 'text-[#111315]')}>{untilLabel}</span>
+              <p className={cn('mt-1.5 text-xs font-medium tabular-nums', isDark ? 'text-white/70' : 'text-[#646A75]')}>
+                {mood === 'over' ? (
+                  <>
+                    Cash <Amount value={toDisplay(data.cash)} currency={currency} /> − Bills{' '}
+                    <Amount value={toDisplay(data.upcoming + data.cushion)} currency={currency} />
+                  </>
+                ) : (
+                  <>
+                    {untilReason} · <span className={cn('font-bold', isDark ? 'text-white' : 'text-[#111315]')}>{untilLabel}</span>
+                  </>
+                )}
               </p>
             </div>
           </div>
-          <div className="flex min-w-0 flex-1 flex-col justify-between">
+          <div className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col justify-between">
             <div className={cn('flex items-center justify-end gap-1 text-xs font-semibold', isDark ? 'text-white/75' : 'text-[#646A75]')}>
               <span>{data.daysLeft}d left</span>
-              <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
+              <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none"><Icon name="ChevronRight" size={16} /></span>
             </div>
             {spectrum}
             {footerRow}
@@ -544,30 +630,41 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
         </>
       ) : (
         <>
-          <div className="flex w-full items-center justify-between gap-2">
+          <div className="pointer-events-none relative z-10 flex w-full items-center justify-between gap-2">
             <div className="min-w-0 flex-1">{pacePill}</div>
             <div className={cn('flex shrink-0 items-center gap-0.5 text-xs font-semibold', isDark ? 'text-white/75' : 'text-[#646A75]')}>
               <span>{data.daysLeft}d</span>
-              <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5"><Icon name="ChevronRight" size={16} /></span>
+              <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none"><Icon name="ChevronRight" size={16} /></span>
             </div>
           </div>
-          <div className="my-2 w-full">
+          <div className="pointer-events-none relative z-10 my-2 w-full">
             {spectrum}
             {!isCompact && (box.height === 0 || box.height >= 260) && footerRow}
           </div>
-          <div className="flex w-full items-end justify-between gap-2">
-            <div className={cn('min-w-0 whitespace-nowrap tabular-nums font-bold leading-none tracking-tight', isDark ? 'text-white' : 'text-[#111315]', isCompact ? 'text-[clamp(1.2rem,2.4vw,1.625rem)]' : 'text-[34px]')}>
-              <Amount value={toDisplay(data.amount)} currency={currency} countUp={countUp} />
+          <div className="pointer-events-none relative z-10 flex w-full items-end justify-between gap-2">
+            <div className="min-w-0">
+              <div className={cn('text-[11px] font-bold uppercase tracking-[0.08em]', isDark ? 'text-white/60' : 'text-[#646A75]')}>
+                Safe to spend
+              </div>
+              <div className={cn('mt-0.5 min-w-0 whitespace-nowrap tabular-nums font-bold leading-none tracking-tight', isDark ? 'text-white' : 'text-[#111315]', isCompact ? 'text-[clamp(1.2rem,2.4vw,1.625rem)]' : 'text-[34px]')}>
+                <Amount value={toDisplay(data.amount)} currency={currency} countUp={countUp} />
+              </div>
+              {mood === 'over' && !isCompact && (
+                <div className={cn('mt-1 truncate text-[11px] font-medium tabular-nums', isDark ? 'text-white/65' : 'text-[#646A75]')}>
+                  Cash <Amount value={toDisplay(data.cash)} currency={currency} /> − Bills{' '}
+                  <Amount value={toDisplay(data.upcoming + data.cushion)} currency={currency} />
+                </div>
+              )}
             </div>
             <div className="shrink-0 whitespace-nowrap text-right">
               {!isVeryCompact && (
-                <div className={cn('text-[10px] font-bold uppercase tracking-wider', isDark ? 'text-white/65' : 'text-[#646A75]')}>{untilReason}</div>
+                <div className={cn('text-[11px] font-bold uppercase tracking-wider', isDark ? 'text-white/65' : 'text-[#646A75]')}>{untilReason}</div>
               )}
               <div className={cn('mt-0.5 text-xs font-bold', isDark ? 'text-white' : 'text-[#111315]')}>{untilLabel}</div>
             </div>
           </div>
         </>
       )}
-    </div>
+    </section>
   );
 };

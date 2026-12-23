@@ -2,6 +2,8 @@ import React, { useId, useMemo, useState } from 'react';
 import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
 import type {
   Account,
+  BillPayment,
+  Budget,
   Category,
   Currency,
   DisplayTransaction,
@@ -9,13 +11,34 @@ import type {
   FinancialGoal,
   ForecastDuration,
   Page,
+  RecurringTransaction,
+  RecurringTransactionOverride,
+  Task,
   Transaction,
   WatchlistItemKind,
 } from '../../../types';
 import type { SafeToSpend } from '../../../utils/safeToSpend';
 import type { OpportunityItem } from '../../../utils/opportunitiesModel';
-import type { TimelineDayGroup } from '../../../utils/dashboardPhase4Model';
+import type { CashFlowHorizonItem, TimelineDayGroup } from '../../../utils/dashboardPhase4Model';
 import type { ResolvedWatchlistEntry, WatchlistPickerOption } from '../../../utils/watchlistModel';
+import type { Insight } from '../../../utils/insightsModel';
+import type { HorizonNext30 } from '../../CashHorizonWidget';
+import type { CreditCardStatementEntry } from '../upcoming/StatementsCircuitCard';
+import {
+  CashFlowOutlookInspector,
+  InsightsInboxInspector,
+  Next30Inspector,
+  RunwayInspector,
+  StatementsCycleInspector,
+  TodayAgendaInspector,
+} from '../upcoming/UpcomingInspectors';
+import { CashflowSankeyInspector, MoneyFlowInspector, PeriodFlowInspector, SpendingCalendarInspector, SpendingCategoriesInspector, TopMerchantsInspector, TransactionMapInspector } from '../spending/SpendingInspectors';
+import { AssetAllocationInspector, FinancialHealthInspector, GoalsInspector, InvestmentSnapshotInspector, KeyRatiosInspector, NetWorthBridgeInspector, WealthVelocityInspector } from '../wealth/WealthInspectors';
+import type { AssetGroupEntry } from '../wealth/AssetAllocationOrbitalCard';
+import type { KeyRatiosData } from '../wealth/KeyRatiosVitalsCard';
+import type { FinancialHealthResult } from '../../../utils/financialHealthModel';
+import type { InvestmentSnapshotResult } from '../../../utils/dashboardPhase5Model';
+import type { FlowBucket } from '../../PeriodFlowWidget';
 import type { HeroPart, NeedsYouItem } from '../../ui/Summaries';
 import {
   accountCardKind,
@@ -49,7 +72,27 @@ export type OverviewInspectorKind =
   | 'snapshot'
   | 'opportunities'
   | 'timeline'
-  | 'watchlist';
+  | 'watchlist'
+  | 'cashFlowOutlook'
+  | 'next30'
+  | 'runway'
+  | 'insights'
+  | 'statements'
+  | 'todayAgenda'
+  | 'moneyFlow'
+  | 'periodFlow'
+  | 'topMerchants'
+  | 'spendingCalendar'
+  | 'categories'
+  | 'cashflowSankey'
+  | 'transactionMap'
+  | 'financialHealth'
+  | 'investmentSnapshot'
+  | 'keyRatios'
+  | 'netWorthBridge'
+  | 'assetAllocation'
+  | 'goals'
+  | 'wealthVelocity';
 
 export interface WatchlistInspectorData {
   entries: ResolvedWatchlistEntry[];
@@ -129,6 +172,43 @@ export interface OverviewInspectorsProps {
   timelineDays?: TimelineDayGroup[];
   // Watchlist
   watchlist?: WatchlistInspectorData;
+  // Coming Up inspectors
+  cashFlowHorizons?: CashFlowHorizonItem[];
+  next30?: HorizonNext30;
+  lowestBalanceForecasts?: { period: string; lowestBalance: number; date: string }[];
+  activeInsights?: Insight[];
+  onDismissInsight?: (id: string) => void;
+  creditCardStatements?: CreditCardStatementEntry[];
+  agendaTasks?: Task[];
+  agendaRecurring?: RecurringTransaction[];
+  agendaBills?: BillPayment[];
+  agendaOverrides?: RecurringTransactionOverride[];
+  onAgendaTaskUpdate?: (task: Task) => void;
+  onAgendaProcessItem?: (item: RecurringTransaction | BillPayment) => void;
+  analyticsSelectedAccountIds?: string[];
+  onCategoryClick?: (categoryName: string) => void;
+  periodFlow?: {
+    income: number;
+    expenses: number;
+    incomeChange: string | null;
+    expenseChange: string | null;
+    buckets: FlowBucket[];
+  };
+  calendarTransactions?: Transaction[];
+  onCalendarDay?: (date: string) => void;
+  budgets?: Budget[];
+  onBudgetClick?: () => void;
+  filteredTransactions?: Transaction[];
+  incomeCategories?: Category[];
+  financialHealth?: FinancialHealthResult;
+  investmentSnapshot?: InvestmentSnapshotResult;
+  keyRatiosData?: KeyRatiosData;
+  assetAllocation?: {
+    assetGroups: Record<string, AssetGroupEntry>;
+    liabilityGroups: Record<string, AssetGroupEntry>;
+    totalAssets: number;
+    totalDebt: number;
+  };
 }
 
 const TITLES: Record<OverviewInspectorKind, { title: string; description: string }> = {
@@ -143,6 +223,26 @@ const TITLES: Record<OverviewInspectorKind, { title: string; description: string
   opportunities: { title: 'Opportunities', description: 'Ranked money moves & rationale' },
   timeline: { title: 'Financial timeline', description: 'Past, today & upcoming money stream' },
   watchlist: { title: 'Watchlist', description: 'Pin, reorder & manage tracked items' },
+  cashFlowOutlook: { title: 'Cash flow outlook', description: 'Today, 30d, 90d & 1Y floor and confidence' },
+  next30: { title: 'Next 30 days', description: 'Inflows, outflows & buffer risk' },
+  runway: { title: 'Financial runway', description: 'Survival stress-test & burn drivers' },
+  insights: { title: 'Insights', description: 'Alerts, watch items & wins' },
+  statements: { title: 'Statement cycles', description: 'Last, current & next statement periods' },
+  todayAgenda: { title: 'Today & upcoming', description: 'Bills, recurring items, tasks & goals' },
+  moneyFlow: { title: 'Money flow', description: 'Inflows, outflows, categories & cash trend' },
+  periodFlow: { title: 'Period flow', description: 'Income vs spending comparison & stretches' },
+  topMerchants: { title: 'Top merchants', description: 'Concentration, visit counts & average tickets' },
+  spendingCalendar: { title: 'Spending calendar', description: 'No-spend streaks, weekday rhythm & peak days' },
+  categories: { title: 'Spending by category', description: 'Budgets, pace & usual comparisons' },
+  cashflowSankey: { title: 'Cash flow', description: 'Income sources, outflows & savings rate' },
+  transactionMap: { title: 'Spending map', description: 'Top places by transaction count & spend' },
+  financialHealth: { title: 'Financial health', description: 'Weighted 7-pillar score, formulas, and next moves' },
+  investmentSnapshot: { title: 'Investment snapshot', description: 'Portfolio allocation, top holdings, movers & dividends' },
+  keyRatios: { title: 'Key ratios', description: 'Benchmarks, thresholds & underlying cash math' },
+  netWorthBridge: { title: 'Net worth bridge', description: 'What moved your net worth from start to end' },
+  assetAllocation: { title: 'Asset allocation', description: 'Assets, debts & net equity breakdown' },
+  goals: { title: 'Goals', description: 'Active milestones, monthly pace & completed goals' },
+  wealthVelocity: { title: 'Wealth velocity', description: 'Monthly savings pace, 3-month average & annualized rate' },
 };
 
 const shortIso = (iso: string) =>
@@ -232,6 +332,266 @@ export const OverviewInspectors: React.FC<OverviewInspectorsProps> = props => {
           onNavigate={page => {
             props.onClose();
             props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'cashFlowOutlook' && (
+        <CashFlowOutlookInspector
+          horizons={props.cashFlowHorizons ?? []}
+          initialHorizonId={active.cardId}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'next30' && props.next30 && (
+        <Next30Inspector
+          next30={props.next30}
+          forecasts={props.lowestBalanceForecasts ?? []}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'runway' && (
+        <RunwayInspector
+          accounts={props.accounts}
+          transactions={props.transactions}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onOpenAccount={id => {
+            props.onClose();
+            props.onOpenAccount(id);
+          }}
+        />
+      )}
+      {active?.kind === 'insights' && (
+        <InsightsInboxInspector
+          insights={props.activeInsights ?? []}
+          onDismiss={props.onDismissInsight ?? (() => {})}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'statements' && (
+        <StatementsCycleInspector
+          statements={props.creditCardStatements ?? []}
+          initialAccountId={active.cardId}
+          onOpenAccount={id => {
+            props.onClose();
+            props.onOpenAccount(id);
+          }}
+        />
+      )}
+      {active?.kind === 'todayAgenda' && (
+        <TodayAgendaInspector
+          tasks={props.agendaTasks ?? []}
+          recurringTransactions={props.agendaRecurring ?? []}
+          bills={props.agendaBills ?? []}
+          goals={props.goals}
+          overrides={props.agendaOverrides ?? []}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onTaskUpdate={props.onAgendaTaskUpdate ?? (() => {})}
+          onProcessItem={props.onAgendaProcessItem ?? (() => {})}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'moneyFlow' && (
+        <MoneyFlowInspector
+          accounts={props.accounts}
+          transactions={props.transactions}
+          selectedAccountIds={props.analyticsSelectedAccountIds ?? props.accounts.map(a => a.id)}
+          expenseCategories={props.expenseCategories}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onCategoryClick={categoryName => {
+            props.onClose();
+            props.onCategoryClick?.(categoryName);
+          }}
+          onOpenTransactions={() => {
+            props.onClose();
+            props.setCurrentPage('Transactions');
+          }}
+        />
+      )}
+      {active?.kind === 'periodFlow' && props.periodFlow && (
+        <PeriodFlowInspector
+          income={props.periodFlow.income}
+          expenses={props.periodFlow.expenses}
+          incomeChange={props.periodFlow.incomeChange}
+          expenseChange={props.periodFlow.expenseChange}
+          buckets={props.periodFlow.buckets}
+          currency={props.currency}
+          onOpenTransactions={() => {
+            props.onClose();
+            props.setCurrentPage('Transactions');
+          }}
+        />
+      )}
+      {active?.kind === 'topMerchants' && (
+        <TopMerchantsInspector
+          transactions={props.transactions}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onOpenTransactions={() => {
+            props.onClose();
+            props.setCurrentPage('Transactions');
+          }}
+        />
+      )}
+      {active?.kind === 'spendingCalendar' && (
+        <SpendingCalendarInspector
+          transactions={props.calendarTransactions ?? props.transactions}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onDayClick={date => {
+            props.onClose();
+            props.onCalendarDay?.(date);
+          }}
+          onOpenTransactions={() => {
+            props.onClose();
+            props.setCurrentPage('Transactions');
+          }}
+        />
+      )}
+      {active?.kind === 'financialHealth' && props.financialHealth && (
+        <FinancialHealthInspector
+          health={props.financialHealth}
+          initialPillarId={active.cardId}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'investmentSnapshot' && props.investmentSnapshot && (
+        <InvestmentSnapshotInspector
+          snapshot={props.investmentSnapshot}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          initialSliceLabel={active.cardId}
+          onOpenInvestments={() => {
+            props.onClose();
+            props.setCurrentPage('Investments');
+          }}
+        />
+      )}
+      {active?.kind === 'keyRatios' && props.keyRatiosData && (
+        <KeyRatiosInspector
+          data={props.keyRatiosData}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          initialRatioId={active.cardId}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'netWorthBridge' && (
+        <NetWorthBridgeInspector
+          duration={props.duration}
+          accountIds={props.analyticsSelectedAccountIds ?? props.accounts.map(a => a.id)}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'assetAllocation' && props.assetAllocation && (
+        <AssetAllocationInspector
+          assetGroups={props.assetAllocation.assetGroups}
+          liabilityGroups={props.assetAllocation.liabilityGroups}
+          totalAssets={props.assetAllocation.totalAssets}
+          totalDebt={props.assetAllocation.totalDebt}
+          currency={props.currency}
+          toDisplay={props.eurToDisplay}
+          initialTab={active.cardId}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'goals' && (
+        <GoalsInspector
+          goals={props.goals}
+          currency={props.currency}
+          toDisplay={props.toDisplay}
+          initialGoalId={active.cardId}
+          onOpenGoals={() => {
+            props.onClose();
+            props.setCurrentPage('Goals');
+          }}
+        />
+      )}
+      {active?.kind === 'wealthVelocity' && (
+        <WealthVelocityInspector
+          transactions={props.filteredTransactions ?? props.transactions}
+          currency={props.currency}
+          toDisplay={props.eurToDisplay}
+          initialMonthKey={active.cardId}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'categories' && (
+        <SpendingCategoriesInspector
+          selectedAccountIds={props.analyticsSelectedAccountIds ?? props.accounts.map(a => a.id)}
+          budgets={props.budgets ?? []}
+          transactions={props.transactions}
+          expenseCategories={props.expenseCategories}
+          accounts={props.accounts}
+          duration={props.duration}
+          currency={props.currency}
+          onCategoryClick={name => {
+            props.onClose();
+            props.onCategoryClick?.(name);
+          }}
+          onBudgetClick={() => {
+            props.onClose();
+            props.onBudgetClick?.();
+          }}
+          onOpenTransactions={() => {
+            props.onClose();
+            props.setCurrentPage('Transactions');
+          }}
+        />
+      )}
+      {active?.kind === 'cashflowSankey' && (
+        <CashflowSankeyInspector
+          transactions={props.filteredTransactions ?? props.transactions}
+          incomeCategories={props.incomeCategories ?? []}
+          expenseCategories={props.expenseCategories}
+          currency={props.currency}
+          onOpenTransactions={() => {
+            props.onClose();
+            props.setCurrentPage('Transactions');
+          }}
+        />
+      )}
+      {active?.kind === 'transactionMap' && (
+        <TransactionMapInspector
+          transactions={props.filteredTransactions ?? props.transactions}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onOpenTransactions={() => {
+            props.onClose();
+            props.setCurrentPage('Transactions');
           }}
         />
       )}
