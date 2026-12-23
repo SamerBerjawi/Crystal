@@ -49,8 +49,6 @@ export const OVERVIEW_WIDGETS: Record<string, OverviewWidgetMeta> = {
   financialOverview: { title: 'This period', tab: 'spending', purpose: 'Income, spending, and net saved', icon: 'Activity', span: 3, rows: 4 },
   overviewKpis: { title: 'Key ratios', tab: 'wealth', purpose: 'Liquidity, savings, debt, net flow', icon: 'scale', span: 6, rows: 3, deps: ['ratios'] },
   assetAllocation: { title: 'Asset allocation', tab: 'wealth', purpose: 'Assets and debts by group', icon: 'circle_cut', span: 6, rows: 7, deps: ['assetAllocation'] },
-  assetBreakdown: { title: 'Assets', tab: 'wealth', purpose: 'Assets grouped by account type', icon: 'account_balance', span: 3, rows: 4 },
-  liabilityBreakdown: { title: 'Debts', tab: 'wealth', purpose: 'Debts grouped by account type', icon: 'bank_note', span: 3, rows: 4 },
   transactionMap: { title: 'Transaction map', tab: 'spending', purpose: 'Spending locations on a map', icon: 'marker_pin', span: 6, rows: 5, phoneHeight: 360 },
   cashflowSankey: { title: 'Cash flow', tab: 'spending', purpose: 'Income flow to spend and savings', icon: 'git_branch', span: 6, rows: 5, phoneHeight: 420 },
   financialRunway: { title: 'Runway', tab: 'upcoming', purpose: 'Months your cash reserves last', icon: 'hourglass', span: 3, rows: 4, deps: ['forecast', 'ratios'] },
@@ -61,18 +59,9 @@ export const OVERVIEW_WIDGETS: Record<string, OverviewWidgetMeta> = {
   wealthVelocity: { title: 'Wealth velocity', tab: 'wealth', purpose: 'Monthly savings vs average pace', icon: 'zap', span: 3, rows: 4 },
   netWorthBridge: { title: 'Net worth bridge', tab: 'wealth', purpose: 'Drivers of net worth change', icon: 'git_branch', span: 6, rows: 5, phoneHeight: 460 },
   insights: { title: 'Insights', tab: 'upcoming', purpose: 'Low balance alerts and anomalies', icon: 'lightbulb', span: 3, rows: 4, deps: ['insights', 'forecast'] },
-  askCrystal: { title: 'Ask Crystal', tab: 'summary', purpose: 'Quick prompts or tool shortcuts', icon: 'auto_awesome', span: 6, rows: 2, headless: true },
-  financialSnapshot: { title: 'Financial snapshot', tab: 'summary', purpose: '8 core metrics with module links', icon: 'dashboard-square-02', span: 6, rows: 3, deps: ['ratios'], headless: true },
   financialHealth: { title: 'Financial health', tab: 'wealth', purpose: 'Overall score across 7 pillars', icon: 'shield', span: 6, rows: 4, deps: ['forecast', 'ratios'] },
   cashFlowSnapshot: { title: 'Cash flow snapshot', tab: 'upcoming', purpose: 'Today, 30d, 90d & 1Y outlook', icon: 'fast_forward', span: 6, rows: 3, deps: ['forecast'] },
-  upcomingEvents: { title: 'Upcoming events', tab: 'upcoming', purpose: 'Incoming & outgoing payments ahead', icon: 'calendar_check', span: 3, rows: 4, deps: ['forecast'] },
-  financialTimeline: { title: 'Financial timeline', tab: 'summary', purpose: 'Past, today & future money stream', icon: 'rows', span: 6, rows: 4, deps: ['forecast'], headless: true },
-  calendarPreview: { title: 'Calendar preview', tab: 'upcoming', purpose: 'Mini month view of money dates', icon: 'calendar-03', span: 3, rows: 4, phoneHeight: 380, deps: ['forecast'] },
   investmentSnapshot: { title: 'Investment snapshot', tab: 'wealth', purpose: 'Portfolio value, return & movers', icon: 'show_chart', span: 6, rows: 4 },
-  spendingActivity: { title: 'Spending activity', tab: 'spending', purpose: 'Heatmap, daily trend & top spend', icon: 'bar_chart', span: 6, rows: 4 },
-  goalsOverview: { title: 'Goals overview', tab: 'wealth', purpose: 'Progress, milestones & ETA', icon: 'target', span: 6, rows: 4, deps: ['forecast'] },
-  opportunities: { title: 'Opportunities', tab: 'summary', purpose: 'Actionable savings & cash moves', icon: 'lightbulb', span: 6, rows: 3, deps: ['ratios'], headless: true },
-  watchlist: { title: 'Watchlist', tab: 'summary', purpose: 'Pinned metrics, accounts & goals', icon: 'pin', span: 3, rows: 4, deps: ['ratios', 'categoryOutflows'], headless: true },
 };
 
 /** Returns true if any mounted widget declares the given data dependency. */
@@ -92,10 +81,10 @@ const DEFAULT_PHONE_ORDER = ['safeToSpend', 'forecastHorizon', 'accountsSummary'
  */
 type TabDefault = string | [string, number, number];
 const TAB_DEFAULTS: Record<OverviewTab, TabDefault[]> = {
-  summary: [['safeToSpend', 2, 3], ['netWorthOverTime', 4, 3], ['financialSnapshot', 6, 3], ['opportunities', 6, 3], ['accountsSummary', 2, 3], ['recentActivity', 4, 3], ['financialTimeline', 6, 4], ['cardsStack', 6, 3], ['askCrystal', 6, 2]],
-  upcoming: [['cashFlowSnapshot', 6, 3], ['upcomingEvents', 3, 4], ['calendarPreview', 3, 4], ['forecastHorizon', 3, 3], ['financialRunway', 3, 3], ['insights', 6, 2], 'creditCardStatements'],
-  spending: [['spendingActivity', 6, 4], ['moneyFlow', 6, 5], ['financialOverview', 3, 4], ['merchantPareto', 3, 4], 'spendingCalendar', ['outflowsByCategory', 6, 4], 'cashflowSankey'],
-  wealth: [['financialHealth', 6, 4], ['investmentSnapshot', 6, 4], ['goalsOverview', 6, 4], ['overviewKpis', 6, 3], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
+  summary: [['safeToSpend', 2, 3], ['netWorthOverTime', 4, 3], ['accountsSummary', 2, 3], ['recentActivity', 4, 3], ['cardsStack', 6, 3]],
+  upcoming: [['cashFlowSnapshot', 6, 3], ['forecastHorizon', 3, 3], ['financialRunway', 3, 3], ['insights', 6, 2], 'creditCardStatements'],
+  spending: [['moneyFlow', 6, 5], ['financialOverview', 3, 4], ['merchantPareto', 3, 4], 'spendingCalendar', ['outflowsByCategory', 6, 4], 'cashflowSankey'],
+  wealth: [['financialHealth', 6, 4], ['investmentSnapshot', 6, 4], ['overviewKpis', 6, 3], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['goalsRings', 3, 4], ['wealthVelocity', 3, 4]],
 };
 
 const fromDefaults = (entries: TabDefault[]) => entries.map((entry, index) => {
@@ -160,7 +149,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     summary: 'KPIs, net worth & alerts',
     tabs: {
       ...TAB_DEFAULTS,
-      summary: [['financialSnapshot', 6, 3], ['financialHealth', 6, 4], ['opportunities', 6, 3], ['safeToSpend', 2, 3], ['netWorthOverTime', 4, 3], ['forecastHorizon', 3, 3], ['insights', 3, 3]],
+      summary: [['financialHealth', 6, 4], ['safeToSpend', 2, 3], ['netWorthOverTime', 4, 3], ['forecastHorizon', 3, 3], ['insights', 3, 3]],
     },
   },
   {
@@ -170,7 +159,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     summary: 'Allocation, bridge & pace',
     tabs: {
       ...TAB_DEFAULTS,
-      summary: [['investmentSnapshot', 6, 4], ['netWorthOverTime', 6, 4], ['assetAllocation', 6, 6], ['netWorthBridge', 6, 5], ['wealthVelocity', 3, 4], ['watchlist', 3, 4]],
+      summary: [['investmentSnapshot', 6, 4], ['netWorthOverTime', 6, 4], ['assetAllocation', 6, 6], ['netWorthBridge', 6, 5], ['wealthVelocity', 3, 4]],
     },
   },
   {
@@ -180,7 +169,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     summary: 'Runway, bills & goals',
     tabs: {
       ...TAB_DEFAULTS,
-      summary: [['cashFlowSnapshot', 6, 3], ['safeToSpend', 2, 3], ['forecastHorizon', 4, 3], ['upcomingEvents', 3, 4], ['calendarPreview', 3, 4], ['financialTimeline', 6, 4], ['goalsRings', 3, 3], ['financialRunway', 3, 3]],
+      summary: [['cashFlowSnapshot', 6, 3], ['safeToSpend', 2, 3], ['forecastHorizon', 4, 3], ['goalsRings', 3, 3], ['financialRunway', 3, 3]],
     },
   },
   {
@@ -212,7 +201,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     summary: 'Long-term wealth & goals',
     tabs: {
       ...TAB_DEFAULTS,
-      summary: [['investmentSnapshot', 6, 4], ['goalsOverview', 6, 4], ['netWorthOverTime', 6, 4], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['wealthVelocity', 3, 4]],
+      summary: [['investmentSnapshot', 6, 4], ['netWorthOverTime', 6, 4], ['netWorthBridge', 6, 5], ['assetAllocation', 6, 6], ['wealthVelocity', 3, 4]],
     },
   },
 ];

@@ -22,10 +22,9 @@ export interface Hub {
 }
 
 /**
- * The seven hubs (D-005, D-017). Tabs list what exists today. Investments gains theirs in module 7, when
- * those pages are built.
+ * The six main hubs plus Settings pinned at the bottom of the sidebar.
  */
-export const HUBS: Hub[] = [
+export const MAIN_HUBS: Hub[] = [
   { id: 'overview', label: 'Home', icon: 'home-02', home: 'Dashboard',
     tabs: OVERVIEW_TABS.map((view, index) => ({ label: view.label, page: 'Dashboard' as Page, tab: index === 0 ? undefined : view.id, icon: view.icon })),
   },
@@ -65,11 +64,10 @@ export const HUBS: Hub[] = [
       { label: 'Budget', page: 'Budget', icon: 'pie-chart-01' },
       { label: 'Goals', page: 'Goals', icon: 'target-01' },
       { label: 'Debt payoff', page: 'Debt Payoff', icon: 'target-02' },
-      { label: 'FIRE', page: 'FIRE', icon: 'fire' },
       { label: 'Calendar', page: 'Schedule & Bills', icon: 'calendar-03' },
-      { label: 'Subscriptions', page: 'Subscriptions', icon: 'repeat-one-01' },
       { label: 'Tasks', page: 'Tasks', icon: 'task-01' },
     ],
+    otherPages: ['Subscriptions'],
   },
   {
     id: 'investments',
@@ -91,30 +89,47 @@ export const HUBS: Hub[] = [
     home: 'Reports',
     tabs: [
       { label: 'Reports', page: 'Reports', icon: 'chart-column' },
-      { label: 'Weekly', page: 'Weekly Recap', icon: 'calendar-03' },
+      { label: 'Recaps', page: 'Weekly Recap', icon: 'calendar-03' },
       { label: 'Trips', page: 'Trips', icon: 'airplane-01' },
-      { label: 'Invoices', page: 'Quotes & Invoices', icon: 'invoice-02' },
-      { label: 'Challenges', page: 'Challenges', icon: 'award-01' },
-      { label: 'Wrapped', page: 'Wrapped', icon: 'gift' },
-      { label: 'Tax pack', page: 'Tax Pack', icon: 'invoice-02' },
+      { label: 'Documents', page: 'Quotes & Invoices', icon: 'invoice-02' },
     ],
+    otherPages: ['Wrapped', 'Tax Pack'],
   },
-  {
-    id: 'settings',
-    label: 'Settings',
-    icon: 'settings-05',
-    home: 'Personal Info',
-    tabs: [
-      { label: 'Profile', page: 'Personal Info', icon: 'user' },
-      { label: 'Preferences', page: 'Preferences', icon: 'sliders-horizontal' },
-      { label: 'Connections', page: 'Integrations', icon: 'bank' },
-      { label: 'Categories', page: 'Categories', icon: 'folder-01' },
-      { label: 'Tags', page: 'Tags', icon: 'tag-01' },
-      { label: 'Data', page: 'Data Management', icon: 'download-04' },
-      { label: 'Help', page: 'Documentation', icon: 'book-open-01' },
-    ],
-    otherPages: ['EnableBankingCallback'],
-  },
+];
+
+export const SETTINGS_HUB: Hub = {
+  id: 'settings',
+  label: 'Settings',
+  icon: 'settings-05',
+  home: 'Personal Info',
+  tabs: [
+    { label: 'Profile', page: 'Personal Info', icon: 'user' },
+    { label: 'Preferences', page: 'Preferences', icon: 'sliders-horizontal' },
+    { label: 'Connections', page: 'Integrations', icon: 'bank' },
+    { label: 'Data', page: 'Data Management', icon: 'download-04' },
+  ],
+  otherPages: ['Categories', 'Tags', 'EnableBankingCallback'],
+};
+
+export const HUBS: Hub[] = [...MAIN_HUBS, SETTINGS_HUB];
+
+/** Map folded secondary pages back to their parent tab's page for active highlighting. */
+export const PARENT_TAB_PAGE: Partial<Record<Page, Page>> = {
+  AccountDetail: 'Accounts',
+  HoldingDetail: 'Investments',
+  Subscriptions: 'Schedule & Bills',
+  Wrapped: 'Weekly Recap',
+  'Tax Pack': 'Quotes & Invoices',
+  Categories: 'Preferences',
+  Tags: 'Preferences',
+};
+
+/** Sub-navigation groups for tabs that fold multiple pages together. */
+export const FOLDED_PAGE_GROUPS: { pages: { page: Page; label: string }[] }[] = [
+  { pages: [{ page: 'Schedule & Bills', label: 'Calendar' }, { page: 'Subscriptions', label: 'Subscriptions' }] },
+  { pages: [{ page: 'Weekly Recap', label: 'Weekly recap' }, { page: 'Wrapped', label: 'Wrapped' }] },
+  { pages: [{ page: 'Quotes & Invoices', label: 'Invoices' }, { page: 'Tax Pack', label: 'Tax pack' }] },
+  { pages: [{ page: 'Preferences', label: 'Preferences' }, { page: 'Categories', label: 'Categories' }, { page: 'Tags', label: 'Tags' }] },
 ];
 
 export const PHONE_BAR_HUBS = ['overview', 'accounts', 'transactions', 'planning'];

@@ -172,12 +172,6 @@ const AskCrystalPanel: React.FC<AskCrystalPanelProps> = ({ isOpen, onClose, onOp
           'Which country cost the most per day?',
           'What did I spend on travel and dining this year?',
         ];
-      case 'FIRE':
-        return [
-          'What moved my net worth this year?',
-          'How has my net worth changed over the last 12 months?',
-          'How much did I save last month?',
-        ];
       case 'Tax Pack':
         return [
           'What income did I earn this year?',

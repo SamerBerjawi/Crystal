@@ -38,11 +38,10 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { id: 'banks', label: 'Bank connections', page: 'Integrations', where: 'Connections' },
   { id: 'twelve-data', label: 'Twelve Data key', page: 'Integrations', where: 'Connections' },
   { id: 'brandfetch', label: 'Brandfetch client ID', page: 'Integrations', where: 'Connections' },
-  { id: 'categories', label: 'Categories', page: 'Categories', where: 'Categories' },
-  { id: 'tags', label: 'Tags', page: 'Tags', where: 'Tags' },
+  { id: 'categories', label: 'Categories', page: 'Categories', where: 'Preferences › Categories' },
+  { id: 'tags', label: 'Tags', page: 'Tags', where: 'Preferences › Tags' },
   { id: 'import', label: 'Import data', page: 'Data Management', where: 'Data' },
   { id: 'export', label: 'Export data', page: 'Data Management', where: 'Data' },
   { id: 'backup', label: 'Back up and restore', page: 'Data Management', where: 'Data' },
   { id: 'reset', label: 'Erase all data', page: 'Data Management', where: 'Data', anchor: 'data-erase' },
-  { id: 'help', label: 'Help', page: 'Documentation', where: 'Help' },
 ];

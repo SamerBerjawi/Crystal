@@ -4,7 +4,7 @@ import { motion } from 'motion/react';
 import { CrystalLogo } from '../../constants';
 import { APP_VERSION } from '../../version';
 import type { Page, Theme, User } from '../../types';
-import { HUBS, PHONE_BAR_HUBS, hubForPage } from '../../utils/navigation';
+import { HUBS, MAIN_HUBS, PARENT_TAB_PAGE, PHONE_BAR_HUBS, SETTINGS_HUB, hubForPage } from '../../utils/navigation';
 import { setUrlTab, useUrlTab } from '../../hooks/useUrlTab';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useIsDark } from '../../hooks/useIsDark';
@@ -46,6 +46,7 @@ export interface ShellProps {
   onSync: () => void;
   onSearch: () => void;
   onCreate: () => void;
+  onOpenAssistant?: () => void;
   onLogout: () => void;
   /** Unset in demo mode, which has no server to hold a lock. */
   onLock?: () => void;
@@ -105,10 +106,7 @@ export const Sidebar: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'
     if (hoverTimeoutRef.current) window.clearTimeout(hoverTimeoutRef.current);
   }, []);
 
-  const effectivePage: Page =
-    currentPage === 'AccountDetail' ? 'Accounts' :
-    currentPage === 'HoldingDetail' ? 'Investments' :
-    currentPage;
+  const effectivePage: Page = PARENT_TAB_PAGE[currentPage] ?? currentPage;
 
   const isTabActive = (hub: (typeof HUBS)[number], tab: (typeof HUBS)[number]['tabs'][number]) => {
     if (hub.id !== activeHub.id) return false;
@@ -183,67 +181,7 @@ export const Sidebar: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'
     </ul>
   );
 
-  return (
-    <aside
-      aria-label="Sidebar"
-      className={cn(
-        'safe-top safe-left relative z-[var(--z-sticky)] flex h-dvh shrink-0 flex-col bg-black/[0.015] dark:bg-white/[0.02] transition-[width] duration-[var(--duration-base)] ease-[var(--ease-standard)]',
-        isCollapsed ? 'w-[76px]' : 'w-[252px]'
-      )}
-    >
-      {/* Subtle separator with faded edges */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 right-0 w-px"
-        style={{
-          background: 'linear-gradient(to bottom, transparent 0%, var(--line) 15%, var(--line) 85%, transparent 100%)',
-        }}
-      />
-
-      {/* Floating collapse / expand button on the right border */}
-      <button
-        type="button"
-        onClick={() => setCollapsed(prev => !prev)}
-        aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        className="
-          absolute -right-3.5 top-[22px] z-20 flex size-7 cursor-pointer items-center justify-center
-          rounded-full border border-line bg-solid/90 backdrop-blur-md text-muted hover:text-ink shadow-xs
-          transition-transform duration-[var(--duration-fast)] hover:scale-105 active:scale-95
-          pointer-coarse:before:absolute pointer-coarse:before:-inset-2 pointer-coarse:before:content-['']
-        "
-      >
-        <Icon name={isCollapsed ? 'chevron_right' : 'chevron_left'} size={15} />
-      </button>
-
-      {/* Top Logo */}
-      <div className={cn('flex h-[72px] shrink-0 items-center', isCollapsed ? 'justify-center px-2' : 'px-5')}>
-        <button
-          type="button"
-          onClick={() => {
-            setCurrentPage('Dashboard', null);
-            setUrlTab(null);
-          }}
-          aria-label="Crystal, go to Home"
-          className={cn(
-            'flex cursor-pointer items-center gap-3 rounded-2xl outline-none transition-opacity hover:opacity-85',
-            isCollapsed && 'justify-center'
-          )}
-        >
-          <CrystalLogo showText={false} />
-          {!isCollapsed && <span className="type-card-title text-ink">Crystal</span>}
-        </button>
-      </div>
-
-      {/* Main Navigation */}
-      <nav
-        aria-label="Main"
-        className={cn(
-          'no-scrollbar flex-1 py-2',
-          isCollapsed ? 'overflow-visible px-3' : 'overflow-y-auto overflow-x-hidden px-4'
-        )}
-      >
-        <ul className="flex flex-col gap-1.5">
-          {HUBS.map(hub => {
+  const renderHubItem = (hub: (typeof HUBS)[number]) => {
             const isActive = hub.id === activeHub.id;
             const hasTabs = hub.tabs.length > 0;
             const isOpen = Boolean(openHubIds[hub.id]);
@@ -335,9 +273,78 @@ export const Sidebar: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'
                 )}
               </li>
             );
-          })}
+  };
+
+  return (
+    <aside
+      aria-label="Sidebar"
+      className={cn(
+        'safe-top safe-left relative z-[var(--z-sticky)] flex h-dvh shrink-0 flex-col bg-black/[0.015] dark:bg-white/[0.02] transition-[width] duration-[var(--duration-base)] ease-[var(--ease-standard)]',
+        isCollapsed ? 'w-[76px]' : 'w-[252px]'
+      )}
+    >
+      {/* Subtle separator with faded edges */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 right-0 w-px"
+        style={{
+          background: 'linear-gradient(to bottom, transparent 0%, var(--line) 15%, var(--line) 85%, transparent 100%)',
+        }}
+      />
+
+      {/* Floating collapse / expand button on the right border */}
+      <button
+        type="button"
+        onClick={() => setCollapsed(prev => !prev)}
+        aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        className="
+          absolute -right-3.5 top-[22px] z-20 flex size-7 cursor-pointer items-center justify-center
+          rounded-full border border-line bg-solid/90 backdrop-blur-md text-muted hover:text-ink shadow-xs
+          transition-transform duration-[var(--duration-fast)] hover:scale-105 active:scale-95
+          pointer-coarse:before:absolute pointer-coarse:before:-inset-2 pointer-coarse:before:content-['']
+        "
+      >
+        <Icon name={isCollapsed ? 'chevron_right' : 'chevron_left'} size={15} />
+      </button>
+
+      {/* Top Logo */}
+      <div className={cn('flex h-[72px] shrink-0 items-center', isCollapsed ? 'justify-center px-2' : 'px-5')}>
+        <button
+          type="button"
+          onClick={() => {
+            setCurrentPage('Dashboard', null);
+            setUrlTab(null);
+          }}
+          aria-label="Crystal, go to Home"
+          className={cn(
+            'flex cursor-pointer items-center gap-3 rounded-2xl outline-none transition-opacity hover:opacity-85',
+            isCollapsed && 'justify-center'
+          )}
+        >
+          <CrystalLogo showText={false} />
+          {!isCollapsed && <span className="type-card-title text-ink">Crystal</span>}
+        </button>
+      </div>
+
+      {/* Main Navigation (6 hubs) */}
+      <nav
+        aria-label="Main"
+        className={cn(
+          'no-scrollbar flex-1 py-2',
+          isCollapsed ? 'overflow-visible px-3' : 'overflow-y-auto overflow-x-hidden px-4'
+        )}
+      >
+        <ul className="flex flex-col gap-1.5">
+          {MAIN_HUBS.map(renderHubItem)}
         </ul>
       </nav>
+
+      {/* Settings pinned at the bottom */}
+      <div className={cn('shrink-0 border-t border-line py-3', isCollapsed ? 'px-3' : 'px-4')}>
+        <ul className="flex flex-col gap-1.5">
+          {renderHubItem(SETTINGS_HUB)}
+        </ul>
+      </div>
     </aside>
   );
 };
@@ -354,10 +361,7 @@ export const TopPills: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage
 
   if (!hub.tabs.length) return null;
 
-  const effectivePage: Page =
-    currentPage === 'AccountDetail' ? 'Accounts' :
-    currentPage === 'HoldingDetail' ? 'Investments' :
-    currentPage;
+  const effectivePage: Page = PARENT_TAB_PAGE[currentPage] ?? currentPage;
   const exactMatch = hub.tabs.some(t => t.page === effectivePage && (t.tab ?? null) === urlTab);
 
   return (
@@ -424,10 +428,7 @@ export const usePageTabSwipe = (currentPage: Page, setCurrentPage: ShellProps['s
   const start = useRef<{ x: number; y: number; blocked: boolean } | null>(null);
 
   const hub = hubForPage(currentPage);
-  const effectivePage: Page =
-    currentPage === 'AccountDetail' ? 'Accounts' :
-    currentPage === 'HoldingDetail' ? 'Investments' :
-    currentPage;
+  const effectivePage: Page = PARENT_TAB_PAGE[currentPage] ?? currentPage;
   const exactMatch = hub.tabs.some(t => t.page === effectivePage && (t.tab ?? null) === urlTab);
   const index = hub.tabs.findIndex(tab => tab.page === effectivePage && (exactMatch ? (tab.tab ?? null) === urlTab : !tab.tab));
   const isDetail = currentPage === 'AccountDetail' || currentPage === 'HoldingDetail';
@@ -519,6 +520,16 @@ export const TopBar: React.FC<ShellProps> = props => (
             </>
           )}
         </span>
+      )}
+      {props.onOpenAssistant && (
+        <Tooltip label="Ask Crystal" placement="bottom">
+          <IconButton
+            icon="sparkles"
+            label="Ask Crystal"
+            iconSize={20}
+            onPress={props.onOpenAssistant}
+          />
+        </Tooltip>
       )}
       {props.notifications}
       <ProfileMenu {...props} />

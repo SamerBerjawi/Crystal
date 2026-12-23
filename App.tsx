@@ -14,7 +14,7 @@ import { PrivacyContext } from './components/ui/Money';
 import { ReviewProvider } from './contexts/ReviewContext';
 import { applyAppFont } from './hooks/useFont';
 import { pageRegistry, useAppRouter } from './hooks/useAppRouter';
-import { pageTitleForRoute } from './utils/navigation';
+import { FOLDED_PAGE_GROUPS, pageTitleForRoute } from './utils/navigation';
 import { updateAppBadge } from './utils/pwa';
 import StandaloneBankCallback from './components/StandaloneBankCallback';
 import { hasMaterialData, readLocalDevSnapshot, useFinancialPersistence } from './hooks/useFinancialPersistence';
@@ -32,12 +32,10 @@ const ReportsPage = lazyWithRetry(pageRegistry.Reports.loader);
 const Budgeting = lazyWithRetry(pageRegistry.Budget.loader);
 const Forecasting = lazyWithRetry(pageRegistry.Forecasting.loader);
 const GoalsPage = lazyWithRetry(pageRegistry.Goals.loader);
-const ChallengesPage = lazyWithRetry(pageRegistry.Challenges.loader);
 const WrappedPage = lazyWithRetry(pageRegistry.Wrapped.loader);
 const TaxPackPage = lazyWithRetry(pageRegistry['Tax Pack'].loader);
 const WeeklyRecapPage = lazyWithRetry(pageRegistry['Weekly Recap'].loader);
 const TripsPage = lazyWithRetry(pageRegistry.Trips.loader);
-const FirePage = lazyWithRetry(pageRegistry.FIRE.loader);
 const SchedulePage = lazyWithRetry(pageRegistry['Schedule & Bills'].loader);
 const CategoriesPage = lazyWithRetry(pageRegistry.Categories.loader);
 const TagsPage = lazyWithRetry(pageRegistry.Tags.loader);
@@ -49,7 +47,6 @@ const AccountDetail = lazyWithRetry(pageRegistry.AccountDetail.loader);
 const EnableBankingCallbackPage = lazyWithRetry(pageRegistry.EnableBankingCallback.loader);
 const InvestmentsPage = lazyWithRetry(pageRegistry.Investments.loader);
 const TasksPage = lazyWithRetry(pageRegistry.Tasks.loader);
-const Documentation = lazyWithRetry(pageRegistry.Documentation.loader);
 const SubscriptionsPage = lazyWithRetry(pageRegistry.Subscriptions.loader);
 const DebtPayoffPage = lazyWithRetry(pageRegistry['Debt Payoff'].loader);
 const InvoicesPage = lazyWithRetry(pageRegistry['Quotes & Invoices'].loader);
@@ -1372,8 +1369,6 @@ const App: React.FC = () => {
       case 'Weekly Recap': return <WeeklyRecapPage />;
       case 'Trips': return <TripsPage />;
       case 'Tax Pack': return <TaxPackPage defaultCity={currentUser?.defaultCity} investmentTransactions={investmentTransactions} />;
-      case 'FIRE': return <FirePage />;
-      case 'Challenges': return <ChallengesPage userStats={userStats} accounts={accounts} transactions={transactions} predictions={predictions} savePrediction={handleSavePrediction} deletePrediction={handleDeletePrediction} saveUserStats={setUserStats} investmentTransactions={investmentTransactions} warrants={warrants} assetPrices={assetPrices} />;
       case 'Schedule & Bills': return <SchedulePage />;
       case 'Categories': return <CategoriesPage incomeCategories={incomeCategories} setIncomeCategories={setIncomeCategories} expenseCategories={expenseCategories} setExpenseCategories={setExpenseCategories} setCurrentPage={setCurrentPage} onRenameCategory={handleRenameCategory} onDeleteCategory={handleDeleteCategoryCascade} />;
       case 'Tags': return <TagsPage tags={tags} transactions={transactions} saveTag={handleSaveTag} deleteTag={handleDeleteTag} setCurrentPage={setCurrentPage} onNavigateToTransactions={navigateToTransactions} />;
@@ -1384,7 +1379,6 @@ const App: React.FC = () => {
       case 'Integrations': return <IntegrationsPage preferences={preferences} setPreferences={setPreferences} setCurrentPage={setCurrentPage} enableBankingConnections={enableBankingConnections} accounts={accounts} onCreateConnection={handleCreateEnableBankingConnection} onFetchBanks={handleFetchEnableBankingBanks} onDeleteConnection={handleDeleteEnableBankingConnection} onResetDeletedTransactions={handleResetDeletedBankTransactions} onLinkAccount={handleLinkEnableBankingAccount} onTriggerSync={handleSyncEnableBankingConnection} />;
       case 'Investments': return renderInvestments();
       case 'Tasks': return <TasksPage tasks={tasks} saveTask={handleSaveTask} deleteTask={handleDeleteTask} taskOrder={taskOrder} setTaskOrder={setTaskOrder} setCurrentPage={setCurrentPage} enableBankingConnections={enableBankingConnections} />;
-      case 'Documentation': return <Documentation setCurrentPage={setCurrentPage} />;
       case 'Subscriptions': return <SubscriptionsPage />;
       case 'Debt Payoff': return <DebtPayoffPage />;
       case 'Quotes & Invoices': return <InvoicesPage />;
@@ -1561,6 +1555,7 @@ const App: React.FC = () => {
       setIsShortcutsModalOpen(false);
       setIsQuickAddTxModalOpen(true);
     },
+    onOpenAssistant: () => setIsAssistantOpen(true),
     onLogout: handleLogout,
     notifications: (
       <NotificationCenter
@@ -1613,6 +1608,33 @@ const App: React.FC = () => {
                       Missing exchange rates for {ratelessCurrencies.join(', ')}. Cross-currency totals are incomplete.
                     </Banner>
                   )}
+                  {(() => {
+                    const group = FOLDED_PAGE_GROUPS.find(g => g.pages.some(p => p.page === currentPage));
+                    if (!group) return null;
+                    return (
+                      <div role="tablist" aria-label="Section views" className="mb-4 inline-flex items-center gap-1 rounded-full border border-line bg-inset p-1">
+                        {group.pages.map(item => {
+                          const active = item.page === currentPage;
+                          return (
+                            <button
+                              key={item.page}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              onClick={() => setCurrentPage(item.page)}
+                              className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                                active
+                                  ? 'bg-solid text-ink shadow-xs'
+                                  : 'text-muted hover:text-ink'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                   <Suspense key={getMainCurrency()} fallback={<PageSkeleton variant={currentPage === 'Dashboard' ? 'dashboard' : ['Accounts', 'Investments', 'Budget', 'Categories'].includes(currentPage) ? 'grid' : (viewingAccountId || viewingHoldingSymbol) ? 'detail' : 'list'} />}>
                     <AnimatePresence mode="wait">
                       <motion.div

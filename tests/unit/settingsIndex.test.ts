@@ -9,9 +9,9 @@ test('every setting has a unique id and label', () => {
   assert.equal(new Set(SETTINGS_INDEX.map(entry => entry.label)).size, SETTINGS_INDEX.length);
 });
 
-test('every setting points at a Settings tab', () => {
+test('every setting points at a Settings tab or folded Settings page', () => {
   const settings = HUBS.find(hub => hub.id === 'settings')!;
-  const pages = settings.tabs.map(tab => tab.page);
+  const pages = [...settings.tabs.map(tab => tab.page), ...(settings.otherPages ?? [])];
   for (const entry of SETTINGS_INDEX) assert.ok(pages.includes(entry.page), entry.label);
 });
 
