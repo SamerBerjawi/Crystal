@@ -44,5 +44,4 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { id: 'export', label: 'Export data', page: 'Data Management', where: 'Data' },
   { id: 'backup', label: 'Back up and restore', page: 'Data Management', where: 'Data' },
   { id: 'reset', label: 'Erase all data', page: 'Data Management', where: 'Data', anchor: 'data-erase' },
-  { id: 'help', label: 'Help', page: 'Documentation', where: 'Help' },
 ];

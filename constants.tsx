@@ -133,14 +133,12 @@ export const NAV_ITEMS: NavItem[] = [
   { name: 'Subscriptions', icon: 'repeat-one-01' },
   { name: 'Quotes & Invoices', icon: 'invoice-02' },
   { name: 'Tasks', icon: 'task-01' },
-  { name: 'Challenges', icon: 'award-01' },
   { name: 'Categories', icon: 'folder-01' },
   { name: 'Tags', icon: 'tag-01' },
   { name: 'Merchants', icon: 'store-01' },
   { name: 'Rules', icon: 'flash' },
   { name: 'Integrations', icon: 'bank' },
   { name: 'Data Management', icon: 'download-04' },
-  { name: 'Documentation', icon: 'book-open-01' },
 ];
 
 export const ITEM_COLORS: Record<string, string> = {
@@ -151,7 +149,6 @@ export const ITEM_COLORS: Record<string, string> = {
   'Budget': 'purple',
   'Forecasting': 'teal',
   'Investments': 'teal',
-  'Challenges': 'gold',
   'Schedule & Bills': 'orange',
   'Subscriptions': 'rose',
   'Quotes & Invoices': 'violet',
@@ -162,7 +159,6 @@ export const ITEM_COLORS: Record<string, string> = {
   'Rules': 'teal',
   'Integrations': 'emerald',
   'Data Management': 'amber',
-  'Documentation': 'neutral',
 };
 
 export const ASSET_TYPES: AccountType[] = ['Checking', 'Savings', 'Investment', 'Property', 'Vehicle', 'Other Assets', 'Lending'];

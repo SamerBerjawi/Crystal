@@ -34,7 +34,6 @@ const LINKED_SECTION_OPTIONS: PickerOption[] = [
   { id: 'Schedule & Bills', label: 'Schedule & Bills' },
   { id: 'Forecasting', label: 'Forecast' },
   { id: 'Debt Payoff', label: 'Debt Payoff' },
-  { id: 'FIRE', label: 'FIRE' },
   { id: 'Tax Pack', label: 'Tax Pack' },
   { id: 'Subscriptions', label: 'Subscriptions' },
   { id: 'Investments', label: 'Investments' },

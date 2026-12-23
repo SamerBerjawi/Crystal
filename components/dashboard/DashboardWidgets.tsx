@@ -42,8 +42,6 @@ import type { SafeToSpend } from '../../utils/safeToSpend';
 import type { Insight } from '../../utils/insightsModel';
 import type { HorizonTile } from '../../utils/forecastModel';
 import CashFlowSnapshotWidget from './CashFlowSnapshotWidget';
-import GoalsOverviewWidget from './GoalsOverviewWidget';
-import UpcomingEventsWidget from './UpcomingEventsWidget';
 import WelcomePriorityCenter from './WelcomePriorityCenter';
 import QuickActionsBar from './QuickActionsBar';
 import CreditCardStatementCard from '../CreditCardStatementCard';
@@ -56,7 +54,6 @@ import GoalsRingsWidget from '../GoalsRingsWidget';
 import NetWorthChart from '../NetWorthChart';
 import SpendingByCategoryWidget from '../SpendingByCategoryWidget';
 import TransactionList from '../TransactionList';
-import AccountBreakdownCard from '../AccountBreakdownCard';
 import AssetAllocationWidget from '../AssetAllocationWidget';
 import TodayWidget from '../TodayWidget';
 import FinancialRunwayWidget from '../FinancialRunwayWidget';
@@ -82,11 +79,6 @@ import { NetWorthHorizonCard } from './overview/NetWorthHorizonCard';
 import { AccountsVaultCard } from './overview/AccountsVaultCard';
 import { RecentActivityCard } from './overview/RecentActivityCard';
 import { CardsStageCard } from './overview/CardsStageCard';
-import { FinancialSnapshotCard } from './overview/FinancialSnapshotCard';
-import { OpportunitiesCard } from './overview/OpportunitiesCard';
-import { FinancialTimelineCard } from './overview/FinancialTimelineCard';
-import { AskCrystalCard } from './overview/AskCrystalCard';
-import { WatchlistCard } from './overview/WatchlistCard';
 import type { OverviewInspectorKind } from './overview/OverviewInspectors';
 import { useWidgetBox } from '../ui/WidgetGrid';
 
@@ -95,9 +87,7 @@ import { lazyWithRetry } from '../../utils/lazyWithRetry';
 const TransactionMapWidget = lazyWithRetry(() => import('../TransactionMapWidget'));
 const CashflowSankey = lazyWithRetry(() => import('../CashflowSankey'));
 const FinancialHealthWidget = lazyWithRetry(() => import('./FinancialHealthWidget'));
-const CalendarPreviewWidget = lazyWithRetry(() => import('./CalendarPreviewWidget'));
 const InvestmentSnapshotWidget = lazyWithRetry(() => import('./InvestmentSnapshotWidget'));
-const SpendingActivityWidget = lazyWithRetry(() => import('./SpendingActivityWidget'));
 
 export const CreditCardStatementsWidget: React.FC<{
   statements: any[];
@@ -482,34 +472,6 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     },
   },
   {
-    id: 'assetBreakdown',
-    name: 'Asset Breakdown',
-    icon: 'bank',
-    description: 'What you own, by account type',
-    defaultW: 6,
-    defaultH: 2,
-    component: AccountBreakdownCard,
-    props: {
-      title: 'Assets',
-      totalValue: p.globalTotalAssets,
-      breakdownData: p.globalAssetBreakdown,
-    },
-  },
-  {
-    id: 'liabilityBreakdown',
-    name: 'Liability Breakdown',
-    icon: 'receipt',
-    description: 'What you owe, by account type',
-    defaultW: 6,
-    defaultH: 2,
-    component: AccountBreakdownCard,
-    props: {
-      title: 'Liabilities',
-      totalValue: Math.abs(p.globalTotalDebt),
-      breakdownData: p.globalDebtBreakdown,
-    },
-  },
-  {
     id: 'transactionMap',
     name: 'Transaction Map',
     icon: 'maps',
@@ -597,46 +559,6 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     },
   },
   {
-    id: 'askCrystal',
-    name: 'Ask Crystal',
-    icon: 'auto_awesome',
-    description: 'Quick prompts or tool shortcuts',
-    defaultW: 6,
-    defaultH: 2,
-    component: AskCrystalCard,
-    props: {
-      aiReady: p.aiReady,
-      onOpenAssistant: p.onOpenAssistant,
-      setCurrentPage: p.setCurrentPage,
-    },
-  },
-  {
-    id: 'financialSnapshot',
-    name: 'Financial snapshot',
-    icon: 'dashboard-square-02',
-    description: '8 core metrics with module links',
-    defaultW: 6,
-    defaultH: 3,
-    component: FinancialSnapshotCard,
-    props: {
-      netWorth: p.eurToDisplay(p.netWorth),
-      cashAvailable: p.eurToDisplay(p.cashAvailable),
-      assets: p.eurToDisplay(p.totalAssets),
-      liabilities: p.eurToDisplay(Math.abs(p.totalDebt)),
-      investments: p.eurToDisplay(p.investmentsTotal),
-      monthlyIncome: p.eurToDisplay(p.income),
-      monthlyExpenses: p.eurToDisplay(p.expenses),
-      savingsRate: p.savingsRate,
-      currency: p.preferredCurrency,
-      netWorthDelta: p.netWorthChange === null ? null : p.eurToDisplay(p.netWorthChange),
-      periodLabel: p.periodLabel,
-      incomeDeltaBadge: p.incomeDeltaBadge,
-      expenseDeltaBadge: p.expenseDeltaBadge,
-      savingsDeltaBadge: p.savingsDeltaBadge,
-      onInspect: () => p.onInspect('snapshot'),
-    },
-  },
-  {
     id: 'financialHealth',
     name: 'Financial health',
     icon: 'shield',
@@ -664,53 +586,6 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     },
   },
   {
-    id: 'upcomingEvents',
-    name: 'Upcoming events',
-    icon: 'calendar_check',
-    description: 'Incoming & outgoing payments ahead',
-    defaultW: 3,
-    defaultH: 4,
-    component: UpcomingEventsWidget,
-    props: {
-      summary: p.upcomingEventsSummary,
-      currency: p.preferredCurrency,
-      eurToDisplay: p.eurToDisplay,
-      onOpenSchedule: () => p.setCurrentPage('Schedule & Bills', 'upcoming'),
-    },
-  },
-  {
-    id: 'financialTimeline',
-    name: 'Financial timeline',
-    icon: 'rows',
-    description: 'Past, today & future money stream',
-    defaultW: 6,
-    defaultH: 4,
-    component: FinancialTimelineCard,
-    props: {
-      days: p.timelineDays,
-      currency: p.preferredCurrency,
-      eurToDisplay: p.eurToDisplay,
-      onOpenTransactions: () => p.setCurrentPage('Transactions'),
-      onOpenPlanning: () => p.setCurrentPage('Forecasting'),
-      onInspect: () => p.onInspect('timeline'),
-    },
-  },
-  {
-    id: 'calendarPreview',
-    name: 'Calendar preview',
-    icon: 'calendar-03',
-    description: 'Mini month view of money dates',
-    defaultW: 3,
-    defaultH: 4,
-    component: CalendarPreviewWidget,
-    props: {
-      calendar: p.calendarPreview,
-      currency: p.preferredCurrency,
-      eurToDisplay: p.eurToDisplay,
-      onOpenCalendar: () => p.setCurrentPage('Schedule & Bills', 'calendar'),
-    },
-  },
-  {
     id: 'investmentSnapshot',
     name: 'Investment snapshot',
     icon: 'show_chart',
@@ -723,68 +598,6 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       currency: p.preferredCurrency,
       eurToDisplay: p.eurToDisplay,
       onOpenInvestments: () => p.setCurrentPage('Investments'),
-    },
-  },
-  {
-    id: 'spendingActivity',
-    name: 'Spending activity',
-    icon: 'bar_chart',
-    description: 'Heatmap, daily trend & top spend',
-    defaultW: 6,
-    defaultH: 4,
-    component: SpendingActivityWidget,
-    props: {
-      activity: p.spendingActivity,
-      currency: p.preferredCurrency,
-      eurToDisplay: p.eurToDisplay,
-      onOpenReports: () => p.setCurrentPage('Reports'),
-    },
-  },
-  {
-    id: 'goalsOverview',
-    name: 'Goals overview',
-    icon: 'target',
-    description: 'Progress, milestones & ETA',
-    defaultW: 6,
-    defaultH: 4,
-    component: GoalsOverviewWidget,
-    props: {
-      overview: p.goalsOverview,
-      currency: p.preferredCurrency,
-      eurToDisplay: p.eurToDisplay,
-      onOpenGoals: () => p.setCurrentPage('Goals'),
-    },
-  },
-  {
-    id: 'opportunities',
-    name: 'Opportunities',
-    icon: 'lightbulb',
-    description: 'Actionable savings & cash moves',
-    defaultW: 6,
-    defaultH: 3,
-    component: OpportunitiesCard,
-    props: {
-      items: p.opportunities,
-      onNavigate: p.setCurrentPage,
-      onInspect: (id?: string) => p.onInspect('opportunities', id),
-    },
-  },
-  {
-    id: 'watchlist',
-    name: 'Watchlist',
-    icon: 'pin',
-    description: 'Pinned metrics, accounts & goals',
-    defaultW: 3,
-    defaultH: 4,
-    component: WatchlistCard,
-    props: {
-      entries: p.watchlistEntries,
-      currency: p.preferredCurrency,
-      eurToDisplay: p.eurToDisplay,
-      onPinDefaults: p.onPinDefaultWatchlist,
-      onNavigate: p.setCurrentPage,
-      onOpenAccount: p.onOpenAccount,
-      onInspect: () => p.onInspect('watchlist'),
     },
   },
 ];
