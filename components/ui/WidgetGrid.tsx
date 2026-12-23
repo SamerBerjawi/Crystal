@@ -610,12 +610,9 @@ function WidgetCell({
 
       {item.headless && !collapsed ? (
         <div className="relative h-full w-full">
-          {(isEditing || onToggleCollapse) && (
+          {isEditing && (
             <div
-              className={cn(
-                "absolute right-3 top-3 z-30 flex items-center gap-1 rounded-full border border-white/15 bg-black/75 p-1 text-white backdrop-blur-md transition-opacity",
-                !isEditing && "opacity-0 group-hover/cell:opacity-100 focus-within:opacity-100"
-              )}
+              className="absolute right-3 top-3 z-30 flex items-center gap-1 rounded-full border border-white/15 bg-black/75 p-1 text-white backdrop-blur-md transition-opacity"
             >
               {onToggleCollapse && (
                 <button

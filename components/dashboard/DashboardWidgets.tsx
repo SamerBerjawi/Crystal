@@ -24,6 +24,7 @@ import { sortAccountsByType } from '../../utils/accountsModel';
 import { AssetGroup } from '../../utils/dashboardModel';
 import { DASHBOARD_TEMPLATES, type DashboardTemplate } from '../../utils/overviewLayout';
 import type { FinancialHealthResult } from '../../utils/financialHealthModel';
+import type { KeyRatioId, KeyRatiosData } from './wealth/KeyRatiosVitalsCard';
 import type {
   CalendarPreviewMonth,
   CashFlowHorizonItem,
@@ -79,6 +80,19 @@ import { NetWorthHorizonCard } from './overview/NetWorthHorizonCard';
 import { AccountsVaultCard } from './overview/AccountsVaultCard';
 import { RecentActivityCard } from './overview/RecentActivityCard';
 import { CardsStageCard } from './overview/CardsStageCard';
+import { CashFlowAltitudeCard } from './upcoming/CashFlowAltitudeCard';
+import { Next30PulseCard } from './upcoming/Next30PulseCard';
+import { RunwayFuelCard } from './upcoming/RunwayFuelCard';
+import { InsightsRadarStrip } from './upcoming/InsightsRadarStrip';
+import { MoneyFlowEqualizerCard } from './spending/MoneyFlowEqualizerCard';
+import { PeriodFlowVesselsCard } from './spending/PeriodFlowVesselsCard';
+import { TopMerchantsCapsulesCard } from './spending/TopMerchantsCapsulesCard';
+import { SpendingCalendarCard } from './spending/SpendingCalendarCard';
+import { SpendingCategoriesCard } from './spending/SpendingCategoriesCard';
+import { CashflowSankeyCard } from './spending/CashflowSankeyCard';
+import { TransactionMapCard } from './spending/TransactionMapCard';
+import { StatementsCircuitCard } from './upcoming/StatementsCircuitCard';
+import { TodayAgendaCard } from './upcoming/TodayAgendaCard';
 import type { OverviewInspectorKind } from './overview/OverviewInspectors';
 import { useWidgetBox } from '../ui/WidgetGrid';
 
@@ -86,8 +100,13 @@ import { lazyWithRetry } from '../../utils/lazyWithRetry';
 
 const TransactionMapWidget = lazyWithRetry(() => import('../TransactionMapWidget'));
 const CashflowSankey = lazyWithRetry(() => import('../CashflowSankey'));
-const FinancialHealthWidget = lazyWithRetry(() => import('./FinancialHealthWidget'));
-const InvestmentSnapshotWidget = lazyWithRetry(() => import('./InvestmentSnapshotWidget'));
+const FinancialHealthBentoCard = lazyWithRetry(() => import('./wealth/FinancialHealthBentoCard'));
+const InvestmentSnapshotTreemapCard = lazyWithRetry(() => import('./wealth/InvestmentSnapshotTreemapCard'));
+const KeyRatiosVitalsCard = lazyWithRetry(() => import('./wealth/KeyRatiosVitalsCard'));
+const NetWorthBridgeCard = lazyWithRetry(() => import('./wealth/NetWorthBridgeCard'));
+const AssetAllocationOrbitalCard = lazyWithRetry(() => import('./wealth/AssetAllocationOrbitalCard'));
+const GoalsArcsCard = lazyWithRetry(() => import('./wealth/GoalsArcsCard'));
+const WealthVelocityAltitudeCard = lazyWithRetry(() => import('./wealth/WealthVelocityAltitudeCard'));
 
 export const CreditCardStatementsWidget: React.FC<{
   statements: any[];
@@ -158,6 +177,7 @@ export interface BuildDashboardWidgetsParams {
   onOpenAccount: (id: string) => void;
   setCurrentPage: (page: Page, tab?: string | null) => void;
   keyRatios: any[];
+  keyRatiosData: KeyRatiosData;
   assetAllocationData: { name: string; value: number; color: string }[];
   assetGroups: Record<string, AssetGroup>;
   liabilityGroups: Record<string, AssetGroup>;
@@ -192,6 +212,9 @@ export interface BuildDashboardWidgetsParams {
   selectedAccountIds: string[];
   budgets: Budget[];
   duration: Duration;
+  forecastDuration?: ForecastDuration;
+  setForecastDuration?: (d: ForecastDuration) => void;
+  safetyBuffer?: number;
   handleBudgetClick: () => void;
   recentTransactions: DisplayTransaction[];
   handleTransactionClick: (clickedTx: DisplayTransaction) => void;
@@ -238,7 +261,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'What you kept, what came in and went out, and how it compares',
     defaultW: 6,
     defaultH: 2,
-    component: PeriodFlowWidget,
+    component: PeriodFlowVesselsCard,
     props: {
       income: p.eurToDisplay(p.income),
       expenses: p.eurToDisplay(p.expenses),
@@ -246,6 +269,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       expenseChange: p.expenseChange,
       buckets: p.periodFlowBuckets,
       currency: p.preferredCurrency,
+      onInspect: () => p.onInspect('periodFlow'),
     },
   },
   {
@@ -286,9 +310,14 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     icon: 'balance-scale',
     description: 'Liquidity, savings, debt and net flow',
     defaultW: 6,
-    defaultH: 2,
-    component: KeyRatios,
-    props: { items: p.keyRatios },
+    defaultH: 3,
+    component: KeyRatiosVitalsCard,
+    props: {
+      data: p.keyRatiosData,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onInspect: (ratioId?: KeyRatioId) => p.onInspect('keyRatios', ratioId),
+    },
   },
   {
     id: 'assetAllocation',
@@ -296,16 +325,16 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     icon: 'safe',
     description: 'Assets and debts by group',
     defaultW: 6,
-    defaultH: 7,
-    component: AssetAllocationWidget,
+    defaultH: 5,
+    component: AssetAllocationOrbitalCard,
     props: {
-      allocation: p.assetAllocationData,
       assetGroups: p.assetGroups,
       liabilityGroups: p.liabilityGroups,
       totalAssets: p.globalTotalAssets,
       totalDebt: p.globalTotalDebt,
       currency: p.preferredCurrency,
       toDisplay: p.eurToDisplay,
+      onInspect: (tab?: 'assets' | 'debts') => p.onInspect('assetAllocation', tab),
     },
   },
   {
@@ -314,8 +343,8 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     icon: 'calendar-check-in-01',
     description: 'Upcoming tasks and payments',
     defaultW: 6,
-    defaultH: 2,
-    component: TodayWidget,
+    defaultH: 4,
+    component: TodayAgendaCard,
     props: {
       tasks: p.tasks,
       recurringTransactions: p.allRecurringItems,
@@ -324,6 +353,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       overrides: p.recurringTransactionOverrides,
       onTaskUpdate: p.saveTask,
       onProcessItem: p.handleProcessItem,
+      onInspect: () => p.onInspect('todayAgenda'),
       currency: p.preferredCurrency,
       toDisplay: p.eurToDisplay,
     },
@@ -335,12 +365,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Your balance with every planned payment applied, and the lowest point',
     defaultW: 6,
     defaultH: 2,
-    component: CashHorizonWidget,
+    component: Next30PulseCard,
     props: {
       next30: p.next30,
       forecasts: p.lowestBalanceForecasts,
       currency: p.preferredCurrency,
       toDisplay: p.eurToDisplay,
+      onInspect: () => p.onInspect('next30'),
     },
   },
   {
@@ -366,17 +397,20 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'This statement and the next, for each card',
     defaultW: 6,
     defaultH: 2,
-    component: CreditCardStatementsWidget,
-    props: { statements: p.creditCardStatements },
+    component: StatementsCircuitCard,
+    props: {
+      statements: p.creditCardStatements,
+      onInspect: (accountId?: string) => p.onInspect('statements', accountId),
+    },
   },
   {
     id: 'moneyFlow',
     name: 'Money flow',
     icon: 'chart-column',
-    description: 'Money in and out by week, month or quarter, with the balance line',
+    description: 'Money in and out by week, month or quarter, with the net balance bead',
     defaultW: 6,
     defaultH: 3,
-    component: MoneyFlowWidget,
+    component: MoneyFlowEqualizerCard,
     props: {
       accounts: p.accounts,
       transactions: p.analyticsTransactions,
@@ -385,6 +419,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       currency: p.preferredCurrency,
       toDisplay: p.eurToDisplay,
       onCategoryClick: p.handleCategoryClick,
+      onInspect: () => p.onInspect('moneyFlow'),
     },
   },
   {
@@ -394,12 +429,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'A dot for every day, coloured by what went out',
     defaultW: 6,
     defaultH: 3,
-    component: SpendingCalendarWidget,
+    component: SpendingCalendarCard,
     props: {
       transactions: p.calendarTransactions,
       currency: p.preferredCurrency,
       toDisplay: p.eurToDisplay,
       onDayClick: p.handleCalendarDay,
+      onInspect: () => p.onInspect('spendingCalendar'),
     },
   },
   {
@@ -408,12 +444,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     icon: 'target-01',
     description: 'Progress towards each goal',
     defaultW: 6,
-    defaultH: 3,
-    component: GoalsRingsWidget,
+    defaultH: 4,
+    component: GoalsArcsCard,
     props: {
       goals: p.financialGoals,
       currency: p.preferredCurrency,
       toDisplay: p.toPreferred,
+      onInspect: (goalId?: string) => p.onInspect('goals', goalId),
       onOpenGoals: () => p.setCurrentPage('Goals'),
     },
   },
@@ -433,6 +470,9 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       goals: p.financialGoals.filter(
         g => g.date && (!g.paymentAccountId || p.selectedAccountIds.includes(g.paymentAccountId))
       ),
+      forecastDuration: p.forecastDuration,
+      onChangeForecastDuration: p.setForecastDuration,
+      safetyBuffer: p.safetyBuffer,
       onInspect: () => p.onInspect('netWorth'),
     },
   },
@@ -443,7 +483,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Where your money went, against your budgets',
     defaultW: 6,
     defaultH: 2,
-    component: SpendingByCategoryWidget,
+    component: SpendingCategoriesCard,
     props: {
       selectedAccountIds: p.analyticsSelectedAccountIds,
       budgets: p.budgets,
@@ -451,8 +491,10 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       expenseCategories: p.expenseCategories,
       accounts: p.accounts,
       duration: p.duration,
+      currency: p.preferredCurrency,
       onCategoryClick: p.handleCategoryClick,
       onBudgetClick: p.handleBudgetClick,
+      onInspect: () => p.onInspect('categories'),
     },
   },
   {
@@ -468,6 +510,7 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
       accounts: p.accounts,
       toCategoriseCount: p.toCategoriseCount,
       currency: p.preferredCurrency,
+      onSelectTransaction: p.handleTransactionClick,
       onInspect: () => p.onInspect('activity'),
     },
   },
@@ -478,8 +521,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Where you spent, on a map',
     defaultW: 6,
     defaultH: 2,
-    component: TransactionMapWidget,
-    props: { transactions: p.filteredTransactions },
+    component: TransactionMapCard,
+    props: {
+      transactions: p.filteredTransactions,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onInspect: () => p.onInspect('transactionMap'),
+    },
   },
   {
     id: 'cashflowSankey',
@@ -488,11 +536,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'How money flows from income to spending',
     defaultW: 12,
     defaultH: 2,
-    component: CashflowSankey,
+    component: CashflowSankeyCard,
     props: {
       transactions: p.filteredTransactions,
       incomeCategories: p.incomeCategories,
       expenseCategories: p.expenseCategories,
+      currency: p.preferredCurrency,
+      onInspect: () => p.onInspect('cashflowSankey'),
     },
   },
   {
@@ -502,8 +552,14 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'How many months your cash would last',
     defaultW: 6,
     defaultH: 2,
-    component: FinancialRunwayWidget,
-    props: { accounts: p.accounts, transactions: p.analyticsTransactions },
+    component: RunwayFuelCard,
+    props: {
+      accounts: p.accounts,
+      transactions: p.analyticsTransactions,
+      currency: p.preferredCurrency,
+      eurToDisplay: p.eurToDisplay,
+      onInspect: () => p.onInspect('runway'),
+    },
   },
   {
     id: 'merchantPareto',
@@ -512,11 +568,12 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Where most of your spending goes',
     defaultW: 6,
     defaultH: 2,
-    component: MerchantParetoWidget,
+    component: TopMerchantsCapsulesCard,
     props: {
       transactions: p.analyticsTransactions,
       currency: p.preferredCurrency,
       toDisplay: p.eurToDisplay,
+      onInspect: () => p.onInspect('topMerchants'),
     },
   },
   {
@@ -525,13 +582,13 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     icon: 'flash',
     description: 'What you saved each month',
     defaultW: 6,
-    defaultH: 2,
-    component: WealthVelocityWidget,
+    defaultH: 4,
+    component: WealthVelocityAltitudeCard,
     props: {
       transactions: p.analyticsTransactions,
-      accounts: p.accounts,
       currency: p.preferredCurrency,
       toDisplay: p.eurToDisplay,
+      onInspect: (monthKey?: string) => p.onInspect('wealthVelocity', monthKey),
     },
   },
   {
@@ -541,8 +598,12 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'What moved your net worth over the period',
     defaultW: 12,
     defaultH: 3,
-    component: NetWorthBridgeWidget,
-    props: { duration: p.duration, accountIds: p.selectedAccountIds },
+    component: NetWorthBridgeCard,
+    props: {
+      duration: p.duration,
+      accountIds: p.selectedAccountIds,
+      onInspect: () => p.onInspect('netWorthBridge'),
+    },
   },
   {
     id: 'insights',
@@ -551,11 +612,12 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Low balances ahead, idle cash and unusual spending',
     defaultW: 6,
     defaultH: 2,
-    component: InsightsWidget,
+    component: InsightsRadarStrip,
     props: {
       insights: p.activeInsights,
       onDismiss: p.dismissInsight,
       onNavigate: p.setCurrentPage,
+      onInspect: () => p.onInspect('insights'),
     },
   },
   {
@@ -565,9 +627,10 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Overall score across 7 pillars',
     defaultW: 6,
     defaultH: 4,
-    component: FinancialHealthWidget,
+    component: FinancialHealthBentoCard,
     props: {
       health: p.financialHealth,
+      onInspect: (pillarId?: string) => p.onInspect('financialHealth', pillarId),
     },
   },
   {
@@ -577,12 +640,12 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Today, 30d, 90d & 1Y outlook',
     defaultW: 6,
     defaultH: 3,
-    component: CashFlowSnapshotWidget,
+    component: CashFlowAltitudeCard,
     props: {
       horizons: p.cashFlowHorizons,
       currency: p.preferredCurrency,
       eurToDisplay: p.eurToDisplay,
-      onOpenPlanning: () => p.setCurrentPage('Forecasting'),
+      onInspect: (horizonId?: string) => p.onInspect('cashFlowOutlook', horizonId),
     },
   },
   {
@@ -592,11 +655,12 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
     description: 'Portfolio value, return & movers',
     defaultW: 6,
     defaultH: 4,
-    component: InvestmentSnapshotWidget,
+    component: InvestmentSnapshotTreemapCard,
     props: {
       snapshot: p.investmentSnapshot,
       currency: p.preferredCurrency,
       eurToDisplay: p.eurToDisplay,
+      onInspect: (sliceLabel?: string) => p.onInspect('investmentSnapshot', sliceLabel),
       onOpenInvestments: () => p.setCurrentPage('Investments'),
     },
   },
