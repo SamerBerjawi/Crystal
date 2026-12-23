@@ -243,6 +243,16 @@
       const storedAccent = localStorage.getItem('accent');
       if (storedAccent && /^(ocean|plum|copper|graphite)$/.test(storedAccent)) document.documentElement.setAttribute('data-accent', storedAccent);
 
+      // Apply clean backdrop preference before first paint to prevent glow flashing.
+      try {
+        if (localStorage.getItem('crystal_bg_style') === 'clean') {
+          document.documentElement.setAttribute('data-bg', 'clean');
+          if (initialThemeMeta) {
+            initialThemeMeta.setAttribute('content', shouldUseLight ? '#F2F2F5' : '#0C0B09');
+          }
+        }
+      } catch (e) {}
+
       // Apply initial font preference from localStorage to prevent font flashing
       let initialFont = 'manrope';
       try {

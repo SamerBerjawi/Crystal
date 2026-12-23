@@ -1195,6 +1195,7 @@ export interface AppPreferences {
   defaultAccountOrder: DefaultAccountOrder;
   country: string;
   appFont?: AppFont;
+  backgroundStyle?: 'glow' | 'clean';
   defaultQuickCreatePeriod?: number;
   defaultForecastPeriod?: ForecastDuration;
   brandfetchClientId?: string;

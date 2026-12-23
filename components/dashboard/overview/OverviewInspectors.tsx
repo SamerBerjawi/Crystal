@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
+import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
 import type {
   Account,
   Category,
@@ -9,8 +10,12 @@ import type {
   ForecastDuration,
   Page,
   Transaction,
+  WatchlistItemKind,
 } from '../../../types';
 import type { SafeToSpend } from '../../../utils/safeToSpend';
+import type { OpportunityItem } from '../../../utils/opportunitiesModel';
+import type { TimelineDayGroup } from '../../../utils/dashboardPhase4Model';
+import type { ResolvedWatchlistEntry, WatchlistPickerOption } from '../../../utils/watchlistModel';
 import type { HeroPart, NeedsYouItem } from '../../ui/Summaries';
 import {
   accountCardKind,
@@ -40,7 +45,36 @@ export type OverviewInspectorKind =
   | 'netWorth'
   | 'accounts'
   | 'activity'
-  | 'cards';
+  | 'cards'
+  | 'snapshot'
+  | 'opportunities'
+  | 'timeline'
+  | 'watchlist';
+
+export interface WatchlistInspectorData {
+  entries: ResolvedWatchlistEntry[];
+  options: WatchlistPickerOption[];
+  onAdd: (kind: WatchlistItemKind, refId: string) => void;
+  onRemove: (id: string) => void;
+  onMove: (id: string, step: number) => void;
+  onPinDefaults: () => void;
+}
+
+export interface FinancialSnapshotInspectorData {
+  netWorth: number;
+  cashAvailable: number;
+  assets: number;
+  liabilities: number;
+  investments: number;
+  monthlyIncome: number;
+  monthlyExpenses: number;
+  savingsRate: number;
+  netWorthDelta?: number | null;
+  periodLabel: string;
+  incomeDeltaBadge?: string | null;
+  expenseDeltaBadge?: string | null;
+  savingsDeltaBadge?: string | null;
+}
 
 export interface OverviewInspectorsProps {
   active: { kind: OverviewInspectorKind; cardId?: string } | null;
@@ -87,6 +121,14 @@ export interface OverviewInspectorsProps {
   showLifeEvents: boolean;
   setShowLifeEvents: (v: boolean) => void;
   onManageLifeEvents: () => void;
+  // Financial snapshot
+  snapshot?: FinancialSnapshotInspectorData;
+  // Opportunities
+  opportunities?: OpportunityItem[];
+  // Financial timeline
+  timelineDays?: TimelineDayGroup[];
+  // Watchlist
+  watchlist?: WatchlistInspectorData;
 }
 
 const TITLES: Record<OverviewInspectorKind, { title: string; description: string }> = {
@@ -97,10 +139,30 @@ const TITLES: Record<OverviewInspectorKind, { title: string; description: string
   accounts: { title: 'Accounts', description: 'Balances, segments & 90-day trends' },
   activity: { title: 'Recent activity', description: 'Search, filter & quick categorise' },
   cards: { title: 'Cards', description: 'Limits, cycles & recent charges' },
+  snapshot: { title: 'Financial snapshot', description: 'Balance sheet, ratios & cash flow' },
+  opportunities: { title: 'Opportunities', description: 'Ranked money moves & rationale' },
+  timeline: { title: 'Financial timeline', description: 'Past, today & upcoming money stream' },
+  watchlist: { title: 'Watchlist', description: 'Pin, reorder & manage tracked items' },
 };
 
 const shortIso = (iso: string) =>
   parseLocalDate(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+/** Convex 3-tap corner softening so monotone cubic curves round corners gently with zero overshoot. */
+function softenSeries(vals: number[], pinnedIndices: Set<number>, passes = 1): number[] {
+  let curr = vals.slice();
+  const n = curr.length;
+  if (n < 3) return curr;
+  for (let p = 0; p < passes; p++) {
+    const next = curr.slice();
+    for (let i = 1; i < n - 1; i++) {
+      if (pinnedIndices.has(i)) continue;
+      next[i] = 0.15 * curr[i - 1] + 0.7 * curr[i] + 0.15 * curr[i + 1];
+    }
+    curr = next;
+  }
+  return curr;
+}
 
 export const OverviewInspectors: React.FC<OverviewInspectorsProps> = props => {
   const { active, onClose } = props;
@@ -121,6 +183,58 @@ export const OverviewInspectors: React.FC<OverviewInspectorsProps> = props => {
       {active?.kind === 'accounts' && <AccountsInspectorBody {...props} />}
       {active?.kind === 'activity' && <ActivityInspectorBody {...props} />}
       {active?.kind === 'cards' && <CardsInspectorBody {...props} initialCardId={active.cardId} />}
+      {active?.kind === 'snapshot' && props.snapshot && (
+        <SnapshotInspectorBody
+          data={props.snapshot}
+          currency={props.currency}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'opportunities' && (
+        <OpportunitiesInspectorBody
+          items={props.opportunities ?? []}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          highlightedId={active.cardId}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
+      {active?.kind === 'timeline' && (
+        <TimelineInspectorBody
+          days={props.timelineDays ?? []}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onOpenTransactions={() => {
+            props.onClose();
+            props.setCurrentPage('Transactions');
+          }}
+          onOpenPlanning={() => {
+            props.onClose();
+            props.setCurrentPage('Forecasting');
+          }}
+        />
+      )}
+      {active?.kind === 'watchlist' && props.watchlist && (
+        <WatchlistInspectorBody
+          data={props.watchlist}
+          currency={props.currency}
+          eurToDisplay={props.eurToDisplay}
+          onOpenAccount={id => {
+            props.onClose();
+            props.onOpenAccount(id);
+          }}
+          onNavigate={page => {
+            props.onClose();
+            props.setCurrentPage(page);
+          }}
+        />
+      )}
     </SidePanel>
   );
 };
@@ -488,6 +602,7 @@ const NetWorthInspectorBody: React.FC<OverviewInspectorsProps> = ({
   onClose,
 }) => {
   const [view, setView] = useState<'chart' | 'table'>('chart');
+  const chartUid = useId().replace(/:/g, '');
 
   const points = useMemo(() => {
     const out: { name: string; val: number; isProjected: boolean }[] = [];
@@ -514,8 +629,53 @@ const NetWorthInspectorBody: React.FC<OverviewInspectorsProps> = ({
   const yMin = minV - pad;
   const yMax = maxV + pad;
   const xOf = (i: number) => (points.length <= 1 ? W / 2 : (i / (points.length - 1)) * W);
-  const yOf = (v: number) => 12 + (1 - (v - yMin) / Math.max(1, yMax - yMin)) * (H - 24);
-  const poly = points.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.val).toFixed(1)}`).join(' ');
+  const yOf = (v: number) => 14 + (1 - (v - yMin) / Math.max(1, yMax - yMin)) * (H - 28);
+
+  const lineGen = d3Line<[number, number]>()
+    .x(d => d[0])
+    .y(d => d[1])
+    .curve(curveMonotoneX);
+  const areaGen = d3Area<[number, number]>()
+    .x(d => d[0])
+    .y0(H)
+    .y1(d => d[1])
+    .curve(curveMonotoneX);
+
+  let lastActualIdx = -1;
+  for (let i = 0; i < points.length; i++) {
+    if (!points[i].isProjected) lastActualIdx = i;
+  }
+  const hasSplit = lastActualIdx >= 0 && lastActualIdx < points.length - 1;
+  const lowPointIdx = points.findIndex(p => p.name === lowest.name && p.val === lowest.val);
+
+  const actSlice = hasSplit ? points.slice(0, lastActualIdx + 1) : [];
+  const projSlice = hasSplit ? points.slice(lastActualIdx) : [];
+  const actPinned = new Set<number>([0, Math.max(0, actSlice.length - 1)]);
+  const projPinned = new Set<number>([0, Math.max(0, projSlice.length - 1)]);
+  if (hasSplit && lowPointIdx >= lastActualIdx) projPinned.add(lowPointIdx - lastActualIdx);
+  const fullPinned = new Set<number>([0, Math.max(0, points.length - 1)]);
+  if (lowPointIdx >= 0) fullPinned.add(lowPointIdx);
+
+  const softActVals = softenSeries(actSlice.map(p => p.val), actPinned, 1);
+  const softProjVals = softenSeries(projSlice.map(p => p.val), projPinned, 1);
+  const softAllVals = softenSeries(points.map(p => p.val), fullPinned, 1);
+
+  const actCoords: [number, number][] = hasSplit
+    ? actSlice.map((_, i) => [xOf(i), yOf(softActVals[i])])
+    : [];
+  const projCoords: [number, number][] = hasSplit
+    ? projSlice.map((_, i) => [xOf(lastActualIdx + i), yOf(softProjVals[i])])
+    : [];
+  const allCoords: [number, number][] = !hasSplit
+    ? points.map((_, i) => [xOf(i), yOf(softAllVals[i])])
+    : [];
+
+  const actLine = actCoords.length > 1 ? lineGen(actCoords) ?? '' : '';
+  const actArea = actCoords.length > 1 ? areaGen(actCoords) ?? '' : '';
+  const projLine = projCoords.length > 1 ? lineGen(projCoords) ?? '' : '';
+  const projArea = projCoords.length > 1 ? areaGen(projCoords) ?? '' : '';
+  const fullLine = allCoords.length > 1 ? lineGen(allCoords) ?? '' : '';
+  const fullArea = allCoords.length > 1 ? areaGen(allCoords) ?? '' : '';
 
   return (
     <div className="space-y-5">
@@ -557,8 +717,31 @@ const NetWorthInspectorBody: React.FC<OverviewInspectorsProps> = ({
         <div className="overflow-hidden rounded-[20px] border border-line bg-inset/40 p-4">
           {points.length > 1 ? (
             <svg viewBox={`0 0 ${W} ${H}`} className="h-[160px] w-full" role="img" aria-label="Net worth trajectory chart">
+              <defs>
+                <linearGradient id={`nwi-act-${chartUid}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.24" />
+                  <stop offset="100%" stopColor="var(--primary)" stopOpacity="0.02" />
+                </linearGradient>
+                <linearGradient id={`nwi-proj-${chartUid}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--blue)" stopOpacity="0.22" />
+                  <stop offset="100%" stopColor="var(--blue)" stopOpacity="0.01" />
+                </linearGradient>
+              </defs>
               <line x1={0} x2={W} y1={yOf(lowest.val)} y2={yOf(lowest.val)} stroke="var(--money-out)" strokeDasharray="4 4" strokeWidth={1.2} />
-              <polyline fill="none" stroke="var(--blue)" strokeWidth={2.4} strokeLinejoin="round" points={poly} />
+              {hasSplit ? (
+                <>
+                  {actArea && <path d={actArea} fill={`url(#nwi-act-${chartUid})`} />}
+                  {projArea && <path d={projArea} fill={`url(#nwi-proj-${chartUid})`} />}
+                  <line x1={xOf(lastActualIdx)} x2={xOf(lastActualIdx)} y1={0} y2={H} stroke="var(--line-strong)" strokeDasharray="3 3" strokeWidth={1} />
+                  {actLine && <path d={actLine} fill="none" stroke="var(--primary)" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" />}
+                  {projLine && <path d={projLine} fill="none" stroke="var(--blue)" strokeWidth={2.2} strokeDasharray="5 4" strokeLinecap="round" strokeLinejoin="round" />}
+                </>
+              ) : (
+                <>
+                  {fullArea && <path d={fullArea} fill={`url(#nwi-proj-${chartUid})`} />}
+                  {fullLine && <path d={fullLine} fill="none" stroke="var(--blue)" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" />}
+                </>
+              )}
             </svg>
           ) : (
             <p className="py-10 text-center text-xs text-muted">Not enough points to plot yet.</p>
@@ -1056,6 +1239,514 @@ const CardsInspectorBody: React.FC<OverviewInspectorsProps & { initialCardId?: s
         <Button variant="secondary" onPress={() => { onClose(); onOpenAccount(activeCard.id); }}>Open account</Button>
         <Button variant="primary" onPress={() => { onClose(); setCurrentPage('Accounts', 'cards'); }}>All {cards.length} cards</Button>
       </div>
+    </div>
+  );
+};
+
+/* ---------- 8. Financial Snapshot Inspector ---------- */
+const SnapshotInspectorBody: React.FC<{
+  data: FinancialSnapshotInspectorData;
+  currency: Currency;
+  onNavigate: (page: Page) => void;
+}> = ({ data, currency, onNavigate }) => {
+  const [tab, setTab] = useState<'bs' | 'cf'>('bs');
+  const absCash = Math.max(0, data.cashAvailable);
+  const absInv = Math.max(0, data.investments);
+  const absOther = Math.max(0, data.assets - absCash - absInv);
+  const absDebt = Math.abs(data.liabilities);
+  const debtRatio = data.assets > 0 ? Math.round((absDebt / data.assets) * 100) : 0;
+  const liquidMonths = data.monthlyExpenses > 0 ? (absCash / data.monthlyExpenses).toFixed(1) : '—';
+  const netSaved = data.monthlyIncome - data.monthlyExpenses;
+  const roundedRate = Math.round(data.savingsRate);
+
+  const jumps: { label: string; page: Page }[] = [
+    { label: 'Accounts', page: 'Accounts' },
+    { label: 'Investments', page: 'Investments' },
+    { label: 'Debt Payoff', page: 'Debt Payoff' },
+    { label: 'Reports', page: 'Reports' },
+    { label: 'Budget', page: 'Budget' },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex rounded-full bg-inset p-1 text-xs">
+        {([
+          { id: 'bs', label: 'Balance Sheet' },
+          { id: 'cf', label: 'Cash Flow' },
+        ] as const).map(opt => (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => setTab(opt.id)}
+            className={cn(
+              'flex-1 cursor-pointer rounded-full py-1.5 font-bold transition-colors',
+              tab === opt.id ? 'bg-solid text-ink shadow-sm' : 'text-muted hover:text-ink'
+            )}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'bs' ? (
+        <div className="space-y-4">
+          <div className="space-y-2 rounded-[22px] border border-line bg-inset/60 p-5">
+            <p className="type-caption text-muted">Net worth</p>
+            <p className="tabular-nums text-3xl font-bold tracking-tight text-ink">
+              <Amount value={data.netWorth} currency={currency} />
+            </p>
+            {data.netWorthDelta !== null && data.netWorthDelta !== undefined && (
+              <p className={cn('text-xs font-semibold tabular-nums', data.netWorthDelta >= 0 ? 'text-money-in' : 'text-money-out')}>
+                <Amount value={data.netWorthDelta} currency={currency} tone="flow" /> {data.periodLabel}
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-3 border-t border-line pt-3 text-xs">
+              <div>
+                <div className="text-muted">Debt-to-asset ratio</div>
+                <div className="mt-0.5 text-sm font-bold tabular-nums text-ink">{debtRatio}%</div>
+              </div>
+              <div>
+                <div className="text-muted">Liquid runway</div>
+                <div className="mt-0.5 text-sm font-bold tabular-nums text-ink">
+                  {liquidMonths === '—' ? '—' : `${liquidMonths} mo`}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <ul className="divide-y divide-line overflow-hidden rounded-[20px] border border-line text-sm">
+            <li className="flex items-center justify-between px-4 py-3">
+              <span className="flex items-center gap-2 font-medium text-ink">
+                <span className="size-2.5 rounded-full" style={{ backgroundColor: '#2F5C50' }} />
+                Cash &amp; Checking
+              </span>
+              <Amount value={absCash} currency={currency} className="font-bold tabular-nums text-ink" />
+            </li>
+            <li className="flex items-center justify-between px-4 py-3">
+              <span className="flex items-center gap-2 font-medium text-ink">
+                <span className="size-2.5 rounded-full" style={{ backgroundColor: '#1F55D7' }} />
+                Investments
+              </span>
+              <Amount value={absInv} currency={currency} className="font-bold tabular-nums text-ink" />
+            </li>
+            <li className="flex items-center justify-between px-4 py-3">
+              <span className="flex items-center gap-2 font-medium text-ink">
+                <span className="size-2.5 rounded-full" style={{ backgroundColor: '#D97706' }} />
+                Property &amp; Other
+              </span>
+              <Amount value={absOther} currency={currency} className="font-bold tabular-nums text-ink" />
+            </li>
+            <li className="flex items-center justify-between px-4 py-3">
+              <span className="flex items-center gap-2 font-medium text-ink">
+                <span className="size-2.5 rounded-full" style={{ backgroundColor: '#C8431F' }} />
+                Liabilities
+              </span>
+              <Amount value={absDebt > 0 ? -absDebt : 0} currency={currency} tone={absDebt > 0 ? 'loss' : 'plain'} className="font-bold tabular-nums" />
+            </li>
+          </ul>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="space-y-2 rounded-[22px] border border-line bg-inset/60 p-5">
+            <p className="type-caption text-muted">Net monthly cash flow</p>
+            <p className={cn('tabular-nums text-3xl font-bold tracking-tight', netSaved >= 0 ? 'text-money-in' : 'text-money-out')}>
+              <Amount value={netSaved} currency={currency} tone="flow" />
+            </p>
+            <p className="text-xs font-semibold text-muted tabular-nums">
+              Savings rate: <span className="text-ink">{roundedRate}%</span>
+              {data.savingsDeltaBadge && <span className="ml-1.5 opacity-80">({data.savingsDeltaBadge})</span>}
+            </p>
+          </div>
+
+          <ul className="divide-y divide-line overflow-hidden rounded-[20px] border border-line text-sm">
+            <li className="flex items-center justify-between px-4 py-3">
+              <span className="font-medium text-ink">
+                Income
+                {data.incomeDeltaBadge && <span className="ml-1.5 text-xs text-muted">{data.incomeDeltaBadge}</span>}
+              </span>
+              <Amount value={data.monthlyIncome} currency={currency} className="font-bold tabular-nums text-money-in" />
+            </li>
+            <li className="flex items-center justify-between px-4 py-3">
+              <span className="font-medium text-ink">
+                Expenses
+                {data.expenseDeltaBadge && <span className="ml-1.5 text-xs text-muted">{data.expenseDeltaBadge}</span>}
+              </span>
+              <Amount value={data.monthlyExpenses > 0 ? -data.monthlyExpenses : 0} currency={currency} tone={data.monthlyExpenses > 0 ? 'loss' : 'plain'} className="font-bold tabular-nums" />
+            </li>
+            <li className="flex items-center justify-between px-4 py-3">
+              <span className="font-medium text-ink">Average daily spend</span>
+              <Amount value={data.monthlyExpenses / 30} currency={currency} className="font-bold tabular-nums text-ink" />
+            </li>
+          </ul>
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Jump to module</h3>
+        <div className="flex flex-wrap gap-2">
+          {jumps.map(j => (
+            <button
+              key={j.page}
+              type="button"
+              onClick={() => onNavigate(j.page)}
+              className="cursor-pointer rounded-full bg-inset px-3.5 py-1.5 text-xs font-bold text-ink transition-colors hover:bg-primary-soft hover:text-primary"
+            >
+              {j.label} ›
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- 9. Opportunities Inspector ---------- */
+const OpportunitiesInspectorBody: React.FC<{
+  items: OpportunityItem[];
+  currency: Currency;
+  eurToDisplay: (eur: number) => number;
+  highlightedId?: string;
+  onNavigate: (page: Page) => void;
+}> = ({ items, currency, eurToDisplay, highlightedId, onNavigate }) => {
+  const annualEur = items.reduce(
+    (sum, item) => (item.impactValue > 0 && item.impactLabel.includes('/yr') ? safeRound(sum + item.impactValue, 2) : sum),
+    0
+  );
+
+  if (items.length === 0) {
+    return (
+      <div className="rounded-[22px] border border-line bg-inset/50 p-6 text-center">
+        <p className="text-lg font-bold text-money-in">All optimised</p>
+        <p className="mt-1 text-xs text-muted">
+          No idle cash, duplicate subscriptions, or debt savings detected right now.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-[22px] border border-line bg-inset/60 p-5">
+        <p className="type-caption text-muted">
+          {items.length} active opportunit{items.length === 1 ? 'y' : 'ies'}
+        </p>
+        {annualEur > 0 ? (
+          <p className="mt-1 tabular-nums text-3xl font-bold tracking-tight text-money-in">
+            +<Amount value={eurToDisplay(annualEur)} currency={currency} />
+            <span className="ml-1.5 text-sm font-semibold text-muted">/ yr potential</span>
+          </p>
+        ) : (
+          <p className="mt-1 text-lg font-bold text-ink">Ranked by impact</p>
+        )}
+      </div>
+
+      <ul className="space-y-3">
+        {items.map((item, idx) => {
+          const isHighlighted = item.id === highlightedId || (!highlightedId && idx === 0);
+          return (
+            <li
+              key={item.id}
+              className={cn(
+                'space-y-2.5 rounded-[20px] border p-4 transition-colors',
+                isHighlighted ? 'border-primary/45 bg-primary-soft/25' : 'border-line bg-inset/35'
+              )}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider',
+                      item.confidence === 'high'
+                        ? 'bg-money-in-soft text-money-in'
+                        : item.confidence === 'medium'
+                          ? 'bg-amber-soft text-attention-text'
+                          : 'bg-inset text-muted'
+                    )}
+                  >
+                    <span
+                      className="size-1.5 rounded-full"
+                      style={{
+                        backgroundColor:
+                          item.confidence === 'high'
+                            ? '#34D399'
+                            : item.confidence === 'medium'
+                              ? '#FBBF24'
+                              : '#94A3B8',
+                      }}
+                    />
+                    {item.confidence} confidence
+                  </span>
+                  <h4 className="mt-1.5 text-sm font-bold text-ink">{item.title}</h4>
+                </div>
+                <span className="shrink-0 whitespace-nowrap text-sm font-extrabold tabular-nums text-money-in">
+                  {item.impactLabel}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-muted">{item.why}</p>
+              <Button
+                variant={isHighlighted ? 'primary' : 'secondary'}
+                size="sm"
+                onPress={() => onNavigate(item.page)}
+              >
+                Open {item.actionLabel} ›
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+};
+
+/* ---------- 10. Financial Timeline Inspector ---------- */
+const TimelineInspectorBody: React.FC<{
+  days: TimelineDayGroup[];
+  currency: Currency;
+  eurToDisplay: (eur: number) => number;
+  onOpenTransactions: () => void;
+  onOpenPlanning: () => void;
+}> = ({ days, currency, eurToDisplay, onOpenTransactions, onOpenPlanning }) => {
+  const [source, setSource] = useState<'all' | 'posted' | 'forecast' | 'goal'>('all');
+
+  const filtered = useMemo(() => {
+    if (source === 'all') return days;
+    return days
+      .map(d => {
+        const entries = d.entries.filter(e => e.source === source);
+        if (entries.length === 0) return null;
+        return {
+          ...d,
+          entries,
+          net: entries.reduce((sum, e) => sum + e.amount, 0),
+        };
+      })
+      .filter((d): d is TimelineDayGroup => d !== null);
+  }, [days, source]);
+
+  const totalNet = filtered.reduce((sum, d) => sum + d.net, 0);
+  const totalCount = filtered.reduce((sum, d) => sum + d.entries.length, 0);
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-[22px] border border-line bg-inset/60 p-5">
+        <p className="type-caption text-muted">
+          {totalCount} event{totalCount === 1 ? '' : 's'} across {filtered.length} day{filtered.length === 1 ? '' : 's'}
+        </p>
+        <p className={cn('mt-1 tabular-nums text-3xl font-bold tracking-tight', totalNet >= 0 ? 'text-money-in' : 'text-money-out')}>
+          <Amount value={eurToDisplay(totalNet)} currency={currency} tone="flow" />
+        </p>
+      </div>
+
+      <div className="flex rounded-full bg-inset p-1 text-xs">
+        {([
+          { id: 'all', label: 'All' },
+          { id: 'posted', label: 'Posted' },
+          { id: 'forecast', label: 'Forecast' },
+          { id: 'goal', label: 'Goal' },
+        ] as const).map(opt => (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => setSource(opt.id)}
+            className={cn(
+              'flex-1 cursor-pointer rounded-full py-1.5 font-bold transition-colors',
+              source === opt.id ? 'bg-solid text-ink shadow-sm' : 'text-muted hover:text-ink'
+            )}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      {filtered.length === 0 ? (
+        <p className="rounded-[20px] border border-line p-5 text-center text-xs text-muted">
+          No {source} events in this timeline window.
+        </p>
+      ) : (
+        <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1">
+          {filtered.map(day => (
+            <div key={day.date} className="overflow-hidden rounded-[18px] border border-line">
+              <div className="flex items-center justify-between border-b border-line bg-inset/45 px-4 py-2 text-xs">
+                <span className="font-bold text-ink">
+                  {day.bucket === 'today' ? 'Today' : shortIso(day.date)}
+                </span>
+                <Amount
+                  value={eurToDisplay(day.net)}
+                  currency={currency}
+                  tone="flow"
+                  className={cn('font-bold tabular-nums', day.net >= 0 ? 'text-money-in' : 'text-money-out')}
+                />
+              </div>
+              <ul className="divide-y divide-line">
+                {day.entries.map(entry => (
+                  <li key={entry.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="size-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor:
+                            entry.source === 'posted'
+                              ? '#34D399'
+                              : entry.source === 'goal'
+                                ? '#38BDF8'
+                                : '#FBBF24',
+                        }}
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate font-semibold text-ink">{entry.title}</span>
+                        {entry.subtitle && (
+                          <span className="block truncate text-[11px] text-muted">{entry.subtitle}</span>
+                        )}
+                      </span>
+                    </span>
+                    <Amount
+                      value={eurToDisplay(entry.amount)}
+                      currency={currency}
+                      tone="flow"
+                      className="shrink-0 whitespace-nowrap font-bold tabular-nums text-ink"
+                    />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <Button variant="secondary" onPress={onOpenTransactions}>Open Ledger</Button>
+        <Button variant="primary" onPress={onOpenPlanning}>Open Planning</Button>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- 11. Watchlist Inspector ---------- */
+const WatchlistInspectorBody: React.FC<{
+  data: WatchlistInspectorData;
+  currency: Currency;
+  eurToDisplay: (eur: number) => number;
+  onOpenAccount: (id: string) => void;
+  onNavigate: (page: Page) => void;
+}> = ({ data, currency, eurToDisplay, onOpenAccount, onNavigate }) => {
+  const { entries, options, onAdd, onRemove, onMove, onPinDefaults } = data;
+
+  const pinnedKeys = useMemo(
+    () => new Set(entries.map(e => `${e.kind}:${e.refId}`)),
+    [entries]
+  );
+  const groupedAvailable = useMemo(() => {
+    const groups = new Map<string, WatchlistPickerOption[]>();
+    for (const opt of options) {
+      if (pinnedKeys.has(`${opt.kind}:${opt.refId}`)) continue;
+      const list = groups.get(opt.group) ?? [];
+      list.push(opt);
+      groups.set(opt.group, list);
+    }
+    return [...groups.entries()];
+  }, [options, pinnedKeys]);
+
+  return (
+    <div className="space-y-5">
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+            Pinned ({entries.length})
+          </h3>
+          {entries.length === 0 && (
+            <Button size="sm" variant="primary" onPress={onPinDefaults}>
+              Pin defaults
+            </Button>
+          )}
+        </div>
+
+        {entries.length === 0 ? (
+          <p className="rounded-[18px] border border-line bg-inset/40 p-4 text-xs text-muted">
+            Nothing pinned yet. Choose items below or restore the defaults.
+          </p>
+        ) : (
+          <ul className="divide-y divide-line overflow-hidden rounded-[20px] border border-line">
+            {entries.map((entry, idx) => (
+              <li key={entry.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => (entry.accountId ? onOpenAccount(entry.accountId) : onNavigate(entry.page))}
+                  className="min-w-0 flex-1 cursor-pointer text-left hover:opacity-80"
+                >
+                  <span className="block truncate font-bold text-ink">{entry.label}</span>
+                  <span className="block truncate text-[11px] text-muted tabular-nums">
+                    {entry.sublabel} ·{' '}
+                    {entry.format === 'money' ? (
+                      <Amount value={eurToDisplay(entry.value)} currency={currency} tone={entry.tone} />
+                    ) : entry.format === 'percent' ? (
+                      `${entry.value}%`
+                    ) : (
+                      `${entry.value} mo`
+                    )}
+                  </span>
+                </button>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label={`Move ${entry.label} up`}
+                    disabled={idx === 0}
+                    onClick={() => onMove(entry.id, -1)}
+                    className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-inset hover:text-ink disabled:cursor-default disabled:opacity-30"
+                  >
+                    <Icon name="arrow_upward" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Move ${entry.label} down`}
+                    disabled={idx === entries.length - 1}
+                    onClick={() => onMove(entry.id, 1)}
+                    className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-inset hover:text-ink disabled:cursor-default disabled:opacity-30"
+                  >
+                    <Icon name="arrow_downward" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Unpin ${entry.label}`}
+                    onClick={() => onRemove(entry.id)}
+                    className="flex size-7 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-money-out-soft hover:text-money-out"
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {groupedAvailable.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+            Add to watchlist
+          </h3>
+          <div className="max-h-72 space-y-3 overflow-y-auto pr-1">
+            {groupedAvailable.map(([group, list]) => (
+              <div key={group} className="space-y-1.5">
+                <span className="block px-1 text-[11px] font-bold text-muted">{group}</span>
+                <ul className="divide-y divide-line overflow-hidden rounded-[16px] border border-line">
+                  {list.map(opt => (
+                    <li key={`${opt.kind}:${opt.refId}`}>
+                      <button
+                        type="button"
+                        onClick={() => onAdd(opt.kind, opt.refId)}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs transition-colors hover:bg-inset"
+                      >
+                        <span className="truncate font-semibold text-ink">{opt.label}</span>
+                        <span className="shrink-0 font-bold text-primary">+ Pin</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

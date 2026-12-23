@@ -572,6 +572,15 @@ const App: React.FC = () => {
     } catch (error) { warnIgnored('remembering the font preference', error); }
   }, [preferences.appFont]);
 
+  useEffect(() => {
+    const bgStyle = preferences.backgroundStyle === 'clean' ? 'clean' : 'glow';
+    if (bgStyle === 'clean') document.documentElement.setAttribute('data-bg', 'clean');
+    else document.documentElement.removeAttribute('data-bg');
+    try {
+      localStorage.setItem('crystal_bg_style', bgStyle);
+    } catch (error) { warnIgnored('remembering the background style preference', error); }
+  }, [preferences.backgroundStyle]);
+
   const warrantHoldingsBySymbol = useMemo<Record<string, number>>(() => {
     const holdings: Record<string, number> = {};
     investmentTransactions.forEach(tx => {
