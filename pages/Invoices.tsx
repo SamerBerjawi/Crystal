@@ -410,7 +410,7 @@ const InvoicesPage: React.FC = () => {
           <section aria-label="Documents" className="surface-card min-w-0 rounded-[var(--radius-xl)] p-6 max-md:p-5">
             <div className="flex flex-wrap items-end gap-3">
               <SegmentedControl items={TYPES} activeId={type} onChange={id => { setType(id as InvoiceType); setStatus('all'); }} />
-              <TextInput className="min-w-0 flex-1 md:max-w-xs" label="Search" placeholder="Name or number" value={search} onChange={setSearch} />
+              <TextInput className="min-w-0 flex-1 max-md:basis-full md:max-w-xs" label="Search" placeholder="Name or number" value={search} onChange={setSearch} />
               <SegmentedControl scrollable items={statusItems} activeId={status} onChange={id => setStatus(id as InvoiceStatus | 'all')} />
             </div>
             {documents.length === 0 ? (

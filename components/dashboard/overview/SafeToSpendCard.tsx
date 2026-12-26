@@ -1,4 +1,4 @@
-import React, { useContext, useMemo, useState } from 'react';
+import React, { useContext, useMemo, useRef, useState } from 'react';
 import type { Currency, Transaction } from '../../../types';
 import type { SafeToSpend } from '../../../utils/safeToSpend';
 import { convertToMain, parseLocalDate, toLocalISOString } from '../../../utils';
@@ -8,6 +8,7 @@ import Icon from '../../ui/Icon';
 import { useWidgetBox } from '../../ui/WidgetGrid';
 import { cn } from '../../../lib/utils';
 import { LIGHT_APPLE_SURFACE } from './overviewTheme';
+import { haptics } from '../../../utils/haptics';
 
 export interface SafeToSpendCardProps {
   data: SafeToSpend;
@@ -162,6 +163,8 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
   const isDark = useIsDark();
   const box = useWidgetBox();
   const isPrivate = useContext(PrivacyContext);
+  const scrubRef = useRef({ startX: 0, didScrub: false });
+  const lastTouchIdxRef = useRef<number | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const mood: Mood = !data.accounts.length
@@ -400,6 +403,47 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
     const rel = Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / Math.max(1, rect.width)));
     const idx = Math.floor(rel * visibleTicks.length);
     if (idx !== hoverIdx) setHoverIdx(idx);
+    return idx;
+  };
+
+  const handleSpectrumPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    scrubRef.current = { startX: e.clientX, didScrub: false };
+    lastTouchIdxRef.current = null;
+    if (e.pointerType !== 'touch') {
+      handleSpectrumPointer(e);
+    }
+  };
+
+  const handleSpectrumPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      if (Math.abs(e.clientX - scrubRef.current.startX) > 6) {
+        scrubRef.current.didScrub = true;
+      }
+      if (!scrubRef.current.didScrub) return;
+      const idx = handleSpectrumPointer(e);
+      if (idx !== undefined && idx !== lastTouchIdxRef.current) {
+        lastTouchIdxRef.current = idx;
+        haptics.selection();
+      }
+      return;
+    }
+    handleSpectrumPointer(e);
+  };
+
+  const handleSpectrumPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      setHoverIdx(null);
+      lastTouchIdxRef.current = null;
+    }
+  };
+
+  const handleSpectrumClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (scrubRef.current.didScrub) {
+      scrubRef.current.didScrub = false;
+      e.stopPropagation();
+      return;
+    }
+    onInspect();
   };
 
   const handleSpectrumKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -431,6 +475,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
     <div
       role="slider"
       tabIndex={0}
+      data-no-swipe="true"
       aria-label="Daily spend spectrum"
       aria-valuemin={1}
       aria-valuemax={Math.max(1, visibleTicks.length)}
@@ -441,11 +486,16 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
         isDark ? 'focus-visible:outline-emerald-400' : 'focus-visible:outline-[#111315]'
       )}
       style={{ height: barMaxHeight + 14 }}
-      onPointerMove={handleSpectrumPointer}
-      onPointerDown={handleSpectrumPointer}
-      onPointerLeave={() => setHoverIdx(null)}
+      onPointerMove={handleSpectrumPointerMove}
+      onPointerDown={handleSpectrumPointerDown}
+      onPointerUp={handleSpectrumPointerEnd}
+      onPointerCancel={handleSpectrumPointerEnd}
+      onPointerLeave={() => {
+        setHoverIdx(null);
+        lastTouchIdxRef.current = null;
+      }}
       onBlur={() => setHoverIdx(null)}
-      onClick={onInspect}
+      onClick={handleSpectrumClick}
       onKeyDown={handleSpectrumKey}
     >
       <span className="sr-only" aria-live="polite">{hoverIdx !== null ? activeValueText : ''}</span>
@@ -468,7 +518,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
             'pointer-events-none absolute -top-7 z-30 -translate-x-1/2 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums shadow-lg',
             isDark ? 'border-white/15 bg-[#18181B]/95 text-white' : 'border-black/10 bg-[#111315]/95 text-white'
           )}
-          style={{ left: `${Math.min(84, Math.max(16, activeBarCenterPct))}%` }}
+          style={{ left: `${Math.min(74, Math.max(26, activeBarCenterPct))}%` }}
         >
           <span>{activeTick.readoutTitle}</span>
           {activeTick.readoutAmount !== null && !isPrivate && (
@@ -631,7 +681,7 @@ export const SafeToSpendCard: React.FC<SafeToSpendCardProps> = ({
       ) : (
         <>
           <div className="pointer-events-none relative z-10 flex w-full items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">{pacePill}</div>
+            <div className={cn('min-w-0 flex-1 transition-opacity duration-150', activeTick && hoverIdx !== null && 'opacity-0')}>{pacePill}</div>
             <div className={cn('flex shrink-0 items-center gap-0.5 text-xs font-semibold', isDark ? 'text-white/75' : 'text-[#646A75]')}>
               <span>{data.daysLeft}d</span>
               <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none"><Icon name="ChevronRight" size={16} /></span>

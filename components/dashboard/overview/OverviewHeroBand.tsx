@@ -203,10 +203,10 @@ export const OverviewNetWorthHero: React.FC<OverviewNetWorthHeroProps> = ({
                 onPointerLeave={() => setActiveSeg(null)}
                 className={cn(
                   'pointer-events-auto min-w-0 transition-opacity duration-200 motion-reduce:transition-none',
-                  seg.value === 0 ? 'opacity-50' : isDim && 'opacity-40'
+                  seg.value === 0 ? 'opacity-80' : isDim && 'opacity-40'
                 )}
               >
-                <dt className={cn('flex items-center justify-between gap-1.5 text-[11px] font-medium', isDark ? 'text-white/62' : 'text-[#646A75]')}>
+                <dt className={cn('flex items-center justify-between gap-1.5 text-[11px] font-medium', isDark ? 'text-white/75' : 'text-[#525866]')}>
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span
                       aria-hidden="true"

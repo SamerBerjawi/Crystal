@@ -98,7 +98,7 @@ const SuggestInput: React.FC<SuggestInputProps> = ({ value, onType, onPick, onAc
             <button
               type="button"
               onClick={() => { onType(''); setIsOpen(false); inputRef.current?.focus(); }}
-              className="flex size-8 items-center justify-center rounded-full text-muted transition-colors hover:bg-inset hover:text-ink pointer-coarse:size-11"
+              className="flex size-8 items-center justify-center rounded-full text-muted transition-colors hover:bg-inset hover:text-ink pointer-coarse:size-11 max-md:size-11"
               aria-label={`Clear ${label.toLowerCase()}`}
             >
               <Icon name="cancel-01" size={16} />

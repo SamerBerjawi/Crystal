@@ -77,7 +77,7 @@ const GoalsRingsWidget: React.FC<GoalsRingsWidgetProps> = ({ goals, currency, to
               <Ring index={index} key={item.label} />
             ))}
             <RingLabels colorByRing />
-            <RingCenter defaultLabel="Activity" />
+            <RingCenter defaultLabel="Goals" />
           </RingChart>
         </div>
       )}

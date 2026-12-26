@@ -1,4 +1,5 @@
 import { useLocalDate } from '../hooks/useLocalDay';
+import { useIsMobile } from '../hooks/useIsMobile';
 import React, { useMemo, useState } from 'react';
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
@@ -115,6 +116,7 @@ const Tasks: React.FC<TasksProps> = ({
   setCurrentPage,
   enableBankingConnections = [],
 }) => {
+  const isPhone = useIsMobile();
   const [isFormOpen, setFormOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -379,7 +381,7 @@ const Tasks: React.FC<TasksProps> = ({
   return (
     <div className="space-y-6 pb-8 max-md:space-y-4">
       <PageHeader
-        title="Financial Action Center & Tasks"
+        title={isPhone ? 'Tasks' : 'Financial Action Center & Tasks'}
         subtitle="Source-linked exceptions resolve when the underlying condition clears; manual tasks never settle obligations."
         stats={pageStats}
         actions={<Button icon="add-01" onPress={() => openForm()}>New task</Button>}
@@ -551,7 +553,7 @@ const Tasks: React.FC<TasksProps> = ({
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="flex flex-wrap items-end gap-3">
               <SegmentedControl items={FILTERS} activeId={filter} onChange={id => setFilter(id as Filter)} scrollable />
-              <Select className="w-44" label="Sort by" options={SORTS} value={sort} onChange={id => setSort(id as TaskSort)} />
+              <Select className="w-44 max-sm:w-full" label="Sort by" options={SORTS} value={sort} onChange={id => setSort(id as TaskSort)} />
             </div>
             <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />
           </div>
@@ -583,7 +585,8 @@ const Tasks: React.FC<TasksProps> = ({
                     }
                   }}
                   placeholder="Add a task to your plate... (Press Enter to save)"
-                  className="type-body flex-1 bg-transparent px-1 text-sm text-ink placeholder:text-muted focus:outline-hidden"
+                  enterKeyHint="done"
+                  className="type-body flex-1 bg-transparent px-1 text-sm text-ink placeholder:text-muted focus:outline-hidden max-md:min-h-11 max-md:text-base"
                 />
                 {listQuickTitle.trim() && (
                   <Button

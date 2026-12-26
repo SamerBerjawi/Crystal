@@ -26,7 +26,7 @@ import { TextInput, Switch } from '../components/ui/Fields';
 import Icon from '../components/ui/Icon';
 import { Menu } from '../components/ui/Menu';
 import { Amount } from '../components/ui/Money';
-import { ConfirmDialog } from '../components/ui/Overlays';
+import { ConfirmDialog, Popover } from '../components/ui/Overlays';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { MerchantLogo } from '../components/EntityIcon';
@@ -646,26 +646,64 @@ const SchedulePage: React.FC = () => {
         </section>
       )}
 
-      <SegmentedControl items={TABS} activeId={tab} onChange={id => setTab(id as Tab)} scrollable />
+      <SegmentedControl items={isPhone ? TABS.map(t => (t.id === 'calendar' ? { ...t, label: 'Week' } : t)) : TABS} activeId={tab} onChange={id => setTab(id as Tab)} scrollable />
 
       {tab === 'calendar' && (
         <>
-          <div className="flex flex-wrap items-start gap-3">
-          <TextInput className="w-52 max-sm:w-full" label="Find" placeholder="Item, category, account" value={search} onChange={setSearch} />
-          <Select className="w-44 max-sm:w-full" label="Show" options={STATUS_LAYERS} value={statusLayer} onChange={id => setStatusLayer(id as StatusLayer)} />
-          <Select className="w-44 max-sm:w-full" label="Source" options={SOURCE_OPTIONS} value={sourceFilter} onChange={setSourceFilter} />
-          <MultiSelect
-            className="w-64 max-sm:w-full"
-            label="Balances for"
-            help="Opening and closing cash use these accounts. Every scheduled item still shows."
-            options={sortAccountsByType(accounts.filter(account => account.status !== 'closed')).map(account => ({ id: account.id, label: account.name, description: account.type, group: account.type }))}
-            value={scopeIds}
-            onChange={setScopeIds}
-            placeholder="Choose accounts"
-          />
-          <Button className="mt-7 max-sm:mt-0" variant="secondary" onPress={() => setShowCalendarFeed(true)}>Private calendar feed</Button>
-          <Switch className="mt-7 max-sm:mt-0" isSelected={showActuals} onChange={setShowActuals}>Booked and pending</Switch>
-          </div>
+          {isPhone ? (
+            <div className="flex items-center justify-between gap-2">
+              <Popover
+                title="Calendar filters"
+                trigger={
+                  <button
+                    type="button"
+                    className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 text-[0.8125rem] font-bold text-ink"
+                  >
+                    <Icon name="filter_list" size={18} />
+                    <span>Filter</span>
+                    {([Boolean(search.trim()), statusLayer !== 'all', sourceFilter !== 'all'].filter(Boolean).length > 0) && (
+                      <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-pill px-1.5 text-[11px] font-bold text-on-pill">
+                        {[Boolean(search.trim()), statusLayer !== 'all', sourceFilter !== 'all'].filter(Boolean).length}
+                      </span>
+                    )}
+                  </button>
+                }
+              >
+                <div className="space-y-4">
+                  <TextInput label="Find" placeholder="Item, category, account" value={search} onChange={setSearch} />
+                  <Select label="Show" options={STATUS_LAYERS} value={statusLayer} onChange={id => setStatusLayer(id as StatusLayer)} />
+                  <Select label="Source" options={SOURCE_OPTIONS} value={sourceFilter} onChange={setSourceFilter} />
+                  <MultiSelect
+                    label="Balances for"
+                    help="Opening and closing cash use these accounts. Every scheduled item still shows."
+                    options={sortAccountsByType(accounts.filter(account => account.status !== 'closed')).map(account => ({ id: account.id, label: account.name, description: account.type, group: account.type }))}
+                    value={scopeIds}
+                    onChange={setScopeIds}
+                    placeholder="Choose accounts"
+                  />
+                  <Switch isSelected={showActuals} onChange={setShowActuals}>Booked and pending</Switch>
+                </div>
+              </Popover>
+              <Button size="sm" variant="secondary" icon="calendar-03" onPress={() => setShowCalendarFeed(true)}>Feed</Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-start gap-3">
+              <TextInput className="w-52 max-sm:w-full" label="Find" placeholder="Item, category, account" value={search} onChange={setSearch} />
+              <Select className="w-44 max-sm:w-full" label="Show" options={STATUS_LAYERS} value={statusLayer} onChange={id => setStatusLayer(id as StatusLayer)} />
+              <Select className="w-44 max-sm:w-full" label="Source" options={SOURCE_OPTIONS} value={sourceFilter} onChange={setSourceFilter} />
+              <MultiSelect
+                className="w-64 max-sm:w-full"
+                label="Balances for"
+                help="Opening and closing cash use these accounts. Every scheduled item still shows."
+                options={sortAccountsByType(accounts.filter(account => account.status !== 'closed')).map(account => ({ id: account.id, label: account.name, description: account.type, group: account.type }))}
+                value={scopeIds}
+                onChange={setScopeIds}
+                placeholder="Choose accounts"
+              />
+              <Button className="mt-7 max-sm:mt-0" variant="secondary" onPress={() => setShowCalendarFeed(true)}>Private calendar feed</Button>
+              <Switch className="mt-7 max-sm:mt-0" isSelected={showActuals} onChange={setShowActuals}>Booked and pending</Switch>
+            </div>
+          )}
           {yearDays.length > 0 && <DayBars days={yearDays.slice(0, 30)} yearDays={yearDays} onSelect={date => { setSelected(date); const d = parseLocalDate(date); setMonth({ year: d.getFullYear(), month: d.getMonth() }); }} />}
           {isPhone ? (
             <>

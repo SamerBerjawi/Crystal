@@ -20,6 +20,7 @@ import { Button, IconButton } from '../components/ui/Actions';
 import { CountPill } from '../components/ui/Display';
 import { DateInput, TextInput } from '../components/ui/Fields';
 import Icon from '../components/ui/Icon';
+import { Menu } from '../components/ui/Menu';
 import { Amount } from '../components/ui/Money';
 import { Dialog, SidePanel } from '../components/ui/Overlays';
 import { Combobox, Select, type PickerOption } from '../components/ui/Pickers';
@@ -181,7 +182,7 @@ export function KpiCard({
   return (
     <div
       className={cn(
-        'surface-card relative w-48 shrink-0 rounded-xl border p-4 transition-colors duration-[var(--duration-fast)]',
+        'surface-card relative w-48 shrink-0 rounded-xl border p-4 transition-colors duration-[var(--duration-fast)] max-md:w-40 max-md:p-3.5',
         isActive && 'border-primary',
         className
       )}
@@ -453,7 +454,21 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
       <PageHeader
         title="Reports"
         stats={stats}
-        actions={
+        actions={isPhone ? (
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" icon="sliders-horizontal" onPress={() => setFilterOpen(true)}>
+              <span className="flex items-center gap-1.5">Filters{activeFilters > 0 && <CountPill count={activeFilters} />}</span>
+            </Button>
+            <Menu
+              title="Report actions"
+              trigger={<IconButton icon="more-horizontal" label="More report actions" />}
+              items={[
+                { id: 'save', label: 'Save view', icon: 'bookmark-01', onAction: () => setSaving(true) },
+                { id: 'export', label: 'Export CSV', icon: 'download', onAction: handleExportCsv },
+              ]}
+            />
+          </div>
+        ) : (
           <div className="flex flex-wrap items-center gap-2">
             {elapsedComparison.isPartialPeriod && (
               <span className="type-caption text-muted">
@@ -466,10 +481,10 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
             <Button variant="secondary" onPress={() => setSaving(true)}>Save view</Button>
             <Button variant="secondary" icon="download" onPress={handleExportCsv}>Export CSV</Button>
           </div>
-        }
+        )}
       />
 
-      <section aria-label="Ready-made reports and saved views" className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1 no-scrollbar md:mx-0 md:px-0">
+      <section aria-label="Ready-made reports and saved views" className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1 no-scrollbar mobile-scroll-fade-x md:mx-0 md:px-0">
         {library.automatic.map(item => (
           <KpiCard key={item.id} label={item.name} amount={item.amount} trend={item.trend} isActive={isSame({ ...item, ...NO_FILTERS })} onOpen={() => setFilters({ startDate: item.startDate, endDate: item.endDate, ...NO_FILTERS })} />
         ))}
@@ -578,7 +593,7 @@ const Reports: React.FC<ReportsProps> = ({ setCurrentPage }) => {
                         type="button"
                         onClick={() => handleSelectPreset(preset.id)}
                         className={cn(
-                          'cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors duration-fast',
+                          'cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors duration-fast max-md:min-h-11 max-md:px-3',
                           isSelected
                             ? 'bg-surface text-ink shadow-xs border border-line/60'
                             : 'text-muted hover:text-ink hover:bg-surface/50'

@@ -77,7 +77,7 @@ const CategoryPicker: React.FC<CategoryPickerProps> = ({ categories, suggestions
                 aria-pressed={isPicked}
                 onClick={() => onChange(isAll ? 'all' : name)}
                 className={cn(
-                  'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm font-bold transition-colors pointer-coarse:h-11',
+                  'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm font-bold transition-colors pointer-coarse:h-11 max-md:h-11',
                   isPicked ? 'border-primary bg-primary-soft text-ink shadow-2xs' : 'border-line-strong text-ink hover:bg-inset',
                 )}
               >

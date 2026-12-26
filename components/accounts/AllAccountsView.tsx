@@ -19,6 +19,8 @@ import { cn } from '../../lib/utils';
 import { countsIn, holdsMoney } from '../../utils/accountScope';
 import { Board, Donut, Section } from './charts';
 import DataChecks from './DataChecks';
+import SwipeableRow from '../SwipeableRow';
+import { useIsMobile } from '../../hooks/useIsMobile';
 
 const GROUP_COLOR: Record<HubGroup, string> = {
   Cash: 'var(--pine)',
@@ -181,6 +183,7 @@ const AllAccountsView: React.FC<AllAccountsViewProps> = ({ accounts, transaction
 
 /** One account in a group: logo, name, a 90-day sparkline, its balance, and up to two links. */
 const AccountLine: React.FC<{ account: Account; balance: number; transactions: Transaction[]; accounts: Account[]; goals: ReturnType<typeof useGoalsContext>['financialGoals']; onOpen: (id: string) => void; menuItems: MenuAction[] }> = ({ account, balance, transactions, accounts, goals, onOpen, menuItems }) => {
+  const isMobile = useIsMobile();
   const conversionRates = usePreferencesSelector(p => p.conversionRates);
   const spark = useMemo(() => computeAccount90dSparkline(account, transactions, balance, { conversionRates }), [account, transactions, balance, conversionRates]);
   const links = useMemo(() => accountLinks(account, { accounts, goals }).filter(link => link.target.type === 'account').slice(0, 1), [account, accounts, goals]);
@@ -191,43 +194,71 @@ const AccountLine: React.FC<{ account: Account; balance: number; transactions: T
     setContextPoint({ x: e.clientX, y: e.clientY });
   };
 
+  const txAction = menuItems.find(item => item.id === 'transactions' && !item.isDisabled);
+  const editAction = menuItems.find(item => item.id === 'edit' && !item.isDisabled);
+  const adjustAction = menuItems.find(item => item.id === 'adjust' && !item.isDisabled);
+
+  const leftActions = txAction
+    ? [{ icon: 'arrow-data-transfer-horizontal', label: 'Activity', bgClass: 'bg-primary', colorClass: 'text-on-primary', onAction: txAction.onAction }]
+    : [];
+  const rightActions = [
+    ...(editAction ? [{ icon: 'pencil-edit-02', label: 'Edit', bgClass: 'bg-inset', colorClass: 'text-ink', onAction: editAction.onAction }] : []),
+    ...(adjustAction ? [{ icon: 'sliders-horizontal', label: 'Adjust', bgClass: 'bg-amber', colorClass: 'text-ink', onAction: adjustAction.onAction }] : []),
+  ];
+
+  const rowContent = (
+    <>
+      <button
+        type="button"
+        onClick={() => onOpen(account.id)}
+        onContextMenu={handleContextMenu}
+        aria-label={`Open ${account.name}`}
+        className="touch-feedback flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[var(--radius-md)] py-1 text-left transition-colors active:bg-inset"
+      >
+        <AccountLogo account={account} size={36} />
+        <span className="min-w-0 flex-1">
+          <span className="type-body-strong block truncate text-ink">{account.name}</span>
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="type-caption truncate text-muted">{account.financialInstitution || account.subType || account.otherSubType || account.type}</span>
+            {links.map(link => link.target.type === 'account' && (
+              <Badge key={link.kind + link.target.account.id} icon="link-01" className="hidden max-w-full @xl:inline-flex">{link.label} {link.target.account.name}</Badge>
+            ))}
+          </span>
+        </span>
+        <span className={cn('hidden shrink-0 @lg:block')}>
+          {spark.sparklineData.length > 1 && (
+            <LineSparkline
+              color={spark.isPositiveTrend ? 'var(--chart-positive)' : 'var(--chart-negative)'}
+              curve="natural"
+              data={spark.sparklineData.map((point, i) => ({ day: `Day ${i + 1}`, value: point.value }))}
+              dataKey="value"
+              height={24}
+              strokeWidth={1.5}
+              width={120}
+            />
+          )}
+        </span>
+        <span className="type-figure-row shrink-0 text-right text-ink"><Amount value={balance} currency={account.currency} /></span>
+      </button>
+      <Menu title={account.name} trigger={<IconButton icon="more-horizontal" label={`Actions for ${account.name}`} tooltipPlacement="left" />} items={menuItems} />
+    </>
+  );
+
   return (
     <>
-      <li onContextMenu={handleContextMenu} className="flex min-h-14 items-center gap-3 px-2 py-1.5">
-        <button
-          type="button"
-          onClick={() => onOpen(account.id)}
-          onContextMenu={handleContextMenu}
-          aria-label={`Open ${account.name}`}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[var(--radius-md)] text-left"
-        >
-          <AccountLogo account={account} size={36} />
-          <span className="min-w-0 flex-1">
-            <span className="type-body-strong block truncate text-ink">{account.name}</span>
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="type-caption truncate text-muted">{account.financialInstitution || account.subType || account.otherSubType || account.type}</span>
-              {links.map(link => link.target.type === 'account' && (
-                <Badge key={link.kind + link.target.account.id} icon="link-01" className="hidden max-w-full @xl:inline-flex">{link.label} {link.target.account.name}</Badge>
-              ))}
-            </span>
-          </span>
-          <span className={cn('hidden shrink-0 @lg:block')}>
-            {spark.sparklineData.length > 1 && (
-              <LineSparkline
-                color={spark.isPositiveTrend ? 'var(--chart-positive)' : 'var(--chart-negative)'}
-                curve="natural"
-                data={spark.sparklineData.map((point, i) => ({ day: `Day ${i + 1}`, value: point.value }))}
-                dataKey="value"
-                height={24}
-                strokeWidth={1.5}
-                width={120}
-              />
-            )}
-          </span>
-          <span className="type-figure-row shrink-0 text-right text-ink"><Amount value={balance} currency={account.currency} /></span>
-        </button>
-        <Menu title={account.name} trigger={<IconButton icon="more-horizontal" label={`Actions for ${account.name}`} tooltipPlacement="left" />} items={menuItems} />
-      </li>
+      {isMobile ? (
+        <li onContextMenu={handleContextMenu}>
+          <SwipeableRow allowFullSwipe={false} leftActions={leftActions} rightActions={rightActions}>
+            <div className="flex min-h-14 items-center gap-3 px-2 py-1.5">
+              {rowContent}
+            </div>
+          </SwipeableRow>
+        </li>
+      ) : (
+        <li onContextMenu={handleContextMenu} className="flex min-h-14 items-center gap-3 px-2 py-1.5">
+          {rowContent}
+        </li>
+      )}
       {contextPoint && (
         <PointerMenu
           point={contextPoint}

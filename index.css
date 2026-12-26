@@ -247,9 +247,48 @@ img {
 }
 
 @media (max-width: 767px) {
+  :root {
+    --radius-xl: 22px;
+  }
+  .di-dark,
+  .di-light,
+  .di-gold {
+    border-radius: 24px !important;
+  }
+  .mobile-nav-glass-dynamic {
+    background: color-mix(in srgb, var(--glass) calc(var(--mobile-nav-progress, 0) * 88%), transparent);
+    -webkit-backdrop-filter: blur(calc(var(--mobile-nav-progress, 0) * 20px)) saturate(calc(1 + var(--mobile-nav-progress, 0) * 0.6));
+    backdrop-filter: blur(calc(var(--mobile-nav-progress, 0) * 20px)) saturate(calc(1 + var(--mobile-nav-progress, 0) * 0.6));
+    border-bottom: 1px solid color-mix(in srgb, var(--line) calc(var(--mobile-nav-progress, 0) * 100%), transparent);
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .mobile-nav-glass-dynamic {
+      background: color-mix(in srgb, var(--solid) calc(var(--mobile-nav-progress, 0) * 100%), transparent);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
   nav, [role="tabbar"], [role="navigation"] {
     -webkit-user-select: none;
     user-select: none;
+  }
+  [data-mobile-app-frame] {
+    transition: transform 300ms var(--ease-standard), border-radius 300ms var(--ease-standard), filter 300ms var(--ease-standard);
+    transform-origin: center top;
+  }
+  html[data-sheet-open='true'] [data-mobile-app-frame] {
+    transform: scale(0.95) translateY(8px);
+    border-radius: 20px;
+    overflow: hidden;
+    filter: brightness(0.88);
+  }
+  .mobile-cv-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 64px;
+  }
+  .mobile-cv-group {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 220px;
   }
 }
 
@@ -389,6 +428,9 @@ img {
   --duration-slow: 500ms;
   --duration-count: 700ms;
   --stagger: 40ms;
+  --mobile-nav-h: 44px;
+  --mobile-inset-x: 16px;
+  --mobile-touch-min: 44px;
   /* Spec order, ×10. Popovers open from dialogs and sheets, so they sit above them. */
   --z-sticky: 110;
   --z-bar: 200;
@@ -577,6 +619,18 @@ body::before {
 @media (prefers-contrast: more) {
   :root { --line: rgba(27, 24, 19, .55); --line-strong: rgba(27, 24, 19, .6); }
   .dark { --line: rgba(255, 255, 255, .5); --line-strong: rgba(255, 255, 255, .55); }
+  .glass-float,
+  .mobile-nav-glass-dynamic {
+    border-color: var(--line-strong);
+  }
+}
+
+@media (forced-colors: active) {
+  nav [aria-current="page"],
+  button[aria-pressed="true"] {
+    outline: 2px solid ButtonText;
+    outline-offset: -2px;
+  }
 }
 
 @media (forced-colors: active), print {
@@ -606,6 +660,26 @@ body::before {
   @supports not (backdrop-filter: blur(1px)) {
     background: var(--solid);
   }
+}
+
+@utility mobile-nav-glass {
+  background: color-mix(in srgb, var(--glass) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
+  border-bottom: 1px solid var(--line);
+  @media (prefers-reduced-transparency: reduce) {
+    background: var(--solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  @supports not (backdrop-filter: blur(1px)) {
+    background: var(--solid);
+  }
+}
+
+@utility mobile-scroll-fade-x {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 10px, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 10px, #000 calc(100% - 20px), transparent 100%);
 }
 
 @utility scrim {
@@ -676,15 +750,28 @@ body::before {
 @keyframes crystal-sheet-out { to { transform: translateY(100%); } }
 @keyframes crystal-side-in { from { transform: translateX(100%); } }
 @keyframes crystal-side-out { to { transform: translateX(100%); } }
+@keyframes crystal-noop { from { opacity: 1; } to { opacity: 1; } }
 @keyframes crystal-shimmer { 50% { opacity: .55; } }
 
+/* Backdrop dims/blurs via ::before so child sheets remain 100% solid opaque on every animation frame. */
 .crystal-scrim {
+  background: transparent;
+  isolation: isolate;
+}
+.crystal-scrim::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
   background: var(--scrim);
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
+  pointer-events: none;
 }
-.crystal-scrim[data-entering] { animation: crystal-fade-in var(--duration-medium) var(--ease-standard); }
-.crystal-scrim[data-exiting] { animation: crystal-fade-out var(--duration-base) var(--ease-exit) forwards; }
+.crystal-scrim[data-entering] { animation: crystal-noop var(--duration-medium) linear; }
+.crystal-scrim[data-exiting] { animation: crystal-noop var(--duration-base) linear; }
+.crystal-scrim[data-entering]::before { animation: crystal-fade-in var(--duration-medium) var(--ease-standard); }
+.crystal-scrim[data-exiting]::before { animation: crystal-fade-out var(--duration-base) var(--ease-exit) forwards; }
 .crystal-sheet[data-entering] { animation: crystal-sheet-in var(--duration-medium) var(--ease-standard); }
 .crystal-sheet[data-exiting] { animation: crystal-sheet-out var(--duration-base) var(--ease-exit) forwards; }
 .crystal-side[data-entering] { animation: crystal-side-in var(--duration-medium) var(--ease-standard); }
@@ -696,7 +783,7 @@ body::before {
 .crystal-skeleton { animation: crystal-shimmer 1.6s ease-in-out infinite; }
 
 @media (prefers-reduced-transparency: reduce) {
-  .crystal-scrim { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .crystal-scrim::before { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
 /* Short fades remain when motion is reduced. */
@@ -704,11 +791,16 @@ body::before {
   .crystal-sheet[data-entering], .crystal-side[data-entering], .crystal-dialog[data-entering], .crystal-pop[data-entering] { animation: crystal-fade-in var(--duration-fast) linear; }
   .crystal-sheet[data-exiting], .crystal-side[data-exiting], .crystal-dialog[data-exiting], .crystal-pop[data-exiting] { animation: crystal-fade-out var(--duration-fast) linear forwards; }
   .crystal-skeleton { animation: none; }
+  .touch-feedback:active { transform: none; transition: opacity 80ms ease-out; }
+  .crystal-stagger > *, .crystal-stagger-grid > div > * { animation: none; }
+  .ptr-spinner { animation-duration: 2.4s; }
+  html[data-sheet-open='true'] [data-mobile-app-frame] { transform: none; border-radius: 0; transition: none; filter: none; }
+  .mobile-nav-glass-dynamic span { transform: none !important; }
 }
 
-/* Toasts sit bottom centre and move above the toolrail, the selection bar and the phone bar (D-066). */
-:root { --toast-bottom: 84px; --toast-phone-bottom: calc(100px + env(safe-area-inset-bottom, 0px)); }
-html[data-selection-bar] { --toast-bottom: 148px; --toast-phone-bottom: calc(164px + env(safe-area-inset-bottom, 0px)); }
+/* Toasts sit bottom centre and move above the toolrail, the selection bar and the phone bar/FAB (D-066). */
+:root { --toast-bottom: 84px; --toast-phone-bottom: calc(144px + env(safe-area-inset-bottom, 0px)); }
+html[data-selection-bar] { --toast-bottom: 148px; --toast-phone-bottom: calc(184px + env(safe-area-inset-bottom, 0px)); }
 
 /* Cards rise and fade in on the first visit, up to six (D-062). */
 @keyframes crystal-card-in { from { opacity: 0; transform: translateY(8px); } }

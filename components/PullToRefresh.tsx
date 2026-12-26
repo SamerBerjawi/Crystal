@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { motion } from 'motion/react';
 import Icon from './ui/Icon';
+import { haptics } from '../utils/haptics';
 
 interface PullToRefreshProps {
   children: React.ReactNode;
@@ -52,6 +53,7 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const isPulling = useRef(false);
   const pullDistanceRef = useRef(0);
+  const didVibrateRef = useRef(false);
 
   const setPull = (distance: number) => {
     pullDistanceRef.current = distance;
@@ -68,6 +70,7 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
       startY.current = e.touches[0].clientY;
       startX.current = e.touches[0].clientX;
       isPulling.current = true;
+      didVibrateRef.current = false;
     },
     [enabled, isRefreshing]
   );
@@ -101,6 +104,10 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
       if (diffY > 0) {
         // Apply diminishing returns for overscroll feel
         const dampened = Math.min(diffY * 0.5, threshold * 1.5);
+        if (dampened >= threshold && !didVibrateRef.current) {
+          didVibrateRef.current = true;
+          haptics.impact('medium');
+        }
         setPull(dampened);
       } else if (pullDistanceRef.current > 0) {
         setPull(0);
@@ -112,6 +119,7 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
   const handleTouchEnd = useCallback(async () => {
     if (!isPulling.current) return;
     isPulling.current = false;
+    didVibrateRef.current = false;
     const distance = pullDistanceRef.current;
 
     if (distance >= threshold && !isRefreshing) {
@@ -166,6 +174,7 @@ const PullToRefresh: React.FC<PullToRefreshProps> = ({
 
       {/* Content with pull offset */}
       <div
+        className="motion-reduce:transition-none"
         style={{
           transform: pullDistance > 0 ? `translateY(${pullDistance}px)` : undefined,
           transition: isPulling.current ? 'none' : 'transform 0.3s ease-out',

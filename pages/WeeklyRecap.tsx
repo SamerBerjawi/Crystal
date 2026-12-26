@@ -238,7 +238,7 @@ const WeeklyRecap: React.FC = () => {
               </BarChart>
             </div>
 
-            <div className="grid grid-cols-7 gap-2 sm:gap-3">
+            <div className="max-md:no-scrollbar max-md:flex max-md:snap-x max-md:gap-2 max-md:overflow-x-auto max-md:pb-1 md:grid md:grid-cols-7 md:gap-3">
               {recap.days.map(d => {
                 const isPeak = d.spent > 0 && d.spent === maxDaySpend;
                 return (
@@ -248,7 +248,7 @@ const WeeklyRecap: React.FC = () => {
                     disabled={d.count === 0}
                     onClick={() => setDrill({ kind: 'day', date: d.date, title: weekday(d.date) })}
                     className={cn(
-                      'group flex flex-col items-center rounded-[var(--radius-lg)] border border-line/60 bg-inset/30 p-2.5 text-center transition-colors',
+                      'group flex flex-col items-center rounded-[var(--radius-lg)] border border-line/60 bg-inset/30 p-2.5 text-center transition-colors max-md:min-h-[76px] max-md:min-w-[76px] max-md:shrink-0 max-md:snap-start',
                       d.count > 0 && 'cursor-pointer hover:border-primary hover:bg-inset',
                       isPeak && 'border-amber/60 bg-amber-soft/20',
                     )}

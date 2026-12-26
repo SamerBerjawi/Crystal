@@ -19,6 +19,7 @@ import Icon from './ui/Icon';
 import { Amount, PrivacyContext } from './ui/Money';
 import SegmentedControl from './ui/SegmentedControl';
 import { countsIn } from '../utils/accountScope';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { cn } from '../lib/utils';
 
 const GROUPS = [{ id: 'merchant', label: 'Merchants' }, { id: 'category', label: 'Categories' }];
@@ -66,6 +67,7 @@ const Figure: React.FC<{ label: string; children: React.ReactNode }> = ({ label,
 
 const SpendingChart: React.FC<{ report: Report }> = ({ report }) => {
   const isPrivate = useContext(PrivacyContext);
+  const isMobile = useIsMobile();
   const mainCurrency = getMainCurrency();
   const rows = useMemo(
     () => report.velocity.map(point => ({ ...point, date: parseLocalDate(point.date) })),
@@ -93,7 +95,7 @@ const SpendingChart: React.FC<{ report: Report }> = ({ report }) => {
           <Grid horizontal numTicksRows={4} stroke="var(--line)" />
           <SpotlightIndicator seriesKey="current" color="var(--chart-1)" />
           <HorizonArea seriesKey="current" color="var(--chart-1)" curve={curveNatural} />
-          <XAxis numTicks={5} tickMode="domain" tickFormatter={tick} />
+          <XAxis numTicks={isMobile ? 3 : 5} tickMode="domain" tickFormatter={tick} />
           <YAxis numTicks={4} tickFormatter={v => (isPrivate ? '•••' : formatCurrency(v, mainCurrency, { compact: true }))} />
           <Line dataKey="previous" label="Period before" stroke="var(--muted)" strokeWidth={1.5} strokeDasharray="4,4" curve={curveNatural} fadeEdges={false} />
           <Line dataKey="current" label="This period" stroke="var(--chart-1)" strokeWidth={2.25} curve={curveNatural} fadeEdges={false} />
@@ -175,7 +177,46 @@ const CategoryMonthsReport: React.FC<{ report: Report }> = ({ report }) => {
   if (table.length === 0) return <Empty>There is no spending in this period.</Empty>;
   return (
     <>
-      <div className="-mx-1 overflow-x-auto px-1">
+      <ul className="divide-y divide-line md:hidden">
+        {table.slice(0, shown).map(row => {
+          const cat = getCat(row.category);
+          const activeMonths = months.filter(key => (row.cells[key] ?? 0) > 0);
+          return (
+            <li key={row.category} className="space-y-2 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="flex min-w-0 items-center gap-2">
+                  <EntityGlyph icon={cat?.icon} label={row.category} color={cat?.color} size={18} />
+                  <span className="type-body-strong truncate text-ink">{row.category}</span>
+                </span>
+                <Amount value={row.totalEur} currency={getMainCurrency()} className="type-figure-row shrink-0 text-ink" />
+              </div>
+              {activeMonths.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {activeMonths.map(key => {
+                    const value = row.cells[key] ?? 0;
+                    const strength = max > 0 ? Math.round((value / max) * 55) : 0;
+                    return (
+                      <span
+                        key={key}
+                        className="type-caption privacy-blur inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 tabular-nums text-ink"
+                        style={{ background: `color-mix(in srgb, var(--chart-1) ${Math.max(10, strength)}%, transparent)` }}
+                      >
+                        <span className="text-muted">{monthLabel(key)}:</span>
+                        <span className="font-semibold">{compactMoney(value)}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </li>
+          );
+        })}
+        <li className="flex items-center justify-between gap-3 pt-3">
+          <span className="type-body-strong text-ink">All spending</span>
+          <Amount value={report.totalSpend} currency={getMainCurrency()} className="type-figure-row text-ink" />
+        </li>
+      </ul>
+      <div className="-mx-1 hidden overflow-x-auto px-1 md:block">
         <table className="w-full min-w-[480px] border-separate border-spacing-y-1 text-left">
           <thead>
             <tr className="border-b border-line">

@@ -55,7 +55,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
 
   return (
     <>
-      <IconButton icon="notification-01" label="Alerts" iconSize={22} badge={notificationCount} tooltipPlacement="bottom" className="flex items-center justify-center" onPress={() => setIsOpen(true)} />
+      <IconButton icon="notification-01" label="Alerts" iconSize={22} badge={notificationCount} tooltipPlacement="bottom" className="flex items-center justify-center max-md:size-11" onPress={() => setIsOpen(true)} />
       <SidePanel
         isOpen={isOpen}
         onClose={() => setIsOpen(false)}

@@ -6,7 +6,7 @@ interface PageSkeletonProps {
 
 const PageSkeleton: React.FC<PageSkeletonProps> = ({ variant = 'list' }) => {
   return (
-    <div className="w-full space-y-6 animate-pulse p-2">
+    <div className="w-full space-y-6 animate-pulse motion-reduce:animate-none p-2 max-md:space-y-4 max-md:p-0">
       {/* Header Bar Skeleton */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-black/5 dark:border-white/5">
         <div className="space-y-2">

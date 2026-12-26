@@ -37,16 +37,16 @@ const SignUp: React.FC<SignUpProps> = ({ onSignUp, onNavigateToSignIn, isLoading
     <AuthCard
       title="Create your account"
       description="Next, a short set-up for your currency and first account."
-      footer={<>Already have an account? <TextLink onPress={onNavigateToSignIn}>Sign in</TextLink></>}
+      footer={<>Already have an account? <TextLink className="max-md:inline-flex max-md:min-h-11 max-md:items-center" onPress={onNavigateToSignIn}>Sign in</TextLink></>}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {(localError || error) && <Banner tone="error">{localError || error}</Banner>}
         <div className="grid gap-4 sm:grid-cols-2">
-          <TextInput autoFocus label="First name" autoComplete="given-name" isRequired value={firstName} onChange={setFirstName} />
-          <TextInput label="Last name" autoComplete="family-name" isRequired value={lastName} onChange={setLastName} />
+          <TextInput autoFocus label="First name" autoComplete="given-name" enterKeyHint="next" isRequired value={firstName} onChange={setFirstName} />
+          <TextInput label="Last name" autoComplete="family-name" enterKeyHint="next" isRequired value={lastName} onChange={setLastName} />
         </div>
-        <TextInput label="Email" type="email" autoComplete="email" isRequired value={email} onChange={setEmail} />
-        <TextInput label="Password" type="password" placeholder="Min. 8 characters" help="At least 8 characters." autoComplete="new-password" isRequired value={password} onChange={setPassword} />
+        <TextInput label="Email" type="email" autoComplete="email" enterKeyHint="next" isRequired value={email} onChange={setEmail} />
+        <TextInput label="Password" type="password" placeholder="Min. 8 characters" help="At least 8 characters." autoComplete="new-password" enterKeyHint="done" isRequired value={password} onChange={setPassword} />
         <Button type="submit" block isBusy={isLoading}>Create account</Button>
       </form>
     </AuthCard>

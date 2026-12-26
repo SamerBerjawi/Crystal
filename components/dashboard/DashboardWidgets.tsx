@@ -69,6 +69,7 @@ import { Button as AriaButton } from 'react-aria-components';
 import { Button, IconButton } from '../ui/Actions';
 import { Switch, controlStyles } from '../ui/Fields';
 import Icon from '../ui/Icon';
+import { Amount } from '../ui/Money';
 import { Popover } from '../ui/Overlays';
 import { MultiSelect, Select } from '../ui/Pickers';
 import {
@@ -667,6 +668,10 @@ export const buildDashboardWidgets = (p: BuildDashboardWidgetsParams): Widget[] 
 ];
 
 export const DashboardSummarySection: React.FC<{
+  isMobile?: boolean;
+  monthInDisplay?: number;
+  monthOutDisplay?: number;
+  monthSavedPct?: number;
   firstName?: string;
   priorityItems: PriorityItem[];
   aiReady: boolean;
@@ -699,6 +704,10 @@ export const DashboardSummarySection: React.FC<{
   tasksDue: number;
   onInspect: (kind: OverviewInspectorKind) => void;
 }> = ({
+  isMobile,
+  monthInDisplay,
+  monthOutDisplay,
+  monthSavedPct,
   firstName,
   priorityItems,
   aiReady,
@@ -736,7 +745,8 @@ export const DashboardSummarySection: React.FC<{
       aiReady={aiReady}
       onSelectPriority={onSelectPriority}
       onOpenBriefing={onOpenAssistant ? () => onOpenAssistant('Give me a concise financial briefing for today: what needs attention, upcoming bills, and my cash outlook.') : undefined}
-      className="!mt-1 md:!mt-2"
+      asHeading={isMobile ? 'h1' : 'h2'}
+      className="!mt-0 md:!mt-2"
     />
 
     {showQuickActions && (
@@ -750,7 +760,7 @@ export const DashboardSummarySection: React.FC<{
       />
     )}
     <div
-      className={`grid gap-6 max-md:gap-4 lg:grid-cols-6 ${
+      className={`grid gap-6 max-md:gap-3.5 lg:grid-cols-6 ${
         isFirstVisit ? 'crystal-stagger' : ''
       }`}
     >
@@ -762,10 +772,32 @@ export const DashboardSummarySection: React.FC<{
           parts={heroParts}
           debts={debtsDisplay}
           currency={preferredCurrency}
-          countUp
+          countUp={!isMobile}
           onInspect={() => onInspect('wealth')}
         />
       </div>
+      {isMobile && monthInDisplay !== undefined && monthOutDisplay !== undefined && monthSavedPct !== undefined && (
+        <dl className="grid grid-cols-3 divide-x divide-line rounded-[22px] surface-card px-1 py-2.5">
+          <div className="min-w-0 px-2 text-center">
+            <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">In</dt>
+            <dd className="mt-0.5 truncate text-[0.875rem] font-extrabold tabular-nums text-money-in [&_.amount-fraction]:hidden [&_.amount-integer]:text-money-in [&_.amount-symbol]:text-money-in">
+              <Amount value={monthInDisplay} currency={preferredCurrency} />
+            </dd>
+          </div>
+          <div className="min-w-0 px-2 text-center">
+            <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">Out</dt>
+            <dd className="mt-0.5 truncate text-[0.875rem] font-extrabold tabular-nums text-ink [&_.amount-fraction]:hidden">
+              <Amount value={monthOutDisplay} currency={preferredCurrency} />
+            </dd>
+          </div>
+          <div className="min-w-0 px-2 text-center">
+            <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">Saved</dt>
+            <dd className={`mt-0.5 truncate text-[0.875rem] font-extrabold tabular-nums ${monthSavedPct >= 0 ? 'text-money-in' : 'text-money-out'}`}>
+              {Math.round(monthSavedPct)}%
+            </dd>
+          </div>
+        </dl>
+      )}
       <div className="lg:col-span-2">
         <OverviewNeedsYou
           items={[
@@ -995,13 +1027,13 @@ export const DashboardFilterToolbar: React.FC<{
   );
 
   return (
-    <div className="relative z-30 flex flex-wrap items-center justify-between gap-2">
+    <div className={isMobile ? 'relative z-30 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar' : 'relative z-30 flex flex-wrap items-center justify-between gap-2'}>
       {isMobile ? (
         <Popover
           title="Filters"
           trigger={
-            <AriaButton className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-line-strong bg-surface px-4 text-sm font-bold text-ink">
-              <Icon name="filter_list" size={20} />
+            <AriaButton className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 text-[0.8125rem] font-bold text-ink">
+              <Icon name="filter_list" size={18} />
               Filter
             </AriaButton>
           }
@@ -1044,12 +1076,12 @@ export const DashboardFilterToolbar: React.FC<{
           </Popover>
         </div>
       )}
-      <div className="flex items-center gap-2">
+      <div className={isMobile ? 'flex shrink-0 items-center gap-1' : 'flex items-center gap-2'}>
         <Popover
           title="Dashboard templates"
           placement="bottom end"
           trigger={
-            <Button variant="ghost" icon="layout_alt">
+            <Button variant="ghost" icon="layout_alt" className={isMobile ? 'px-2.5 text-[0.8125rem]' : undefined}>
               {isMobile ? 'Layout' : 'Templates'}
             </Button>
           }
@@ -1074,6 +1106,7 @@ export const DashboardFilterToolbar: React.FC<{
           <Button
             variant="ghost"
             icon="dashboard-square-edit"
+            className="px-2.5 text-[0.8125rem]"
             onPress={() => setPhoneEditOpen(true)}
           >
             Customise

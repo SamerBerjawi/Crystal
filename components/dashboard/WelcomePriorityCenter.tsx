@@ -24,6 +24,7 @@ interface WelcomePriorityCenterProps {
   aiReady?: boolean;
   onSelectPriority: (item: PriorityItem) => void;
   onOpenBriefing?: () => void;
+  asHeading?: 'h1' | 'h2';
   className?: string;
 }
 
@@ -33,14 +34,16 @@ const WelcomePriorityCenter: React.FC<WelcomePriorityCenterProps> = ({
   aiReady = false,
   onSelectPriority,
   onOpenBriefing,
+  asHeading = 'h2',
   className,
 }) => {
   const greeting = getTimeGreeting(firstName);
+  const HeadingTag = asHeading;
 
   return (
     <section aria-label="Priority summary" className={cn('space-y-2.5', className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="type-section-title text-ink">{greeting}</h2>
+        <HeadingTag className="type-section-title text-ink">{greeting}</HeadingTag>
         {aiReady && onOpenBriefing && (
           <Button
             size="sm"
@@ -66,7 +69,7 @@ const WelcomePriorityCenter: React.FC<WelcomePriorityCenterProps> = ({
               type="button"
               onClick={() => onSelectPriority(item)}
               className={cn(
-                'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 type-caption transition-all pointer-coarse:min-h-11',
+                'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 type-caption transition-all pointer-coarse:min-h-11 max-md:min-h-11',
                 TONE_BG[item.tone],
               )}
             >

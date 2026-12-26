@@ -80,7 +80,43 @@ const PerformancePanel: React.FC<{
 
       <section className={CARD} aria-label="Return by holding">
         <h2 className="type-card-title mb-3 text-ink">By holding</h2>
-        <div className="overflow-x-auto">
+        <ul className="divide-y divide-line md:hidden">
+          {holdings.map(row => (
+            <li key={row.symbol}>
+              <button
+                type="button"
+                onClick={() => onOpenHolding(row.symbol)}
+                className="touch-feedback flex min-h-[64px] w-full cursor-pointer flex-col justify-center gap-1 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              >
+                <div className="flex w-full items-baseline justify-between gap-2">
+                  <div className="flex min-w-0 items-baseline gap-1.5">
+                    <span className="type-body-strong shrink-0 text-ink">{row.symbol}</span>
+                    <span className="type-caption truncate text-muted">{row.open ? row.name : 'sold'}</span>
+                  </div>
+                  <Amount value={row.value} currency={currency} className="type-figure-row shrink-0 text-ink" />
+                </div>
+                <div className="flex w-full flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                  <span className="type-caption text-muted">
+                    Bought <Amount value={row.invested} currency={currency} className="type-caption text-muted" />
+                    {' · '}
+                    {!row.priced
+                      ? 'no price'
+                      : row.xirr === null
+                        ? 'n/a / yr'
+                        : row.reliable
+                          ? `${pct(row.xirr)} / yr`
+                          : `${pct(row.xirr, 0)}* / yr`}
+                  </span>
+                  <span className="type-caption shrink-0">
+                    <Amount value={row.gain} currency={currency} tone="flow" className="type-caption font-semibold" />
+                    {row.gainPct !== null && <span className="ml-1 text-muted">{pct(row.gainPct, 0)}</span>}
+                  </span>
+                </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full min-w-[34rem] text-left">
             <thead>
               <tr className="type-label text-muted">
@@ -124,7 +160,7 @@ const PerformancePanel: React.FC<{
           {concentration.top ? (
             <>
               <p className="type-body text-ink">{LEVEL_TEXT[concentration.level]}</p>
-              <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <dl className="mt-3 grid grid-cols-3 gap-2 sm:gap-3">
                 <div><dt className="type-caption text-muted">Largest holding</dt><dd className="type-figure-md text-ink">{pct(concentration.top.share, 0)}</dd><p className="type-caption text-muted">{concentration.top.symbol}</p></div>
                 <div><dt className="type-caption text-muted">Top three together</dt><dd className="type-figure-md text-ink">{pct(concentration.top3Share, 0)}</dd></div>
                 <div><dt className="type-caption text-muted">Works like</dt><dd className="type-figure-md text-ink">{concentration.effectiveHoldings.toFixed(1)}</dd><p className="type-caption text-muted">equal holdings</p></div>
@@ -167,7 +203,7 @@ const PerformancePanel: React.FC<{
           {attribution && (
             <section className={CARD} aria-label="Wealth attribution bridge">
               <h2 className="type-card-title mb-2 text-ink">Attribution bridge</h2>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 type-caption">
+              <dl className="grid grid-cols-1 gap-y-2 sm:grid-cols-2 sm:gap-x-4 type-caption">
                 <div className="flex justify-between"><dt className="text-muted">Opening value</dt><dd className="text-ink tabular-nums"><Amount value={attribution.openingValue} currency={attribution.reportingCurrency} /></dd></div>
                 <div className="flex justify-between"><dt className="text-muted">Net flows</dt><dd className="text-ink tabular-nums"><Amount value={attribution.externalDeposits - attribution.externalWithdrawals} currency={attribution.reportingCurrency} tone="flow" /></dd></div>
                 <div className="flex justify-between"><dt className="text-muted">Price effect</dt><dd className="text-ink tabular-nums"><Amount value={attribution.priceEffect} currency={attribution.reportingCurrency} tone="flow" /></dd></div>

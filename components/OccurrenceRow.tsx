@@ -7,6 +7,8 @@ import { Badge } from './ui/Display';
 import { Menu, type MenuAction } from './ui/Menu';
 import { Amount } from './ui/Money';
 import { MerchantLogo } from './EntityIcon';
+import SwipeableRow from './SwipeableRow';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 export const SOURCE_LABEL = { recurring: 'Recurring', bill: 'One-time', loan: 'Loan', card: 'Card', property: 'Property' };
 
@@ -41,6 +43,7 @@ interface OccurrenceRowProps extends OccurrenceActions {
 
 /** One payment or deposit: Post it, or open the menu for the rest (SCH-05, SCH-10 to SCH-13). */
 const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountName, showDate, isCompact, transactionDate, onPost, onEdit, onSkip, onEndSeries, onExpire, onWithhold, onDelete, onAdjust, onOpen }) => {
+  const isMobile = useIsMobile();
   const isSkipped = o.status === 'skipped';
   const isOverdue = o.status === 'overdue';
   const isWarrantTax = !!o.bill?.id?.startsWith('warrant-tax-');
@@ -86,31 +89,53 @@ const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountNam
   const post = !isSkipped && !o.isReadOnly && <Button variant="secondary" size="sm" className="shrink-0" onPress={() => onPost(o)}>Post</Button>;
   const more = actions.length > 0 && <Menu title={o.description} trigger={<IconButton icon="more-horizontal" label={`Actions for ${o.description}`} tooltipPlacement="left" />} items={actions} />;
 
+  const leftActions = !isSkipped && !o.isReadOnly
+    ? [{ icon: 'checkmark-circle-02', label: 'Post', bgClass: 'bg-primary', colorClass: 'text-on-primary', onAction: () => onPost(o) }]
+    : [];
+  const rightActions = !o.isReadOnly
+    ? [
+        { icon: 'pencil-edit-02', label: 'Edit', bgClass: 'bg-inset', colorClass: 'text-ink', onAction: () => onEdit(o) },
+        ...(o.source === 'recurring' && !isOverdue
+          ? [{ icon: 'refresh', label: isSkipped ? 'Include' : 'Skip', bgClass: 'bg-amber', colorClass: 'text-ink', onAction: () => onSkip(o, !isSkipped) }]
+          : []),
+      ]
+    : onAdjust
+      ? [{ icon: 'chart-evaluation', label: 'Adjust', bgClass: 'bg-inset', colorClass: 'text-ink', onAction: () => onAdjust(o) }]
+      : [];
+  const canSwipe = isMobile && (leftActions.length > 0 || rightActions.length > 0);
+
   if (isCompact) {
-    return (
-      <li className="py-2.5">
-        <div className="flex items-center gap-2.5">
-          <MerchantLogo name={name} size={28} className="shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className={cn('flex items-baseline justify-between gap-2', isSkipped && 'opacity-60')}>
-              <span className={cn('type-body-strong truncate text-ink flex items-center gap-1.5', isSkipped && 'line-through')}>
-                {title}
-                {isOverdue && <Badge tone="attention" icon="alert-02" className="h-5 px-1.5 text-[11px] font-bold bg-amber/25 text-attention-text border border-amber/40">Overdue</Badge>}
-              </span>
-              {figure}
-            </div>
-            <div className="mt-0.5 flex items-center justify-between gap-2">
-              <span className="type-caption truncate text-muted">{[showDate ? shortDay(o.date) : '', SOURCE_LABEL[o.source], account, dateNote].filter(Boolean).join(', ')}</span>
-              <span className="flex shrink-0 items-center gap-1">{post}{more}</span>
-            </div>
+    const inner = (
+      <div className="flex items-center gap-2.5 py-2.5">
+        <MerchantLogo name={name} size={28} className="shrink-0" />
+        <div className="min-w-0 flex-1">
+          <div className={cn('flex items-baseline justify-between gap-2', isSkipped && 'opacity-60')}>
+            <span className={cn('type-body-strong truncate text-ink flex items-center gap-1.5', isSkipped && 'line-through')}>
+              {title}
+              {isOverdue && <Badge tone="attention" icon="alert-02" className="h-5 px-1.5 text-[11px] font-bold bg-amber/25 text-attention-text border border-amber/40">Overdue</Badge>}
+            </span>
+            {figure}
+          </div>
+          <div className="mt-0.5 flex items-center justify-between gap-2">
+            <span className="type-caption truncate text-muted">{[showDate ? shortDay(o.date) : '', SOURCE_LABEL[o.source], account, dateNote].filter(Boolean).join(', ')}</span>
+            <span className="flex shrink-0 items-center gap-1">{post}{more}</span>
           </div>
         </div>
+      </div>
+    );
+    return (
+      <li>
+        {canSwipe ? (
+          <SwipeableRow allowFullSwipe={false} leftActions={leftActions} rightActions={rightActions}>
+            {inner}
+          </SwipeableRow>
+        ) : inner}
       </li>
     );
   }
 
-  return (
-    <li className="flex min-h-14 items-center gap-3 py-2 transition-colors hover:bg-inset/30 -mx-2 px-2 rounded-[var(--radius-md)]">
+  const inner = (
+    <div className="flex min-h-14 items-center gap-3 py-2 transition-colors hover:bg-inset/30 -mx-2 px-2 rounded-[var(--radius-md)]">
       <MerchantLogo name={name} size={36} className="shrink-0" />
       <div className={cn('min-w-0 flex-1', isSkipped && 'opacity-60')}>
         <p className="flex flex-wrap items-center gap-2">
@@ -145,6 +170,16 @@ const OccurrenceRow: React.FC<OccurrenceRowProps> = ({ occurrence: o, accountNam
         {post}
         {more}
       </div>
+    </div>
+  );
+
+  return (
+    <li>
+      {canSwipe ? (
+        <SwipeableRow allowFullSwipe={false} leftActions={leftActions} rightActions={rightActions}>
+          {inner}
+        </SwipeableRow>
+      ) : inner}
     </li>
   );
 };

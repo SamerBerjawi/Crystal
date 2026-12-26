@@ -166,7 +166,7 @@ export const MerchantPicker: React.FC<MerchantPickerProps> = ({
                   onClick={() => pick(item.name, item.category)}
                   onMouseEnter={() => setActiveIndex(index)}
                   className={cn(
-                    'flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-left pointer-coarse:min-h-12',
+                    'flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-left pointer-coarse:min-h-12 max-md:min-h-12',
                     index === activeIndex && 'bg-inset'
                   )}
                 >

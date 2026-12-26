@@ -1,4 +1,5 @@
 import { useLocalDate } from '../../hooks/useLocalDay';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { curveNatural } from '@visx/curve';
 import type { Account, DebtContractTerms, DebtPlanSettings, Transaction } from '../../types';
@@ -198,6 +199,7 @@ const BalanceChart: React.FC<{
   isPrivate: boolean;
   revealKey: string;
 }> = ({ plans, activeStrategy, currency, today, isPrivate, revealKey }) => {
+  const isMobile = useIsMobile();
   const last = Math.max(1, ...plans.map(p => p.months ?? p.balances.length - 1));
   const activePlan = plans.find(p => p.strategy === activeStrategy) ?? plans[0];
 
@@ -252,7 +254,7 @@ const BalanceChart: React.FC<{
             fadeEdges={false}
           />
         ))}
-        <XAxis numTicks={5} tickFormatter={formatTick} />
+        <XAxis numTicks={isMobile ? 3 : 5} tickFormatter={formatTick} />
         <YAxis numTicks={3} tickFormatter={v => (isPrivate ? '' : compactTick(v, currency))} />
         <DebtHorizonLayer
           data={data}
@@ -732,7 +734,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
                   key={amt}
                   type="button"
                   onClick={() => setExtraText(String(extra + amt))}
-                  className="cursor-pointer rounded-full border border-line bg-inset px-2.5 py-1 text-xs font-semibold text-ink transition-colors hover:border-primary hover:bg-primary-soft"
+                  className="cursor-pointer rounded-full border border-line bg-inset px-2.5 py-1 text-xs font-semibold text-ink transition-colors hover:border-primary hover:bg-primary-soft max-md:min-h-11 max-md:px-3.5"
                 >
                   +{formatCurrency(amt, currency, { compact: true })}
                 </button>
@@ -782,6 +784,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
           {advancedMode === 'cash-surplus' && (
             <div className="grid grid-cols-1 gap-3 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3 sm:grid-cols-2">
               <Select
+                className="max-sm:w-full"
                 label="Funding cash account"
                 value={fundingAccountId}
                 onChange={v => { setFundingAccountId(String(v)); save({ ...settings, fundingAccountId: String(v) }); }}
@@ -798,7 +801,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
 
           {advancedMode === 'target-date' && (
             <div className="flex flex-wrap items-end justify-between gap-3 rounded-[var(--radius-lg)] border border-line bg-inset/40 p-3">
-              <TextInput className="w-48" label="Target payoff horizon (months)" inputMode="numeric" value={targetMonthsText} onChange={setTargetMonthsText} />
+              <TextInput className="w-48 max-sm:w-full" label="Target payoff horizon (months)" inputMode="numeric" value={targetMonthsText} onChange={setTargetMonthsText} />
               <div className="text-right">
                 <span className="type-caption block text-muted">Required monthly extra</span>
                 <span className="type-figure-row text-primary">
@@ -857,7 +860,7 @@ const DebtPayoffPlanner: React.FC<{ accounts: Account[]; transactions: Transacti
             <div className="flex flex-wrap items-center gap-2">
               {cashAccounts.length > 0 && (
                 <Select
-                  className="w-48"
+                  className="w-48 max-sm:w-full"
                   label="Funding account"
                   value={fundingAccountId}
                   onChange={v => { setFundingAccountId(String(v)); save({ ...settings, fundingAccountId: String(v) }); }}

@@ -303,7 +303,7 @@ const Accounts: React.FC<AccountsProps> = ({ accounts, transactions, saveAccount
 
       <PageHeader
         title="Accounts"
-        stats={stats}
+        stats={isMobile && activeTab === 'all' ? [] : stats}
         actions={
           <>
             {activeTab !== 'cards' && activeTab !== 'all' && (

@@ -29,6 +29,7 @@ import {
 import { SpotlightIndicator } from '../../src/components/charts/spotlight-indicator';
 import { HorizonArea } from '../ForecastHorizonChart';
 import { Amount } from '../ui/Money';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { cn } from '../../lib/utils';
 
 /** Bklit wrappers for the account pages, in the app's tokens. Every chart with two or more series has a legend. */
@@ -71,6 +72,7 @@ export const TimeSeries: React.FC<{
   showLegend?: boolean;
   terminalKey?: string;
 }> = ({ data, series, currency, markers, height = 'h-[220px] md:h-[280px]', showLegend = series.length > 1, terminalKey }) => {
+  const isMobile = useIsMobile();
   // Over about 15 months, ticks name the month and year; shorter spans name the day.
   const span = useMemo(() => {
     const times = data.map(row => (row.date instanceof Date ? row.date.getTime() : NaN)).filter(Number.isFinite);
@@ -95,7 +97,7 @@ export const TimeSeries: React.FC<{
       <Grid horizontal numTicksRows={4} stroke="var(--line)" />
       {primary && <SpotlightIndicator seriesKey={primary.key} color={primary.color} />}
       {primary && <HorizonArea seriesKey={primary.key} color={primary.color} curve={curveNatural} />}
-      <XAxis tickFormatter={formatTick} />
+      <XAxis tickFormatter={formatTick} numTicks={isMobile ? 4 : undefined} />
       <YAxis numTicks={4} tickFormatter={compactTick} />
       {series.map(item => (
         <Line
@@ -111,7 +113,7 @@ export const TimeSeries: React.FC<{
         />
       ))}
       {resolvedTerminalKey && <LineSeriesTerminalMarker dataKey={resolvedTerminalKey} stroke={terminalColor} fill={terminalColor} />}
-      {markers && markers.length > 0 && <ChartMarkers items={markers} />}
+      {!isMobile && markers && markers.length > 0 && <ChartMarkers items={markers} />}
       <ChartTooltip
         showCrosshair
         rows={point => series
@@ -212,7 +214,7 @@ export const ProgressRings: React.FC<{ items: { label: string; value: number; ma
           <Ring index={index} key={item.label} />
         ))}
         <RingLabels colorByRing />
-        <RingCenter defaultLabel="Activity" />
+        <RingCenter defaultLabel="Goals" />
       </RingChart>
       <ul className="w-full min-w-0 space-y-2">
         {items.slice(0, 5).map((item, index) => (

@@ -703,17 +703,19 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
       <input
         ref={searchInputRef}
         type="search"
+        inputMode="search"
+        enterKeyHint="search"
         aria-label="Search transactions"
         placeholder="Search"
         value={searchTerm}
         onChange={e => setSearchTerm(e.target.value)}
-        className={cn(controlStyles, 'h-10 pl-10 pr-3 text-[.9375rem] max-md:h-12 max-md:text-base')}
+        className={cn(controlStyles, 'h-10 pl-10 pr-3 text-[.9375rem] max-md:h-12 max-md:text-base [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden')}
       />
     </div>
   );
 
   const filterChip = (label: string, count: number) => (
-    <AriaButton className={cn('inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[.8125rem] font-bold text-ink pointer-coarse:h-11', count ? 'border-primary bg-primary-soft' : 'border-line-strong bg-surface hover:bg-inset')}>
+    <AriaButton className={cn('inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[.8125rem] font-bold text-ink pointer-coarse:h-11 max-md:h-11', count ? 'border-primary bg-primary-soft' : 'border-line-strong bg-surface hover:bg-inset')}>
       {label}
       {count > 0 && <CountPill count={count} />}
     </AriaButton>
@@ -948,33 +950,14 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
         <HoldButton block label={deleteLabel} onConfirm={handleConfirmBulkDelete} />
       </Dialog>
 
-      <PageHeader
-        title="Transactions"
-        stats={[
-          { label: 'Transactions shown', icon: 'logs', value: filteredTransactions.length },
-          { label: 'Money in', icon: 'arrow-down-left-01', value: totalIncome, format: 'money' },
-          { label: 'Money out', icon: 'arrow-up-right-01', value: totalExpense, format: 'money' },
-        ]}
-        actions={!isMobile ? (
-          <>
-            <Menu
-              title="Export"
-              trigger={<Button variant="secondary" icon="download-04">Export</Button>}
-              items={[
-                { id: 'visible', label: `Rows shown (${filteredTransactions.length})`, icon: 'filter', onAction: () => handleExport(filteredTransactions, 'visible') },
-                ...(selectedIds.size > 0 ? [{ id: 'selected', label: `Selected rows (${selectedIds.size})`, icon: 'tick-02', onAction: () => handleExport(displayTransactions.filter(tx => selectedIds.has(tx.id)), 'selected') }] : []),
-                { id: 'all', label: `All transactions (${displayTransactions.length})`, icon: 'download-04', onAction: () => handleExport(displayTransactions, 'all') },
-              ]}
-            />
-            <Button icon="add-01" onPress={handleOpenAddModal}>Add transaction</Button>
-          </>
-        ) : isSelecting
-          ? <Button variant="ghost" onPress={clearSelection}>Done</Button>
-          : <Button variant="ghost" onPress={() => setSelecting(true)}>Select</Button>}
-      />
-
       {isMobile ? (
         <>
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="text-[1.875rem] font-extrabold leading-[2.2rem] tracking-[-0.02em] text-ink">Activity</h1>
+            {isSelecting
+              ? <Button variant="ghost" onPress={clearSelection}>Done</Button>
+              : <Button variant="ghost" onPress={() => setSelecting(true)}>Select</Button>}
+          </div>
           <div className="flex items-center gap-2">
             {search}
             {viewsMenu}
@@ -991,10 +974,38 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
               </div>
             </Popover>
           </div>
-          <p className="type-body text-muted">In {money(totalIncome, 'flow')}, out {money(-Math.abs(totalExpense))}</p>
+          <div className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-full bg-inset px-3 py-1.5 text-[0.75rem] font-semibold tabular-nums text-muted">
+            <span className="text-ink">{filteredTransactions.length} shown</span>
+            <span aria-hidden="true">·</span>
+            <span>In {money(totalIncome, 'flow')}</span>
+            <span aria-hidden="true">·</span>
+            <span>Out {money(-Math.abs(totalExpense))}</span>
+          </div>
         </>
       ) : (
         <>
+          <PageHeader
+            title="Transactions"
+            stats={[
+              { label: 'Transactions shown', icon: 'logs', value: filteredTransactions.length },
+              { label: 'Money in', icon: 'arrow-down-left-01', value: totalIncome, format: 'money' },
+              { label: 'Money out', icon: 'arrow-up-right-01', value: totalExpense, format: 'money' },
+            ]}
+            actions={
+              <>
+                <Menu
+                  title="Export"
+                  trigger={<Button variant="secondary" icon="download-04">Export</Button>}
+                  items={[
+                    { id: 'visible', label: `Rows shown (${filteredTransactions.length})`, icon: 'filter', onAction: () => handleExport(filteredTransactions, 'visible') },
+                    ...(selectedIds.size > 0 ? [{ id: 'selected', label: `Selected rows (${selectedIds.size})`, icon: 'tick-02', onAction: () => handleExport(displayTransactions.filter(tx => selectedIds.has(tx.id)), 'selected') }] : []),
+                    { id: 'all', label: `All transactions (${displayTransactions.length})`, icon: 'download-04', onAction: () => handleExport(displayTransactions, 'all') },
+                  ]}
+                />
+                <Button icon="add-01" onPress={handleOpenAddModal}>Add transaction</Button>
+              </>
+            }
+          />
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px] xl:grid-cols-[minmax(0,1fr)_300px]">
             <TransactionScatter transactions={scatterTransactions} onOpen={handleOpenOverview} categoryColors={categoryColors} brush={brush} onBrushChange={setBrush} hasDateFilter={!!(startDate || endDate)} />
             {summary}

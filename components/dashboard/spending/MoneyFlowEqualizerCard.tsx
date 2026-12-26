@@ -246,10 +246,11 @@ export const MoneyFlowEqualizerCard: React.FC<MoneyFlowEqualizerCardProps> = ({
     return (
       <button
         type="button"
+        data-empty-card="true"
         onClick={onInspect}
         aria-label="Money flow: no cash movement yet"
         className={cn(
-          'group flex h-full w-full cursor-pointer items-center justify-between gap-4 rounded-[30px] p-6 text-left transition-transform duration-300 hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-offset-2',
+          'group flex h-full w-full max-md:h-auto max-md:min-h-[120px] cursor-pointer items-center justify-between gap-4 rounded-[30px] p-6 text-left transition-transform duration-300 hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-offset-2',
           isDark ? 'di-dark text-white focus-visible:outline-emerald-400' : 'di-light text-[#111315] focus-visible:outline-[#111315]'
         )}
         style={surfaceStyle}

@@ -7,6 +7,8 @@ import { Badge } from './ui/Display';
 import { Checkbox } from './ui/Fields';
 import Icon from './ui/Icon';
 import { Menu } from './ui/Menu';
+import SwipeableRow from './SwipeableRow';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 const PRIORITY_TONE: Record<TaskPriority, 'negative' | 'attention' | 'neutral'> = { High: 'negative', Medium: 'attention', Low: 'neutral' };
 const STATUSES: TaskStatus[] = ['To Do', 'In Progress', 'Done'];
@@ -24,9 +26,10 @@ interface TaskItemProps {
 
 /** A task as a line on a checklist (D-017): tick it, open it, or use the menu. */
 const TaskItem: React.FC<TaskItemProps> = ({ task, today, onEdit, onTick, onMove, onDelete, reorder }) => {
+  const isMobile = useIsMobile();
   const isDone = task.status === 'Done';
   const due = task.dueDate ? dueLabel(task.dueDate, today) : null;
-  return (
+  const row = (
     <div className="flex items-start gap-2 py-2">
       <span className="shrink-0 pt-0.5"><Checkbox isSelected={isDone} onChange={() => onTick(task)}><span className="sr-only">{task.title} done</span></Checkbox></span>
       <button type="button" onClick={() => onEdit(task)} className="min-w-0 flex-1 cursor-pointer text-left">
@@ -67,6 +70,41 @@ const TaskItem: React.FC<TaskItemProps> = ({ task, today, onEdit, onTick, onMove
         ]}
       />
     </div>
+  );
+
+  if (!isMobile) return row;
+
+  return (
+    <SwipeableRow
+      allowFullSwipe={false}
+      leftActions={[
+        {
+          icon: isDone ? 'refresh' : 'checkmark-circle-02',
+          label: isDone ? 'Reopen' : 'Done',
+          bgClass: 'bg-primary',
+          colorClass: 'text-on-primary',
+          onAction: () => onTick(task),
+        },
+      ]}
+      rightActions={[
+        {
+          icon: 'pencil-edit-02',
+          label: 'Edit',
+          bgClass: 'bg-inset',
+          colorClass: 'text-ink',
+          onAction: () => onEdit(task),
+        },
+        {
+          icon: 'delete-02',
+          label: 'Delete',
+          bgClass: 'bg-negative',
+          colorClass: 'text-white',
+          onAction: () => onDelete(task.id),
+        },
+      ]}
+    >
+      {row}
+    </SwipeableRow>
   );
 };
 

@@ -186,6 +186,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const [aiReady, setAiReady] = useState(false);
 
   useEffect(() => {
+    if (user?.email === 'demo@crystal.finance') return;
     let cancelled = false;
     fetchAssistantSettings()
       .then(s => {
@@ -195,7 +196,7 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
       })
       .catch(() => { /* AI optional: stay in shortcut mode */ });
     return () => { cancelled = true; };
-  }, []);
+  }, [user?.email]);
 
   const [isDetailModalOpen, setDetailModalOpen] = useState(false);
   const [modalTransactions, setModalTransactions] = useState<Transaction[]>([]);
@@ -941,25 +942,40 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
   const customTemplates = preferences.dashboardCustomTemplates ?? EMPTY_CUSTOM_TEMPLATES;
 
   const page = (
-    <div className="space-y-6">
-      <PageHeader
-        title="Overview"
-        stats={[
-          { label: 'Money in this month', icon: 'arrow_downward', value: eurToDisplay(monthFlow.income), format: 'money', currency: preferredCurrency, trend: dayTrends.income, badge: monthDeltas.income.badge, badgeTitle: `Money in, ${monthDeltas.since}`, badgeTone: monthDeltas.income.tone },
-          { label: 'Money out this month', icon: 'arrow_upward', value: eurToDisplay(monthFlow.spending), format: 'money', currency: preferredCurrency, trend: dayTrends.spending, badge: monthDeltas.spending.badge, badgeTitle: `Money out, ${monthDeltas.since}`, badgeTone: monthDeltas.spending.tone },
-          { label: 'Saved this month', icon: 'savings', value: monthFlow.income > 0 ? ((monthFlow.income - monthFlow.spending) / monthFlow.income) * 100 : 0, format: 'percent', badge: monthDeltas.saved.badge, badgeTitle: `Share saved, ${monthDeltas.since}`, badgeTone: monthDeltas.saved.tone },
-        ]}
-        className="!mb-0"
-      />
-      {activeTab !== 'summary' && <p className="type-sentence !mt-1 text-muted md:!mt-2">{activeView.blurb}.</p>}
+    <div className="space-y-6 max-md:space-y-4">
+      {isMobile ? (
+        activeTab !== 'summary' ? (
+          <div className="space-y-0.5">
+            <h1 className="text-[1.875rem] font-extrabold leading-[2.2rem] tracking-[-0.02em] text-ink">{activeView.label}</h1>
+            <p className="type-body text-muted">{activeView.blurb}.</p>
+          </div>
+        ) : null
+      ) : (
+        <>
+          <PageHeader
+            title="Overview"
+            stats={[
+              { label: 'Money in this month', icon: 'arrow_downward', value: eurToDisplay(monthFlow.income), format: 'money', currency: preferredCurrency, trend: dayTrends.income, badge: monthDeltas.income.badge, badgeTitle: `Money in, ${monthDeltas.since}`, badgeTone: monthDeltas.income.tone },
+              { label: 'Money out this month', icon: 'arrow_upward', value: eurToDisplay(monthFlow.spending), format: 'money', currency: preferredCurrency, trend: dayTrends.spending, badge: monthDeltas.spending.badge, badgeTitle: `Money out, ${monthDeltas.since}`, badgeTone: monthDeltas.spending.tone },
+              { label: 'Saved this month', icon: 'savings', value: monthFlow.income > 0 ? ((monthFlow.income - monthFlow.spending) / monthFlow.income) * 100 : 0, format: 'percent', badge: monthDeltas.saved.badge, badgeTitle: `Share saved, ${monthDeltas.since}`, badgeTone: monthDeltas.saved.tone },
+            ]}
+            className="!mb-0"
+          />
+          {activeTab !== 'summary' && <p className="type-sentence !mt-1 text-muted md:!mt-2">{activeView.blurb}.</p>}
+        </>
+      )}
       {activeTab === 'summary' && (
         <DashboardSummarySection
+          isMobile={isMobile}
+          monthInDisplay={eurToDisplay(monthFlow.income)}
+          monthOutDisplay={eurToDisplay(monthFlow.spending)}
+          monthSavedPct={monthFlow.income > 0 ? ((monthFlow.income - monthFlow.spending) / monthFlow.income) * 100 : 0}
           firstName={user.firstName}
           priorityItems={priorityItems}
           aiReady={aiReady}
           onOpenAssistant={onOpenAssistant}
           onSelectPriority={handleSelectPriority}
-          showQuickActions={showQuickActions}
+          showQuickActions={showQuickActions && !isMobile}
           isEditMode={isEditMode}
           onHideQuickActions={() => setShowQuickActions(false)}
           quickActionIds={preferences.dashboardQuickActionIds}
@@ -1038,8 +1054,8 @@ const Dashboard: React.FC<DashboardProps> = ({ user, tasks, saveTask, onSyncBank
             const height = collapsed ? undefined : meta.phoneHeight;
             if (meta.headless && !collapsed) {
               return (
-                <section key={item.id} aria-label={item.title} className="overflow-hidden rounded-[30px]" style={height ? { height } : undefined}>
-                  <WidgetBody size="m" className="w-full">{item.render('m')}</WidgetBody>
+                <section key={item.id} aria-label={item.title} className="overflow-hidden rounded-[30px] [&:has([data-empty-card])]:!h-auto" style={height ? { height } : undefined}>
+                  <WidgetBody size="m" className="w-full [&:has([data-empty-card])]:!h-auto">{item.render('m')}</WidgetBody>
                 </section>
               );
             }

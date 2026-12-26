@@ -7,6 +7,7 @@ import type { Bubble, BubbleLane, ForecastDay, ForecastEvent } from '../utils/fo
 import type { AggregatedForecastPoint, ChartGranularity } from '../utils/forecastCommandModel';
 import { Amount } from './ui/Money';
 import { Badge } from './ui/Display';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { ChartTooltip, Grid, Line, LineChart, XAxis, YAxis } from '../src/components/charts';
 import { spansMultipleYears, weekdayDateFmt, weekdayDateWithYearFmt } from '../src/components/charts/chart-formatters';
 import { TooltipContent, type TooltipRow } from '../src/components/charts/tooltip/tooltip-content';
@@ -371,6 +372,7 @@ const ForecastHorizonChart: React.FC<ForecastHorizonChartProps> = ({
   markers = [], lines, granularity = 'daily', buckets, showCashOnly = false, baselineLine,
   onOpen, onOpenDay, onMove,
 }) => {
+  const isMobile = useIsMobile();
   const hovered = useRef<string | null>(null);
   const mainCurrency = getMainCurrency();
   const isAggregated = granularity !== 'daily' && !!buckets && buckets.length > 0;
@@ -413,6 +415,12 @@ const ForecastHorizonChart: React.FC<ForecastHorizonChartProps> = ({
     () => spansMultipleYears(plottedDays, d => parseLocalDate(d.date)),
     [plottedDays],
   );
+  const formatMobileTick = (value: Date | number) => {
+    const d = value instanceof Date ? value : new Date(value);
+    return multiYear
+      ? d.toLocaleDateString(undefined, { month: 'short', year: '2-digit' })
+      : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  };
   const showMinEnvelope = isAggregated && !!buckets?.some(b => b.hidesLowerDip || b.hasIntraPeriodRisk);
   const hasBaselineSeries = isAggregated
     ? !!buckets?.some(b => b.baselineClosingCash !== undefined)
@@ -498,7 +506,7 @@ const ForecastHorizonChart: React.FC<ForecastHorizonChartProps> = ({
           {lines
             ? lines.map(line => <Line key={line.id} dataKey={line.id} label={line.name} stroke={line.colour} strokeWidth={2} curve={curveNatural} fadeEdges={false} />)
             : <Line dataKey="total" label={showCashOnly ? 'Cash' : 'Balance'} stroke={colour} strokeWidth={2} curve={curveNatural} fadeEdges={false} />}
-          <XAxis numTicks={5} />
+          <XAxis numTicks={isMobile ? 3 : 5} tickFormatter={isMobile ? formatMobileTick : undefined} />
           <YAxis numTicks={3} tickFormatter={compact} />
           <HoverSync target={hovered} />
           <HorizonLayer

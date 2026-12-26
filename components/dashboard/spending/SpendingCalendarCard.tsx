@@ -5,6 +5,7 @@ import { heatColumns, heatStats, type DaySpend } from '../../../utils/activityMo
 import { addDays } from '../../../utils/scheduleModel';
 import { isCorrection } from '../../../utils/balanceEngine';
 import { useIsDark } from '../../../hooks/useIsDark';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 import {
   HeatmapCells,
   HeatmapChart,
@@ -70,6 +71,7 @@ export const SpendingCalendarCard: React.FC<SpendingCalendarCardProps> = ({
   onInspect,
 }) => {
   const isDark = useIsDark();
+  const isMobile = useIsMobile();
   const box = useWidgetBox();
   const showLegend = box.height === 0 || box.height >= 220;
 
@@ -77,11 +79,12 @@ export const SpendingCalendarCard: React.FC<SpendingCalendarCardProps> = ({
     const map = computeDaySpendMap(transactions, toDisplay);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const start = addDays(today, -364);
-    const { columns } = heatColumns(map, start, today);
-    const computed = heatStats(map, start, today);
+    const fullStart = addDays(today, -364);
+    const visibleStart = isMobile ? addDays(today, -111) : fullStart;
+    const { columns } = heatColumns(map, visibleStart, today);
+    const computed = heatStats(map, fullStart, today);
     return { data: columns, spend: map, stats: computed };
-  }, [transactions, toDisplay]);
+  }, [transactions, toDisplay, isMobile]);
 
   const describe = (_level: number, date: Date) => {
     const day = spend.get(toLocalISOString(date));
@@ -177,16 +180,18 @@ export const SpendingCalendarCard: React.FC<SpendingCalendarCardProps> = ({
                     inactiveOpacity={0.92}
                     inactiveScale={0.96}
                   />
-                  <HeatmapSeparator
-                    groupBy="quarter"
-                    showLabels
-                    labelClassName={isDark ? 'text-white/60' : 'text-[#646A75]'}
-                    spacing={10}
-                    startOffset={14}
-                    strokeOpacity={0.2}
-                  />
+                  {!isMobile && (
+                    <HeatmapSeparator
+                      groupBy="quarter"
+                      showLabels
+                      labelClassName={isDark ? 'text-white/60' : 'text-[#646A75]'}
+                      spacing={10}
+                      startOffset={14}
+                      strokeOpacity={0.2}
+                    />
+                  )}
                   <HeatmapXAxis />
-                  <HeatmapYAxis tickFilter="all" labelFormat="initial" />
+                  <HeatmapYAxis tickFilter={isMobile ? 'even' : 'all'} labelFormat="initial" />
                   <HeatmapTooltip formatLabel={describe} />
                 </HeatmapChart>
               </PickLayer>
