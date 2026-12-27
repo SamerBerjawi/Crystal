@@ -4,6 +4,76 @@ All notable changes to Crystal are documented here. Versions before 3.0.0 were t
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-27
+
+A major release introducing a ground-up native mobile UX redesign, Dashboard 3.0 with Dynamic Island widgets and inspectors, Planning 3.0, Accounts & Transactions 3.0, Investments & Reports 3.0, a streamlined navigation architecture, and a comprehensive security and persistence hardening pass.
+
+### Added
+
+#### Native Mobile UX Redesign (<768px)
+- **iOS-first app shell & navigation.** New 5-tab floating glass bottom bar (`Home | Accounts | Activity | Plan | Browse`), full-screen `Browse` hub replacing the old overflow drawer, single-row flattened mobile sub-navigation (no double tab bars), and a continuous scroll-linked glass top bar (`--mobile-nav-progress`) with large-title collapse.
+- **Native gestures & haptics.** Capacitor-ready haptics layer (`utils/haptics.ts`), interactive left-edge swipe-to-go-back with live drag offset and shadow, sheet background scaling (`scale(0.95)`) with scroll-coupled pull-to-dismiss, and in-sheet push navigation so pickers never stack nested sheets.
+- **One-hand usability.** Mobile swipe actions (`SwipeableRow`) across Tasks, Accounts, Subscriptions, and Schedule; touch-scrubbable charts (`pan-y` scroll-safe scrubbing with haptic ticks); an auto-retracting `+` quick-add FAB (`52px ↔ 44px` on scroll); a native 7-column iOS month-grid `MobileDatePicker`; and a `visualViewport`-anchored `Clear | Amount | Done` numeric keyboard accessory bar.
+- **Per-tab state & true back stack.** Each mobile bottom tab preserves its last sub-page and exact scroll offset; re-tapping an active tab pops to hub root or smoothly scrolls to top; detail views track their real origin (`< Home`, `< Accounts`, `< Browse`).
+- **PWA polish.** Improved standalone experience on iOS, iPadOS, and macOS (safe areas, touch feedback, standalone dock clearance, overscroll handling).
+
+#### Dashboard 3.0 & Dynamic Island Widgets
+- **Redesigned Home experience.** New customizable layout engine, dashboard templates, `WelcomePriorityCenter`, hideable `QuickActionsBar`, and an inline `AskCrystalWidget`.
+- **Dynamic Island widget suite & inspector panels.** Rebuilt Overview, Coming Up, Spending, and Wealth cards (`NetWorthHorizonCard`, `SafeToSpendCard`, `AccountsVaultCard`, `CardsStageCard`, `RecentActivityCard`, `TodayAgendaCard`, `SpendingCalendarCard`, `MoneyFlowEqualizerCard`, `PeriodFlowVesselsCard`, `AssetAllocationOrbitalCard`, `FinancialHealthBentoCard`, `InvestmentSnapshotTreemapCard`, `WealthVelocityAltitudeCard`, `KeyRatiosVitalsCard`, `GoalsArcsCard`, `NetWorthBridgeCard`), each with interactive drill-down inspectors and both dark obsidian and L2 light studio surfaces.
+- **Clean backdrop setting** in Preferences to switch between the ambient mesh canvas and a crisp neutral studio backdrop.
+- **Smart Insights, Opportunities Engine, and Watchlists** on Dashboard with lazy widget loading.
+
+#### Planning 3.0 (Forecast, Calendar, Budgets, Goals, Subscriptions, Debt & Tasks)
+- **Unified Forecast & Calendar engine.** Calendar now reads directly from the Forecast projection with persistent forecast overrides, a ledger layer, source filters, week view, cash-flow chart, and a searchable dated commitments register (including undated payables exposure and invoice installments).
+- **Shared event detail sheet & impact preview.** Forecast, Calendar, Subscriptions, and account Coming Up rows open a shared event sheet with live move-impact previews, edit-scope previews, override remap review, and configurable business closures per series.
+- **Reconciliation & matching.** Multiple payments can settle one bill; manual bill and recurring payment matching/unlinking; bank-sync match evidence previews, ambiguous-match flags, bulk approval previews, and one-click undo after approving matches.
+- **Private calendar feed.** Publish a token-protected private calendar feed of upcoming financial dates.
+- **Forecasting UX.** Daily transaction tooltip, slim waterfall breakdown, liquidity & joint transfer handling, payday awareness, same-day cash shortfall warnings, and missing FX disclosures.
+- **Budgeting 3.0.** Strict budget-to-forecast isolation, seasonal monthly limits, an Annual Planner (tappable list on mobile, 5-column table on desktop), fixed-vs-variable month-end pacing, historical spending intelligence, advisory weekly suggestions, and coverage/collision previews.
+- **Goals 3.0.** Goal lifecycle management, project goals, milestone deduplication, funding optimizer, canonical goal occurrence editing, and booked contribution reconciliation.
+- **Subscriptions 3.0.** Improved service identity, lifecycle states, and actionable insights.
+- **Debt Payoff 3.0.** Contract-aware payoff strategies integrated directly with Forecast.
+- **Financial Action Center.** Prioritized action queue inside Tasks with recurring planning workflows, snooze/dismiss, and direct reconciliation links.
+
+#### Accounts & Transactions 3.0
+- **Financial core & account lifecycle.** Account scoping (`netWorth`, `reports`, `forecast`), safe deletion with impact previews, effective close dates, archiving closed accounts while keeping closed accounts with remaining balances counted, dated interest rates, notice periods / money-not-available-today tracking, and cash set aside for goals.
+- **Cards, Loans, and Assets.** Deepened credit card, loan, and asset layouts, explicit trip payments, invoice installment schedules, receiving accounts on issued invoices, and ledger/queue deep-links from accounts.
+- **Sync, import, ledger & review queue.** Upgraded bank sync, CSV import and recovery flows, ledger inspector, rules & merchants workspace upgrades, and automated Data Checks.
+
+#### Investments & Reports 3.0
+- **Investments 3.0.** Upgraded portfolio allocation & exposure breakdowns (type, currency, broker, owner, sector, geography), holdings workspace with CSV export and stale/locked price indicators, merged holding activity/lots, warrant workspace & tax payment account/currency support, and unified performance panels.
+- **Reports 3.0.** Unified all line and area charts onto `Bklit LineChart` with consistent theming, tooltips, and benchmark chart layouts.
+
+### Changed
+- **Streamlined navigation & hub layout.** Consolidated sidebar/hub structure, folded related sub-pages (`Calendar | Subscriptions`, `Weekly recap | Wrapped`, `Invoices | Tax pack`, `Preferences | Categories | Tags`), and trimmed Home widgets to reduce clutter.
+- **Unified mobile summary strips.** Standardized `PageHeader` stats on mobile into a compact single-row summary bar matching Overview and Forecast, and adapted secondary screens (`Budgeting` Annual view, `Weekly Recap` daily rhythm, `Merchants` detail, `Invoices` search) for mobile.
+- **Accessibility.** Added polite mobile route-change `aria-live` announcements, in-sheet push/pop VoiceOver focus management, valid calendar ARIA groups, `tabIndex={-1}` on hidden swipe trays, Dynamic Type `min-h`/`rem` sizing, and `prefers-contrast: more` / `forced-colors: active` / `prefers-reduced-motion: reduce` guards.
+
+### Removed
+- Removed the **Challenges**, **FIRE**, and **Help** pages to streamline navigation and keep focus on core money management and forecasting.
+- Removed experimental/unwanted Planning views (forecast modes, Scenario Studio, forecast snapshots, explicit spending allowances, sinking-fund virtual reserves, and subscription what-if planner).
+
+### Fixed
+- **Financial engine accuracy.** Stabilized loan, credit card, warrant tax, and balance engines; hardened partial-installment reconciliation, warrant remediation, backend parity, analytics reconciliation across accounts/investments/reports, rounded full investment sales, and lowercase ticker lookups.
+- **Persistence & restore.** Hardened HTTP `409` conflict recovery, monotonic revisions, deterministic merges, schema bounds, duplicate-row deduplication across backup restore retries, and foreground refresh for clean clients.
+- **Planning & alerts.** Fixed weekend due dates, unpaid bill remainders, invoice/debt reservation ordering in low-balance alerts, recurring receipt explanations (deleted, reduced, reversed), and FX coverage checks in affordability/liquidity guidance.
+- **Investments & review.** Prevented holding detail modal double-mounts, restored cross-account transfer matching, added manual ledger pairing, opened the editor from synced detail views, and improved web price scanning.
+- **Docker builds.** Included shared `server/src` planning, slice registry, and warrant matcher modules in the frontend Docker build context.
+
+### Performance
+- **68.7% smaller initial JS entry bundle** (`2.67 MB → 837 kB`, `803 kB → 266 kB` gzip) by lazy-loading `CommandCenter`, `AskCrystalPanel`, `KeyboardShortcutsModal`, `SyncedTransactionsDrawer`, `LockScreen`, `StandaloneBankCallback`, and decoupling `VectorBasemap` (`1.23 MB`), `AddTransactionModal`, and `TransactionDetailModal` from initial load.
+- Added vendor chunk splitting (`vendorReact`, `charts`, `validation`), mobile-first idle preloading of all 5 bottom tabs, `content-visibility: auto` on mobile ledger groups/rows, and suppressed background `/api/assistant` `401` calls in Demo mode.
+
+### Security
+- Completed the Phase 02 security audit & regression suite.
+- Hardened SSRF guards and smart-fetch URL validation, MCP tool/schema caps, auth lockout, CSRF protection, server-issued single-use Enable Banking OAuth state nonces (`SEC-006`), and fail-closed encryption key handling.
+- Hardened Docker Compose (`no-new-privileges:true`, `cap_drop: [ALL]` on backend, frontend healthcheck) and `nginx.conf` limits.
+- Patched high/critical dependency advisories (`cross-spawn`, `es-toolkit`).
+
+### Configuration & Database
+- **`.env.example` security defaults updated:** `ENCRYPTION_SECRET` should be set independently from `JWT_SECRET`; `BCRYPT_ROUNDS` default raised to `12`; `SESSION_DURATION_MS` shortened to `172800000` (48 hours); added `TRUST_PROXY_HOPS=1` and `AUTH_COOKIE_SECURE=true`.
+- **Database migrations (automatic on startup):** Added `planning_calendar_feeds` and `enable_banking_auth_states` tables, plus `financial_data.last_request_id`.
+
 ## [3.2.0] - 2026-11-16
 
 Ask Crystal, a Tax pack, FIRE and debt planning, a review drawer for synced transactions, and a hardening and performance pass over the whole app.
