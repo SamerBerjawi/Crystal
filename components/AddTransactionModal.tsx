@@ -18,6 +18,7 @@ import {
   mergeBranch, normalizeLoanPartOnBlur, planTransactionSave, roundUpFor, ruleFor, spareAccountFor, withAutoLoanSplit, type AutofillForce, type LoanSplitContext, type TxDraftSave, type TxForm, type TxInitial, type TxType,
 } from '../utils/transactionForm';
 import { useAccountPickerOptions } from '../hooks/useAccountPickerOptions';
+import { useIsMobile } from '../hooks/useIsMobile';
 import AddressAutocomplete from './AddressAutocomplete';
 import CategoryPicker from './CategoryPicker';
 import { LogoTile } from './EntityIcon';
@@ -119,7 +120,7 @@ const TagPicker: React.FC<{ tags: Tag[]; selected: string[]; onChange: (ids: str
           {tags.map(tag => {
             const isOn = selected.includes(tag.id);
             return (
-              <button key={tag.id} type="button" aria-pressed={isOn} onClick={() => onChange(isOn ? selected.filter(id => id !== tag.id) : [...selected, tag.id])} className={cn('inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm font-bold text-ink pointer-coarse:h-11', isOn ? 'border-primary bg-primary-soft' : 'border-line-strong hover:bg-inset')}>
+              <button key={tag.id} type="button" aria-pressed={isOn} onClick={() => onChange(isOn ? selected.filter(id => id !== tag.id) : [...selected, tag.id])} className={cn('inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm font-bold text-ink pointer-coarse:h-11 max-md:h-11', isOn ? 'border-primary bg-primary-soft' : 'border-line-strong hover:bg-inset')}>
                 <Icon name={tag.icon || 'tag'} size={14} style={{ color: tag.color }} className="shrink-0" />
                 {tag.name}
               </button>
@@ -135,7 +136,7 @@ const TagPicker: React.FC<{ tags: Tag[]; selected: string[]; onChange: (ids: str
           </div>
           <div className="flex flex-wrap" role="group" aria-label="Tag colour">
             {CATEGORY_TAG_PRESET_COLORS.slice(0, 6).map(preset => (
-              <button key={preset} type="button" aria-label={`Colour ${preset}`} aria-pressed={color === preset} onClick={() => setColor(preset)} className="flex size-8 pointer-coarse:size-11 cursor-pointer items-center justify-center pointer-coarse:size-11">
+              <button key={preset} type="button" aria-label={`Colour ${preset}`} aria-pressed={color === preset} onClick={() => setColor(preset)} className="flex size-8 pointer-coarse:size-11 max-md:size-11 cursor-pointer items-center justify-center">
                 <span aria-hidden="true" className={cn('size-6 rounded-full border-2', color === preset ? 'border-ink' : 'border-transparent')} style={{ backgroundColor: preset }} />
               </button>
             ))}
@@ -149,6 +150,7 @@ const TagPicker: React.FC<{ tags: Tag[]; selected: string[]; onChange: (ids: str
 /** The quick transaction form (D-022): the essentials first, with location, tags, notes and round-up tucked away. */
 const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSave, accounts, incomeCategories, expenseCategories, transactions = [], transactionToEdit, initialType, initialFromAccountId, initialToAccountId, initialCategory, tags = [], userProfile, initialDetails, loanPaymentOverrides: loanOverridesProp }) => {
   const isEditing = !!transactionToEdit;
+  const isMobile = useIsMobile();
   const { setPreferences } = usePreferencesContext();
   const tagsContext = useTagsContext();
   const scheduleContext = useScheduleContext();
@@ -359,7 +361,25 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
       onClose={onClose}
       title={isEditing ? 'Edit transaction' : 'New transaction'}
       isDirty={isDirty}
-      footer={close => (
+      leadingAction={isMobile ? close => (
+        <button
+          type="button"
+          onClick={close}
+          className="touch-feedback inline-flex min-h-11 shrink-0 cursor-pointer items-center px-1.5 text-[0.9375rem] font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+        >
+          Cancel
+        </button>
+      ) : undefined}
+      trailingAction={isMobile ? (
+        <button
+          type="button"
+          onClick={handleSave}
+          className="touch-feedback inline-flex min-h-11 shrink-0 cursor-pointer items-center px-1.5 text-[0.9375rem] font-bold text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+        >
+          {isEditing ? 'Save' : 'Add'}
+        </button>
+      ) : undefined}
+      footer={isMobile ? undefined : close => (
         <div className="flex items-center justify-between gap-2">
           <Button variant="ghost" onPress={clearFields}>Clear</Button>
           <div className="flex gap-2">
@@ -385,7 +405,7 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
             {loan && <Badge tone="neutral">Loan payment</Badge>}
           </div>
           <AmountPad
-            autoFocus
+            autoFocus={!isMobile}
             currency={currency}
             value={form.amount}
             onChange={amount => update({ amount })}
@@ -431,6 +451,8 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
               aria-autocomplete="list"
               aria-activedescendant={activeIndex >= 0 ? `tx-merchant-${activeIndex}` : undefined}
               autoComplete="off"
+              inputMode="text"
+              enterKeyHint="next"
               value={form.merchant}
               placeholder={form.type === 'transfer' ? 'Internal Transfer' : 'Shop, company or person'}
               onChange={e => {
@@ -469,7 +491,7 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
                       onMouseDown={e => e.preventDefault()}
                       onClick={() => pickMerchant(item.name)}
                       onMouseEnter={() => setActiveIndex(index)}
-                      className={cn('flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-left pointer-coarse:min-h-12', index === activeIndex && 'bg-inset')}
+                      className={cn('flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-left pointer-coarse:min-h-12 max-md:min-h-12', index === activeIndex && 'bg-inset')}
                     >
                       <LogoTile url={logo} label={item.name} size={24} fallbackIcon="storefront" />
                       <span className="type-body min-w-0 flex-1 truncate text-ink">{item.name}</span>
@@ -485,7 +507,7 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
               {branches.map(branch => {
                 const isOn = form.address === branch.address || (!!form.locationLabel && form.locationLabel === branch.label);
                 return (
-                  <button key={branch.id} type="button" aria-pressed={isOn} title={branch.address} onClick={() => setBranch(branch)} className={cn('h-8 cursor-pointer rounded-full border px-3 text-[.8125rem] font-bold text-ink pointer-coarse:h-11', isOn ? 'border-primary bg-primary-soft' : 'border-line-strong hover:bg-inset')}>
+                  <button key={branch.id} type="button" aria-pressed={isOn} title={branch.address} onClick={() => setBranch(branch)} className={cn('h-8 cursor-pointer rounded-full border px-3 text-[.8125rem] font-bold text-ink pointer-coarse:h-11 max-md:h-11', isOn ? 'border-primary bg-primary-soft' : 'border-line-strong hover:bg-inset')}>
                     {branch.label || branch.city || branch.placeName}
                   </button>
                 );
@@ -639,6 +661,11 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
                 </li>
               ))}
             </ul>
+          </div>
+        )}
+        {isMobile && isDirty && (
+          <div className="flex justify-center pt-1">
+            <Button variant="ghost" size="sm" onPress={clearFields}>Reset form</Button>
           </div>
         )}
       </form>

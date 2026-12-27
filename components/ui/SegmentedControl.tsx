@@ -97,7 +97,7 @@ const SegmentedControl: React.FC<SegmentedControlProps> = ({
             onClick={onPrev}
             disabled={!hasPrev}
             className={cn(
-              'size-10 pointer-coarse:size-11 rounded-full transition-colors group shrink-0 flex items-center justify-center cursor-pointer text-ink',
+              'size-10 pointer-coarse:size-11 max-md:size-11 rounded-full transition-colors group shrink-0 flex items-center justify-center cursor-pointer text-ink',
               'hover:bg-surface disabled:opacity-30 disabled:pointer-events-none'
             )}
             title="Previous"
@@ -127,7 +127,7 @@ const SegmentedControl: React.FC<SegmentedControlProps> = ({
             onClick={onNext}
             disabled={!hasNext}
             className={cn(
-              'size-10 pointer-coarse:size-11 rounded-full transition-colors group shrink-0 flex items-center justify-center cursor-pointer text-ink',
+              'size-10 pointer-coarse:size-11 max-md:size-11 rounded-full transition-colors group shrink-0 flex items-center justify-center cursor-pointer text-ink',
               'hover:bg-surface disabled:opacity-30 disabled:pointer-events-none'
             )}
             title="Next"
@@ -175,7 +175,7 @@ const SegmentedControl: React.FC<SegmentedControlProps> = ({
                 onTabChange?.(item.id);
               }}
               className={cn(
-                'relative flex items-center gap-1.5 h-8 pointer-coarse:h-11 px-3.5 rounded-full',
+                'relative flex items-center gap-1.5 h-8 pointer-coarse:h-11 max-md:h-11 px-3.5 rounded-full',
                 'text-[.8125rem] font-bold whitespace-nowrap',
                 'transition-colors duration-[var(--duration-fast)] cursor-pointer select-none',
                 isScrollable ? 'flex-none' : 'flex-1 justify-center',

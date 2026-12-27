@@ -86,7 +86,7 @@ const RenewalTimeline: React.FC<RenewalTimelineProps> = ({ items, today, isPhone
         <button
           type="button"
           onClick={() => setIsExpanded(!isExpanded)}
-          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted hover:text-ink hover:bg-inset transition-colors"
+          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted hover:text-ink hover:bg-inset transition-colors max-md:min-h-11 max-md:px-3"
         >
           <span>{isExpanded ? 'Hide timeline' : 'View timeline'}</span>
           <Icon name={isExpanded ? 'arrow-up-01' : 'arrow-down-01'} size={14} />

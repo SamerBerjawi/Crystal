@@ -641,66 +641,167 @@ const Forecasting: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-8 max-md:space-y-4">
-      <PageHeader
-        title="Forecast"
-        stats={pageStats}
-        actions={
-          <Button icon="add-01" onPress={() => { setEditingBill(null); setEditingRecurring(null); setPendingEndedRecurring(null); setFormDate(undefined); setFormMode('one-time'); }}>Plan item</Button>
-        }
-      />
-
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-wrap items-end gap-2 max-sm:w-full">
-          <MultiSelect
-            className="w-64 max-sm:w-full"
-            label="Accounts"
-            options={sortAccountsByType(openAccounts).map(account => ({
-              id: account.id,
-              label: account.name,
-              description: account.type,
-              group: account.type,
-            }))}
-            value={selectedAccountIds}
-            onChange={setSelectedAccountIds}
-            placeholder="Choose accounts"
-          />
-          {(primaryAccountIds.length > 0 || cashAccountIds.length > 0) && (
-            <div className="flex flex-wrap gap-1.5 pb-1" role="group" aria-label="Account scope presets">
-              {primaryAccountIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedAccountIds(primaryAccountIds)}
-                  className={cn(
-                    'type-caption cursor-pointer rounded-full px-2.5 py-1 font-medium transition-colors',
-                    sameSelection(primaryAccountIds) ? 'bg-pill text-on-pill' : 'bg-inset text-muted hover:bg-line/40 hover:text-ink'
-                  )}
-                >
-                  Primary
-                </button>
-              )}
-              {cashAccountIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedAccountIds(cashAccountIds)}
-                  className={cn(
-                    'type-caption cursor-pointer rounded-full px-2.5 py-1 font-medium transition-colors',
-                    sameSelection(cashAccountIds) ? 'bg-pill text-on-pill' : 'bg-inset text-muted hover:bg-line/40 hover:text-ink'
-                  )}
-                >
-                  All cash
-                </button>
-              )}
+      {isPhone ? (
+        <>
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="text-[1.875rem] font-extrabold leading-[2.2rem] tracking-[-0.02em] text-ink">Forecast</h1>
+            <Button size="sm" icon="add-01" onPress={() => { setEditingBill(null); setEditingRecurring(null); setPendingEndedRecurring(null); setFormDate(undefined); setFormMode('one-time'); }}>Plan</Button>
+          </div>
+          <dl className="grid grid-cols-3 divide-x divide-line rounded-[22px] surface-card px-1 py-2.5">
+            <div className="min-w-0 px-2 text-center">
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">Today</dt>
+              <dd className="mt-0.5 truncate text-[0.875rem] font-extrabold tabular-nums text-ink [&_.amount-fraction]:hidden">
+                <Amount value={summary.today} currency={getMainCurrency()} />
+              </dd>
             </div>
-          )}
-        </div>
-        <div className="flex max-w-full flex-wrap items-center gap-2">
-          <SegmentedControl items={SUBVIEWS} activeId={safeSubview} onChange={id => setSubview(id as 'overview' | 'annual')} scrollable />
-          {!isPhone && safeSubview === 'overview' && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
+            <div className="min-w-0 px-2 text-center">
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">Lowest</dt>
+              <dd className={cn(
+                'mt-0.5 truncate text-[0.875rem] font-extrabold tabular-nums [&_.amount-fraction]:hidden',
+                (summary.lowest?.value ?? 0) < cushion && '[&_.amount-integer]:text-money-out [&_.amount-symbol]:text-money-out text-money-out'
+              )}>
+                <Amount value={summary.lowest?.value ?? 0} currency={getMainCurrency()} />
+              </dd>
+            </div>
+            <div className="min-w-0 px-2 text-center">
+              <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">End</dt>
+              <dd className="mt-0.5 truncate text-[0.875rem] font-extrabold tabular-nums text-ink [&_.amount-fraction]:hidden">
+                <Amount value={summary.end} currency={getMainCurrency()} />
+              </dd>
+            </div>
+          </dl>
+          <div className="flex items-center gap-2">
+            <Popover
+              title="Accounts"
+              trigger={
+                <button
+                  type="button"
+                  className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 text-[0.8125rem] font-bold text-ink"
+                >
+                  <Icon name="bank" size={16} className="text-muted" />
+                  <span>
+                    {sameSelection(primaryAccountIds) ? 'Primary' : sameSelection(cashAccountIds) ? 'All cash' : `${selectedAccounts.length} accounts`}
+                  </span>
+                  <Icon name="chevron_down" size={16} className="text-muted" />
+                </button>
+              }
+            >
+              <div className="space-y-4">
+                <MultiSelect
+                  className="w-full"
+                  label="Accounts"
+                  options={sortAccountsByType(openAccounts).map(account => ({
+                    id: account.id,
+                    label: account.name,
+                    description: account.type,
+                    group: account.type,
+                  }))}
+                  value={selectedAccountIds}
+                  onChange={setSelectedAccountIds}
+                  placeholder="Choose accounts"
+                />
+                {(primaryAccountIds.length > 0 || cashAccountIds.length > 0) && (
+                  <div className="flex flex-wrap gap-2" role="group" aria-label="Account scope presets">
+                    {primaryAccountIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAccountIds(primaryAccountIds)}
+                        className={cn(
+                          'type-caption cursor-pointer rounded-full px-3.5 font-medium transition-colors max-md:min-h-11',
+                          sameSelection(primaryAccountIds) ? 'bg-pill text-on-pill' : 'bg-inset text-muted hover:bg-line/40 hover:text-ink'
+                        )}
+                      >
+                        Primary
+                      </button>
+                    )}
+                    {cashAccountIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAccountIds(cashAccountIds)}
+                        className={cn(
+                          'type-caption cursor-pointer rounded-full px-3.5 font-medium transition-colors max-md:min-h-11',
+                          sameSelection(cashAccountIds) ? 'bg-pill text-on-pill' : 'bg-inset text-muted hover:bg-line/40 hover:text-ink'
+                        )}
+                      >
+                        All cash
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </Popover>
+            <div className="min-w-0 flex-1">
+              <SegmentedControl items={SUBVIEWS} activeId={safeSubview} onChange={id => setSubview(id as 'overview' | 'annual')} scrollable />
+            </div>
+          </div>
           {safeSubview !== 'annual' && (
             <SegmentedControl items={FORECAST_RANGES} activeId={range} onChange={id => setRange(id as ForecastRange)} scrollable />
           )}
-        </div>
-      </div>
+        </>
+      ) : (
+        <>
+          <PageHeader
+            title="Forecast"
+            stats={pageStats}
+            actions={
+              <Button icon="add-01" onPress={() => { setEditingBill(null); setEditingRecurring(null); setPendingEndedRecurring(null); setFormDate(undefined); setFormMode('one-time'); }}>Plan item</Button>
+            }
+          />
+
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="flex flex-wrap items-end gap-2 max-sm:w-full">
+              <MultiSelect
+                className="w-64 max-sm:w-full"
+                label="Accounts"
+                options={sortAccountsByType(openAccounts).map(account => ({
+                  id: account.id,
+                  label: account.name,
+                  description: account.type,
+                  group: account.type,
+                }))}
+                value={selectedAccountIds}
+                onChange={setSelectedAccountIds}
+                placeholder="Choose accounts"
+              />
+              {(primaryAccountIds.length > 0 || cashAccountIds.length > 0) && (
+                <div className="flex flex-wrap gap-1.5 pb-1" role="group" aria-label="Account scope presets">
+                  {primaryAccountIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAccountIds(primaryAccountIds)}
+                      className={cn(
+                        'type-caption cursor-pointer rounded-full px-2.5 py-1 font-medium transition-colors',
+                        sameSelection(primaryAccountIds) ? 'bg-pill text-on-pill' : 'bg-inset text-muted hover:bg-line/40 hover:text-ink'
+                      )}
+                    >
+                      Primary
+                    </button>
+                  )}
+                  {cashAccountIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAccountIds(cashAccountIds)}
+                      className={cn(
+                        'type-caption cursor-pointer rounded-full px-2.5 py-1 font-medium transition-colors',
+                        sameSelection(cashAccountIds) ? 'bg-pill text-on-pill' : 'bg-inset text-muted hover:bg-line/40 hover:text-ink'
+                      )}
+                    >
+                      All cash
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="flex max-w-full flex-wrap items-center gap-2">
+              <SegmentedControl items={SUBVIEWS} activeId={safeSubview} onChange={id => setSubview(id as 'overview' | 'annual')} scrollable />
+              {safeSubview === 'overview' && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
+              {safeSubview !== 'annual' && (
+                <SegmentedControl items={FORECAST_RANGES} activeId={range} onChange={id => setRange(id as ForecastRange)} scrollable />
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
       {(!!projection.pendingLedger?.length || !!projection.overdueGoals?.length || !!projection.excludedGoals?.some(event => event.goalOccurrence?.override)) && (
         <div className="space-y-3">
@@ -864,7 +965,7 @@ const Forecasting: React.FC = () => {
                   bubbles={bubbles}
                   cushion={cushion}
                   lowest={summary.lowest}
-                  plotHeight={isPhone ? undefined : 300}
+                  plotHeight={isPhone ? 210 : 300}
                   revealKey={`${range}-${selectedAccountIds.join()}-${splitAccounts}-${showHistory}`}
                   showBubbles={!isPhone}
                   markers={markers}

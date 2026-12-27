@@ -6,6 +6,7 @@ export const useScrollMemory = (currentPage: Page, containerId: string = 'main-c
   const prevPage = useRef<string>(currentPage);
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) return;
     const container = document.getElementById(containerId);
     if (!container) return;
 

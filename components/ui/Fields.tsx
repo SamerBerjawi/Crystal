@@ -31,8 +31,11 @@ import {
 } from 'react-aria-components';
 import { parseDate, type DateValue } from '@internationalized/date';
 import Icon from './Icon';
-import { popoverStyles } from './Overlays';
+import { BottomSheet, popoverStyles, useSheetNav } from './Overlays';
+import { MobileDateCalendar, formatMobileDate } from '../mobile/MobileDatePicker';
+import KeyboardAccessoryBar, { dismissNumericInput } from '../mobile/KeyboardAccessoryBar';
 import { useIsMobile } from '../../hooks/useIsMobile';
+import { haptics } from '../../utils/haptics';
 import { cn } from '../../lib/utils';
 import { currencySign } from '../../utils';
 import { sanitizeInteractiveInput } from '../../utils/monetaryInput';
@@ -77,21 +80,49 @@ export const FieldShell: React.FC<Omit<FieldProps, 'className'> & { children: Re
 type TextProps = FieldProps & Omit<React.ComponentProps<typeof TextField>, 'children' | 'className' | 'isInvalid'> & {
   placeholder?: string;
   inputClassName?: string;
+  enterKeyHint?: React.InputHTMLAttributes<HTMLInputElement>['enterKeyHint'];
+};
+
+const defaultInputMode = (type?: string): React.InputHTMLAttributes<HTMLInputElement>['inputMode'] => {
+  switch (type) {
+    case 'email': return 'email';
+    case 'tel': return 'tel';
+    case 'search': return 'search';
+    case 'url': return 'url';
+    case 'number': return 'decimal';
+    default: return 'text';
+  }
 };
 
 /** Text, search and password fields. */
-export const TextInput: React.FC<TextProps> = ({ label, help, error, autofill, className, placeholder, inputClassName, ...props }) => (
-  <TextField {...props} isInvalid={!!error} className={className}>
-    <FieldShell label={label} help={help} error={error} autofill={autofill}>
-      <Input placeholder={placeholder} className={cn(controlStyles, inputSize, inputClassName)} />
-    </FieldShell>
-  </TextField>
-);
+export const TextInput: React.FC<TextProps> = ({ label, help, error, autofill, className, placeholder, inputClassName, enterKeyHint, inputMode, ...props }) => {
+  const resolvedInputMode = inputMode ?? defaultInputMode(props.type);
+  const resolvedEnterKeyHint = enterKeyHint ?? (props.type === 'search' ? 'search' : undefined);
+  return (
+    <TextField {...props} inputMode={resolvedInputMode} isInvalid={!!error} className={className}>
+      <FieldShell label={label} help={help} error={error} autofill={autofill}>
+        <Input
+          placeholder={placeholder}
+          inputMode={resolvedInputMode}
+          enterKeyHint={resolvedEnterKeyHint}
+          className={cn(
+            controlStyles,
+            inputSize,
+            props.type === 'search' && '[&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden',
+            inputClassName
+          )}
+        />
+      </FieldShell>
+    </TextField>
+  );
+};
 
 type AmountProps = Omit<TextProps, 'type' | 'inputMode'> & { currency?: string };
 
 /** Right-aligned tabular amount with a currency prefix. */
-export const AmountInput: React.FC<AmountProps> = ({ label, help, error, autofill, className, placeholder = '0.00', currency, onChange, ...props }) => {
+export const AmountInput: React.FC<AmountProps> = ({ label, help, error, autofill, className, placeholder = '0.00', currency, onChange, onFocus, onBlur, ...props }) => {
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const [isFocused, setIsFocused] = React.useState(false);
   const symbol = currency ? currencySign(currency) : null;
   const handleChange = (val: string) => {
     const next = sanitizeInteractiveInput(val);
@@ -100,24 +131,50 @@ export const AmountInput: React.FC<AmountProps> = ({ label, help, error, autofil
     }
   };
   return (
-    <TextField {...props} onChange={onChange ? handleChange : undefined} inputMode="decimal" isInvalid={!!error} className={className}>
-      <FieldShell label={label} help={help} error={error} autofill={autofill}>
-        <div className="relative">
-          {symbol && (
-            <span className="type-body pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-semibold text-primary" aria-hidden="true">{symbol}</span>
-          )}
-          <Input
-            placeholder={placeholder}
-            onKeyDown={e => {
-              if (e.key.length === 1 && !/[0-9.,\-]/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                e.preventDefault();
-              }
-            }}
-            className={cn(controlStyles, inputSize, 'text-right font-semibold tabular-nums', symbol && (symbol.length > 2 ? 'pl-14' : 'pl-10'))}
-          />
-        </div>
-      </FieldShell>
-    </TextField>
+    <>
+      <TextField
+        {...props}
+        onChange={onChange ? handleChange : undefined}
+        onFocus={e => {
+          setIsFocused(true);
+          onFocus?.(e);
+        }}
+        onBlur={e => {
+          setIsFocused(false);
+          onBlur?.(e);
+        }}
+        inputMode="decimal"
+        isInvalid={!!error}
+        className={className}
+      >
+        <FieldShell label={label} help={help} error={error} autofill={autofill}>
+          <div className="relative">
+            {symbol && (
+              <span className="type-body pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-semibold text-primary" aria-hidden="true">{symbol}</span>
+            )}
+            <Input
+              ref={inputRef}
+              placeholder={placeholder}
+              inputMode="decimal"
+              enterKeyHint="done"
+              onKeyDown={e => {
+                if (e.key.length === 1 && !/[0-9.,\-]/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                  e.preventDefault();
+                }
+              }}
+              className={cn(controlStyles, inputSize, 'text-right font-semibold tabular-nums', symbol && (symbol.length > 2 ? 'pl-14' : 'pl-10'))}
+            />
+          </div>
+        </FieldShell>
+      </TextField>
+      <KeyboardAccessoryBar
+        isOpen={isFocused}
+        label={typeof label === 'string' && label.trim() ? label : 'Amount'}
+        canClear={Boolean(props.value)}
+        onClear={() => onChange?.('')}
+        onDone={() => dismissNumericInput(inputRef.current)}
+      />
+    </>
   );
 };
 
@@ -167,17 +224,73 @@ export interface DateInputProps extends FieldProps {
   dateFormat?: string;
 }
 
-/** A calendar popover, and the native date picker on phones. */
+/** A calendar popover on desktop, and a native iOS month-grid sheet on phones. */
 export const DateInput: React.FC<DateInputProps> = ({ label, help, error, autofill, className, value, onChange, isDisabled, isRequired, dateFormat }) => {
   const isPhone = useIsMobile();
+  const sheetNav = useSheetNav();
+  const [isOpen, setOpen] = React.useState(false);
 
   if (isPhone) {
+    const title = typeof label === 'string' && label.trim() ? label : 'Date';
+    const displayText = formatMobileDate(value, dateFormat);
+    const openPicker = () => {
+      if (isDisabled) return;
+      haptics.selection();
+      if (sheetNav?.isInsideSheet) {
+        setOpen(true);
+        sheetNav.push({
+          title,
+          onPop: () => setOpen(false),
+          content: (
+            <MobileDateCalendar
+              value={value}
+              onSelect={iso => {
+                onChange(iso);
+                setOpen(false);
+                sheetNav.pop();
+              }}
+            />
+          ),
+        });
+      } else {
+        setOpen(true);
+      }
+    };
+
     return (
-      <TextField value={value ?? ''} onChange={onChange} type="date" isDisabled={isDisabled} isRequired={isRequired} isInvalid={!!error} className={className}>
+      <div className={className}>
         <FieldShell label={label} help={help} error={error} autofill={autofill}>
-          <Input className={cn(controlStyles, inputSize)} />
+          <button
+            type="button"
+            disabled={isDisabled}
+            aria-haspopup="dialog"
+            aria-required={isRequired || undefined}
+            aria-invalid={!!error || undefined}
+            onClick={openPicker}
+            className={cn(
+              controlStyles,
+              inputSize,
+              'touch-feedback flex cursor-pointer items-center justify-between gap-2 text-left active:bg-surface'
+            )}
+          >
+            <span className={cn('min-w-0 flex-1 truncate tabular-nums', !displayText && 'text-muted')}>
+              {displayText || 'Select date'}
+            </span>
+            <Icon name="calendar_today" size={18} className="shrink-0 text-muted" />
+          </button>
         </FieldShell>
-      </TextField>
+        {!sheetNav?.isInsideSheet && (
+          <BottomSheet isOpen={isOpen} onClose={() => setOpen(false)} title={title} height="content">
+            <MobileDateCalendar
+              value={value}
+              onSelect={iso => {
+                onChange(iso);
+                setOpen(false);
+              }}
+            />
+          </BottomSheet>
+        )}
+      </div>
     );
   }
 
@@ -277,7 +390,7 @@ export const DateRangeInput: React.FC<Omit<DateInputProps, 'value' | 'onChange'>
   return picker;
 };
 
-const choiceRow = 'group flex min-h-6 cursor-pointer items-center gap-2.5 pointer-coarse:min-h-11 max-md:w-full data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50';
+const choiceRow = 'group flex min-h-6 cursor-pointer items-center gap-2.5 pointer-coarse:min-h-11 max-md:min-h-11 max-md:w-full data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50';
 const choiceFocus = 'group-data-[focus-visible]:outline-2 group-data-[focus-visible]:outline-offset-2 group-data-[focus-visible]:outline-focus';
 
 type CheckboxProps = Omit<React.ComponentProps<typeof AriaCheckbox>, 'children' | 'className'> & { children: React.ReactNode; className?: string };
@@ -329,13 +442,31 @@ export const Radio: React.FC<Omit<React.ComponentProps<typeof AriaRadio>, 'child
 );
 
 /** For settings that apply at once. */
-export const Switch: React.FC<Omit<React.ComponentProps<typeof AriaSwitch>, 'children' | 'className'> & { children: React.ReactNode; className?: string }> = ({ children, className, ...props }) => (
-  <AriaSwitch {...props} className={cn(choiceRow, 'justify-between', className)}>
+export const Switch: React.FC<Omit<React.ComponentProps<typeof AriaSwitch>, 'children' | 'className'> & { children: React.ReactNode; className?: string }> = ({ children, className, onChange, ...props }) => (
+  <AriaSwitch
+    {...props}
+    onChange={checked => {
+      haptics.selection();
+      onChange?.(checked);
+    }}
+    className={cn(choiceRow, 'justify-between', className)}
+  >
     {({ isSelected }) => (
       <>
         <span className="type-body min-w-0 text-ink pointer-events-none">{children}</span>
-        <span className={cn('flex h-6 w-10 shrink-0 items-center rounded-full border border-line-strong bg-inset p-0.5 transition-colors duration-[var(--duration-fast)]', isSelected && 'border-pill bg-pill', choiceFocus)}>
-          <span className={cn('size-[18px] rounded-full bg-line-strong transition-transform duration-[var(--duration-fast)]', isSelected && 'translate-x-4 bg-on-pill')} />
+        <span
+          className={cn(
+            'flex h-6 w-10 shrink-0 items-center rounded-full border border-line-strong bg-inset p-0.5 transition-colors duration-[var(--duration-fast)] max-md:h-[31px] max-md:w-[51px] max-md:p-[2px]',
+            isSelected && 'border-pill bg-pill max-md:border-primary max-md:bg-primary',
+            choiceFocus
+          )}
+        >
+          <span
+            className={cn(
+              'size-[18px] rounded-full bg-line-strong transition-transform duration-[var(--duration-fast)] max-md:size-[27px] max-md:bg-solid max-md:shadow-xs',
+              isSelected && 'translate-x-4 bg-on-pill max-md:translate-x-5 max-md:bg-solid'
+            )}
+          />
         </span>
       </>
     )}

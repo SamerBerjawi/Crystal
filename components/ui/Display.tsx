@@ -150,7 +150,7 @@ export const ProgressRing: React.FC<{ value: number; size?: number; tone?: 'pine
 
 /** A clean section day heading in a phone list or table section. */
 export const DayGroup: React.FC<{ label: React.ReactNode; total?: React.ReactNode; children: React.ReactNode; className?: string }> = ({ label, total, children, className }) => (
-  <section className={className}>
+  <section className={cn('mobile-cv-group', className)}>
     <div className="type-label flex items-center justify-between py-2 text-muted">
       <span>{label}</span>
       {total && <span className="tabular-nums">{total}</span>}
@@ -196,7 +196,7 @@ export function DataTable<T extends { id: string }>({ label, columns, rows, dens
 
   if (isPhone) {
     if (!rows.length) return <>{empty}</>;
-    return <ul aria-label={label} className={cn('divide-y divide-line', className)}>{rows.map(row => <li key={row.id}>{renderPhoneRow(row)}</li>)}</ul>;
+    return <ul aria-label={label} className={cn('divide-y divide-line', className)}>{rows.map(row => <li key={row.id} className="mobile-cv-row">{renderPhoneRow(row)}</li>)}</ul>;
   }
 
   const cellPad = density === 'comfortable' ? 'px-4' : 'px-3';

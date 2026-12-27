@@ -153,7 +153,7 @@ const SortHeader: React.FC<{
   return (
     <th scope="col" aria-sort={isSorted ? sort.direction : 'none'} className={cn('h-10 px-3', align === 'right' ? 'text-right' : 'text-left', className)}>
       <div className={cn('flex items-center gap-1', align === 'right' ? 'justify-end' : 'justify-between')}>
-        <button type="button" onClick={() => onSort(id)} className={cn('type-label inline-flex min-h-6 cursor-pointer items-center gap-1 whitespace-nowrap text-muted hover:text-ink pointer-coarse:min-h-11', align === 'right' && 'flex-row-reverse')}>
+        <button type="button" onClick={() => onSort(id)} className={cn('type-label inline-flex min-h-6 cursor-pointer items-center gap-1 whitespace-nowrap text-muted hover:text-ink pointer-coarse:min-h-11 max-md:min-h-11', align === 'right' && 'flex-row-reverse')}>
           {label}
           {isSorted && <Icon name={sort.direction === 'ascending' ? 'arrow_upward' : 'arrow_downward'} size={16} />}
         </button>
@@ -309,7 +309,7 @@ const LedgerTable: React.FC<LedgerTableProps> = props => {
                           if (isSelecting) onToggle(tx.id);
                           else onOpen(tx);
                         }}
-                        className={cn('flex min-h-16 w-full cursor-pointer items-center gap-3 py-2 text-left', isSelected && 'bg-primary-soft')}
+                        className={cn('touch-feedback flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-[var(--radius-md)] px-1 py-2 text-left transition-colors active:bg-inset', isSelected && 'bg-primary-soft')}
                       >
                         {isSelecting
                           ? (

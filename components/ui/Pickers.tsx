@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button as AriaButton,
   ComboBox,
@@ -19,7 +19,7 @@ import Icon from './Icon';
 import { Button } from './Actions';
 import { CountPill } from './Display';
 import { FieldShell, controlStyles, type FieldProps } from './Fields';
-import { BottomSheet, popoverStyles } from './Overlays';
+import { BottomSheet, popoverStyles, useSheetNav } from './Overlays';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { cn } from '../../lib/utils';
 
@@ -34,12 +34,12 @@ export interface PickerOption {
 }
 
 const optionRow =
-  'flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-ink outline-hidden pointer-coarse:min-h-12 data-[focused]:bg-inset data-[hovered]:bg-inset data-[selected]:bg-primary-soft data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50';
+  'flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-ink outline-hidden pointer-coarse:min-h-12 max-md:min-h-12 data-[focused]:bg-inset data-[hovered]:bg-inset data-[selected]:bg-primary-soft data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50';
 
 const triggerRow = cn(controlStyles, 'flex h-11 cursor-pointer items-center justify-between gap-2 px-3 text-left text-[.9375rem] font-medium max-md:h-12 max-md:text-base');
 
 /** A filter chip in a toolbar: the label is for screen readers only, beside other chips. */
-export const chipRow = 'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 text-[.8125rem] font-bold text-ink outline-hidden hover:bg-inset focus-visible:outline-2 focus-visible:outline-[var(--focus)] pointer-coarse:h-11';
+export const chipRow = 'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 text-[.8125rem] font-bold text-ink outline-hidden hover:bg-inset focus-visible:outline-2 focus-visible:outline-[var(--focus)] pointer-coarse:h-11 max-md:h-11';
 
 const Option: React.FC<{ option: PickerOption; multi?: boolean }> = ({ option, multi }) => (
   <ListBoxItem
@@ -104,7 +104,73 @@ function renderOptions(options: PickerOption[], multi?: boolean) {
   ));
 }
 
-/** Picks one value from a short list. A bottom sheet on phones. */
+/** Stable searchable picker list used both inside pushed sheet views and standalone mobile sheets so typing never loses focus. */
+const ComboboxSheetView: React.FC<{
+  name: string;
+  options: PickerOption[];
+  value: string | null;
+  placeholder: string;
+  onCreate?: (text: string) => void;
+  onPick: (key: Key) => void;
+  onEmptyDismiss: () => void;
+}> = ({ name, options, value, placeholder, onCreate, onPick, onEmptyDismiss }) => {
+  const { contains } = useFilter({ sensitivity: 'base' });
+  const [query, setQuery] = useState('');
+
+  const visible = useMemo(
+    () =>
+      options.filter(
+        option =>
+          contains(option.label, query) ||
+          (option.description && contains(option.description, query)) ||
+          (option.group && contains(option.group, query)),
+      ),
+    [contains, options, query],
+  );
+  const canCreate = !!onCreate && !!query.trim() && !options.some(option => option.label.toLowerCase() === query.trim().toLowerCase());
+
+  return (
+    <>
+      <input
+        autoFocus
+        type="search"
+        inputMode="search"
+        enterKeyHint="search"
+        aria-label={`Search ${name}`}
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        placeholder={placeholder}
+        className={cn(controlStyles, 'mb-2 h-12 px-3 text-base [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden')}
+      />
+      <ListBox
+        aria-label={name}
+        selectionMode="single"
+        selectedKeys={value ? [value] : []}
+        onSelectionChange={keys => {
+          const id = keys === 'all' ? null : [...keys][0];
+          if (id != null) {
+            if (id === '__create') onCreate?.(query.trim());
+            else onPick(id);
+          } else {
+            onEmptyDismiss();
+          }
+        }}
+        renderEmptyState={() => <p className="type-body px-2.5 py-3 text-muted">Nothing matches “{query}”.</p>}
+        className="outline-hidden"
+      >
+        {canCreate && (
+          <ListBoxItem id="__create" textValue={query} className={optionRow}>
+            <Icon name="add" size={20} className="shrink-0 text-primary" />
+            <span className="type-body truncate">Create “{query.trim()}”</span>
+          </ListBoxItem>
+        )}
+        {renderOptions(visible)}
+      </ListBox>
+    </>
+  );
+};
+
+/** Picks one value from a short list. A bottom sheet on phones (or pushed in-place inside an existing sheet). */
 export const Select: React.FC<FieldProps & {
   options: PickerOption[];
   value: string | null;
@@ -115,6 +181,7 @@ export const Select: React.FC<FieldProps & {
   variant?: 'field' | 'chip';
 }> = ({ label, help, error, autofill, className, options, value, onChange, placeholder = 'Choose', isDisabled, variant = 'field' }) => {
   const isPhone = useIsMobile();
+  const sheetNav = useSheetNav();
   const [isOpen, setOpen] = useState(false);
 
   const name = typeof label === 'string' ? label : placeholder;
@@ -122,6 +189,30 @@ export const Select: React.FC<FieldProps & {
   const shell = (trigger: React.ReactNode) => isChip
     ? <><AriaLabel className="sr-only">{label}</AriaLabel>{trigger}</>
     : <FieldShell label={label} help={help} error={error} autofill={autofill}>{trigger}</FieldShell>;
+
+  useEffect(() => {
+    if (!isPhone || !sheetNav?.isInsideSheet || !isOpen) return;
+    sheetNav.push({
+      title: name,
+      onPop: () => setOpen(false),
+      content: (
+        <ListBox
+          aria-label={name}
+          selectionMode="single"
+          selectedKeys={value ? [value] : []}
+          onSelectionChange={keys => {
+            const id = keys === 'all' ? null : [...keys][0];
+            if (id != null) onChange(String(id));
+            setOpen(false);
+            sheetNav.pop();
+          }}
+          className="outline-hidden"
+        >
+          {renderOptions(options)}
+        </ListBox>
+      ),
+    });
+  }, [isPhone, sheetNav, isOpen, name, options, value, onChange]);
 
   // React Aria's Select reads its items from a popover, so the phone's sheet drives its own list.
   if (isPhone) {
@@ -136,21 +227,23 @@ export const Select: React.FC<FieldProps & {
             </AriaButton>
           )}
         </AriaSelect>
-        <BottomSheet isOpen={isOpen} onClose={() => setOpen(false)} title={name}>
-          <ListBox
-            aria-label={name}
-            selectionMode="single"
-            selectedKeys={value ? [value] : []}
-            onSelectionChange={keys => {
-              const id = keys === 'all' ? null : [...keys][0];
-              if (id != null) onChange(String(id));
-              setOpen(false);
-            }}
-            className="outline-hidden"
-          >
-            {renderOptions(options)}
-          </ListBox>
-        </BottomSheet>
+        {!sheetNav?.isInsideSheet && (
+          <BottomSheet isOpen={isOpen} onClose={() => setOpen(false)} title={name}>
+            <ListBox
+              aria-label={name}
+              selectionMode="single"
+              selectedKeys={value ? [value] : []}
+              onSelectionChange={keys => {
+                const id = keys === 'all' ? null : [...keys][0];
+                if (id != null) onChange(String(id));
+                setOpen(false);
+              }}
+              className="outline-hidden"
+            >
+              {renderOptions(options)}
+            </ListBox>
+          </BottomSheet>
+        )}
       </div>
     );
   }
@@ -195,6 +288,7 @@ export const Combobox: React.FC<FieldProps & {
   isDisabled?: boolean;
 }> = ({ label, help, error, autofill, className, options, value, onChange, onCreate, placeholder = 'Search', isDisabled }) => {
   const isPhone = useIsMobile();
+  const sheetNav = useSheetNav();
   const { contains } = useFilter({ sensitivity: 'base' });
   const [query, setQuery] = useState('');
   const [isOpen, setOpen] = useState(false);
@@ -228,6 +322,25 @@ export const Combobox: React.FC<FieldProps & {
       isSelectingRef.current = false;
     }, 150);
   };
+
+  useEffect(() => {
+    if (!isPhone || !sheetNav?.isInsideSheet || !isOpen) return;
+    sheetNav.push({
+      title: name,
+      onPop: () => setOpen(false),
+      content: (
+        <ComboboxSheetView
+          name={name}
+          options={options}
+          value={value}
+          placeholder={placeholder}
+          onCreate={onCreate ? text => { onCreate(text); setOpen(false); sheetNav.pop(); } : undefined}
+          onPick={id => { onChange(String(id)); setOpen(false); sheetNav.pop(); }}
+          onEmptyDismiss={() => { setOpen(false); sheetNav.pop(); }}
+        />
+      ),
+    });
+  }, [isPhone, sheetNav, isOpen, name, options, value, placeholder, onCreate, onChange]);
 
   const handleInputChange = (text: string) => {
     if (isSelectingRef.current) return;
@@ -263,32 +376,19 @@ export const Combobox: React.FC<FieldProps & {
             </AriaButton>
           </FieldShell>
         </AriaSelect>
-        <BottomSheet isOpen={isOpen} onClose={() => { setOpen(false); setQuery(''); }} title={name} height="full">
-          <input
-            autoFocus
-            type="search"
-            aria-label={`Search ${name}`}
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            placeholder={placeholder}
-            className={cn(controlStyles, 'mb-2 h-12 px-3 text-base')}
-          />
-          <ListBox
-            aria-label={name}
-            selectionMode="single"
-            selectedKeys={value ? [value] : []}
-            onSelectionChange={keys => {
-              const id = keys === 'all' ? null : [...keys][0];
-              if (id != null) pick(id);
-              else { setOpen(false); setQuery(''); }
-            }}
-            renderEmptyState={empty}
-            className="outline-hidden"
-          >
-            {createRow}
-            {renderOptions(visible)}
-          </ListBox>
-        </BottomSheet>
+        {!sheetNav?.isInsideSheet && (
+          <BottomSheet isOpen={isOpen} onClose={() => { setOpen(false); setQuery(''); }} title={name} height="full">
+            <ComboboxSheetView
+              name={name}
+              options={options}
+              value={value}
+              placeholder={placeholder}
+              onCreate={onCreate ? text => { onCreate(text); setOpen(false); } : undefined}
+              onPick={id => { onChange(String(id)); setOpen(false); }}
+              onEmptyDismiss={() => setOpen(false)}
+            />
+          </BottomSheet>
+        )}
       </div>
     );
   }
@@ -350,6 +450,7 @@ export const MultiSelect: React.FC<FieldProps & {
   isDisabled?: boolean;
 }> = ({ label, help, error, className, options, value, onChange, placeholder = 'All', isDisabled }) => {
   const isPhone = useIsMobile();
+  const sheetNav = useSheetNav();
   const [isOpen, setOpen] = useState(false);
   const [draft, setDraft] = useState<string[]>(value);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -374,6 +475,20 @@ export const MultiSelect: React.FC<FieldProps & {
     </ListBox>
   );
 
+  useEffect(() => {
+    if (!isPhone || !sheetNav?.isInsideSheet || !isOpen) return;
+    sheetNav.update({
+      title: name,
+      onPop: () => setOpen(false),
+      content: list,
+      footer: (
+        <Button block size="lg" onPress={() => { onChange(draft); setOpen(false); sheetNav.pop(); }}>
+          Apply
+        </Button>
+      ),
+    });
+  }, [isPhone, sheetNav, isOpen, name, draft, options, onChange]);
+
   return (
     <div className={className}>
       <AriaSelect isOpen={false} isDisabled={isDisabled} isInvalid={!!error} onOpenChange={() => undefined}>
@@ -390,14 +505,16 @@ export const MultiSelect: React.FC<FieldProps & {
         </FieldShell>
       </AriaSelect>
       {isPhone ? (
-        <BottomSheet
-          isOpen={isOpen}
-          onClose={() => setOpen(false)}
-          title={name}
-          footer={<Button block size="lg" onPress={() => { onChange(draft); setOpen(false); }}>Apply</Button>}
-        >
-          {list}
-        </BottomSheet>
+        !sheetNav?.isInsideSheet && (
+          <BottomSheet
+            isOpen={isOpen}
+            onClose={() => setOpen(false)}
+            title={name}
+            footer={<Button block size="lg" onPress={() => { onChange(draft); setOpen(false); }}>Apply</Button>}
+          >
+            {list}
+          </BottomSheet>
+        )
       ) : (
         <AriaPopover triggerRef={triggerRef} isOpen={isOpen} onOpenChange={setOpen} offset={6} className={cn(popoverStyles, 'w-(--trigger-width)')}>
           <AriaDialog aria-label={name} className="outline-hidden">{list}</AriaDialog>

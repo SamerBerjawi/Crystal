@@ -175,7 +175,7 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
   useEffect(() => { fonts.forEach(font => ensureFontLoaded(font.id)); }, [fonts]);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 max-md:space-y-5">
       <SettingsSubpageHeader title="Preferences" setCurrentPage={setCurrentPage} />
 
       <SettingsGroup id="preferences-appearance" title="Appearance" description="How Crystal looks.">

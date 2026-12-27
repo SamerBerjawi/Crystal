@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button as AriaButton } from 'react-aria-components';
-import { motion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { CrystalLogo } from '../../constants';
 import { APP_VERSION } from '../../version';
 import type { Page, Theme, User } from '../../types';
-import { HUBS, MAIN_HUBS, PARENT_TAB_PAGE, PHONE_BAR_HUBS, SETTINGS_HUB, hubForPage } from '../../utils/navigation';
+import { HUBS, MAIN_HUBS, PARENT_TAB_PAGE, PHONE_BAR_HUBS, SETTINGS_HUB, hubForPage, mobileTabsForHub } from '../../utils/navigation';
 import { setUrlTab, useUrlTab } from '../../hooks/useUrlTab';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useIsDark } from '../../hooks/useIsDark';
@@ -29,7 +29,7 @@ import { Spinner } from './States';
 import { Dock, DockIcon, DockSeparator } from './dock';
 import { SwitchButton } from './switch-button';
 import { Menu } from './Menu';
-import { BottomSheet, SheetRow } from './Overlays';
+import { haptics } from '../../utils/haptics';
 import { cn } from '../../lib/utils';
 
 const HIGHLIGHT = { type: 'spring', stiffness: 420, damping: 38 } as const;
@@ -52,6 +52,24 @@ export interface ShellProps {
   onLock?: () => void;
   notifications: React.ReactNode;
   syncStatus?: 'saved' | 'saving' | 'unsaved';
+  /** Phone: true once main content has scrolled past the top title threshold. */
+  isScrolled?: boolean;
+  /** Phone: native navigation-bar back button for pushed detail views. */
+  mobileBack?: { label: string; title: string; onBack: () => void } | null;
+  /** Phone: whether the full-screen Browse tab is currently open. */
+  isBrowseOpen?: boolean;
+  /** Phone: open the full-screen Browse tab. */
+  onOpenBrowse?: () => void;
+  /** Phone: close the full-screen Browse tab. */
+  onCloseBrowse?: () => void;
+  /** Phone: whether the floating thumb-zone quick-add button should be visible. */
+  showMobileFab?: boolean;
+  /** Phone: compacts the floating quick-add button while scrolling down. */
+  isFabCompact?: boolean;
+  /** Phone: scrolls the active page back to top when re-tapping the active bottom tab. */
+  onReselectActiveTab?: () => void;
+  /** Phone: handles bottom-tab selection with per-tab route preservation and tap-active-to-pop-or-scroll-top. */
+  onSelectMobileTab?: (hubId: string, rootPage: Page) => void;
 }
 
 /** Keyboard users jump past the navigation straight to the page. */
@@ -374,7 +392,7 @@ export const TopPills: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage
               <button
                 ref={isActive ? activeRef : undefined}
                 type="button"
-                onClick={() => { setCurrentPage(tab.page, tab.tab ?? null); setUrlTab(tab.tab ?? null); }}
+                onClick={() => { haptics.selection(); setCurrentPage(tab.page, tab.tab ?? null); setUrlTab(tab.tab ?? null); }}
                 aria-current={isActive ? 'page' : undefined}
                 className={cn(
                   'relative flex h-[38px] cursor-pointer items-center whitespace-nowrap rounded-full px-3 text-[.8125rem] font-bold transition-colors duration-[var(--duration-base)] pointer-coarse:h-11 lg:px-[15px] lg:text-sm',
@@ -407,6 +425,82 @@ export const TopPills: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage
   );
 };
 
+
+/** Phone: left-edge swipe-right gesture with live scrub offset to navigate back on pushed views. */
+export const useEdgeSwipeBack = (onBack?: (() => void) | null) => {
+  const start = useRef<{ x: number; y: number; t: number; active: boolean; locked: boolean; didHaptic: boolean } | null>(null);
+  const [state, setState] = useState({ swipeProgress: 0, dragX: 0, isDragging: false });
+
+  const reset = () => {
+    start.current = null;
+    setState(prev => (prev.dragX === 0 && !prev.isDragging && prev.swipeProgress === 0 ? prev : { swipeProgress: 0, dragX: 0, isDragging: false }));
+  };
+
+  return {
+    swipeProgress: state.swipeProgress,
+    dragX: state.dragX,
+    isDragging: state.isDragging,
+    handlers: {
+      onTouchStart: (e: React.TouchEvent) => {
+        if (!onBack || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        if (touch.clientX > 28) return;
+        const el = e.target instanceof Element ? e.target : null;
+        if (el?.closest('[role="dialog"], [data-no-swipe]')) return;
+        start.current = { x: touch.clientX, y: touch.clientY, t: performance.now(), active: true, locked: false, didHaptic: false };
+      },
+      onTouchMove: (e: React.TouchEvent) => {
+        const s0 = start.current;
+        if (!s0 || !s0.active || !onBack) return;
+        if (e.touches.length !== 1) {
+          reset();
+          return;
+        }
+        const touch = e.touches[0];
+        const dx = touch.clientX - s0.x;
+        const dy = touch.clientY - s0.y;
+        if (!s0.locked) {
+          if (dx <= 0 || (Math.abs(dy) > 12 && Math.abs(dy) * 1.4 > dx)) {
+            if (Math.abs(dy) > 24 && Math.abs(dy) > Math.abs(dx)) reset();
+            return;
+          }
+          if (dx > 10 && dx > Math.abs(dy) * 1.4) {
+            s0.locked = true;
+          } else {
+            return;
+          }
+        }
+        const maxDrag = typeof window !== 'undefined' ? Math.round(window.innerWidth * 0.85) : 320;
+        const clampedX = Math.max(0, Math.min(dx, maxDrag));
+        if (clampedX >= 72 && !s0.didHaptic) {
+          s0.didHaptic = true;
+          haptics.impact('light');
+        }
+        setState({
+          swipeProgress: Math.min(1, clampedX / 110),
+          dragX: clampedX,
+          isDragging: true,
+        });
+      },
+      onTouchEnd: (e: React.TouchEvent) => {
+        const s0 = start.current;
+        if (!s0 || !s0.active || !onBack) {
+          reset();
+          return;
+        }
+        const touch = e.changedTouches[0];
+        const dx = touch.clientX - s0.x;
+        const dy = touch.clientY - s0.y;
+        const dt = Math.max(1, performance.now() - s0.t);
+        const velocity = dx / dt;
+        const shouldBack = s0.locked && dx > 0 && dx > Math.abs(dy) * 1.2 && (dx >= 72 || (dx >= 40 && velocity > 0.45));
+        reset();
+        if (shouldBack) onBack();
+      },
+      onTouchCancel: reset,
+    },
+  };
+};
 
 /** True when a swipe starting on this element belongs to something else: a scrolling strip, field, chart or dialog. */
 const ownsHorizontalSwipe = (start: EventTarget | null): boolean => {
@@ -682,7 +776,7 @@ export const ToolRail: React.FC<ShellProps> = ({
   );
 };
 
-/** Logo, Search, notifications and Create. Phones. */
+/** Logo, Search, notifications and Create. Phones. (Legacy export kept for compatibility.) */
 export const PhoneTopBar: React.FC<ShellProps> = ({ setCurrentPage, onSearch, onCreate, notifications }) => (
   <div className="flex h-14 items-center justify-between gap-2 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))]">
     <button type="button" onClick={() => { setCurrentPage('Dashboard', null); setUrlTab(null); }} aria-label="Crystal, go to Home" className="flex min-h-11 cursor-pointer items-center">
@@ -695,6 +789,202 @@ export const PhoneTopBar: React.FC<ShellProps> = ({ setCurrentPage, onSearch, on
     </div>
   </div>
 );
+
+const MOBILE_PAGE_TITLES: Partial<Record<Page, string>> = {
+  Dashboard: 'Home',
+  Forecasting: 'Forecast',
+  'Schedule & Bills': 'Calendar',
+  'Personal Info': 'Profile',
+  Integrations: 'Connections',
+  'Data Management': 'Data',
+  'Quotes & Invoices': 'Invoices',
+  'Weekly Recap': 'Recaps',
+  'Debt Payoff': 'Debt payoff',
+  'Tax Pack': 'Tax pack',
+  EnableBankingCallback: 'Connecting bank',
+};
+
+export const mobileTitleForPage = (page: Page): string => MOBILE_PAGE_TITLES[page] ?? page;
+
+/**
+ * Compact 44px iOS-style navigation bar for phones (<768px).
+ * - Root screens: transparent at rest with collapsing centered title on scroll, no website logo.
+ * - Detail screens: translucent bar with native `< Parent` back button and centered title.
+ * - `+` quick add now lives in `MobileQuickAddFab` in the thumb zone.
+ */
+export const MobileNavBar: React.FC<ShellProps> = ({
+  currentPage,
+  onSearch,
+  onOpenAssistant,
+  notifications,
+  syncStatus,
+  isScrolled = false,
+  mobileBack = null,
+  isBrowseOpen = false,
+}) => {
+  const showTitle = Boolean(mobileBack) || isScrolled;
+  const centerTitle = isBrowseOpen ? 'Browse' : mobileBack ? mobileBack.title : mobileTitleForPage(currentPage);
+
+  return (
+    <div
+      className={cn(
+        'relative flex min-h-[var(--mobile-nav-h,44px)] items-center justify-between gap-1 py-0.5 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] transition-colors duration-[var(--duration-fast)]',
+        !showTitle && 'border-b border-transparent'
+      )}
+    >
+      {/* Leading slot: back button on pushed detail screens, compact sync indicator on root */}
+      <div className="relative z-10 flex shrink-0 items-center justify-start">
+        {mobileBack ? (
+          <button
+            type="button"
+            onClick={mobileBack.onBack}
+            aria-label={`Back to ${mobileBack.label}`}
+            className="touch-feedback -ml-1 inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full px-1.5 text-[0.9375rem] font-semibold text-primary outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          >
+            <Icon name="chevron_left" size={22} className="shrink-0" />
+            <span className="max-w-[112px] truncate">{mobileBack.label}</span>
+          </button>
+        ) : syncStatus && syncStatus !== 'saved' ? (
+          <span
+            role="status"
+            aria-live="polite"
+            className="ml-2 inline-flex items-center gap-1.5 rounded-full bg-inset px-2 py-0.5 text-[0.6875rem] font-semibold text-muted"
+          >
+            {syncStatus === 'saving' ? (
+              <>
+                <Spinner className="size-3" />
+                <span>Saving</span>
+              </>
+            ) : (
+              <>
+                <span className="size-1.5 rounded-full bg-amber" aria-hidden="true" />
+                <span>Unsaved</span>
+              </>
+            )}
+          </span>
+        ) : null}
+      </div>
+
+      {/* Center slot: exact viewport-centered iOS navigation title */}
+      <div
+        className={cn(
+          'pointer-events-none absolute inset-x-0 flex items-center justify-center',
+          mobileBack ? 'px-[104px]' : 'px-[132px]'
+        )}
+      >
+        <span
+          aria-hidden={!showTitle}
+          style={
+            mobileBack
+              ? { opacity: 1, transform: 'translate3d(0, 0, 0)' }
+              : {
+                  opacity: 'var(--mobile-nav-progress, 0)',
+                  transform: 'translate3d(0, calc((1 - var(--mobile-nav-progress, 0)) * 5px), 0)',
+                }
+          }
+          className="max-w-full truncate text-[1.0625rem] font-bold tracking-[-0.015em] text-ink motion-reduce:transform-none"
+        >
+          {centerTitle}
+        </span>
+      </div>
+
+      {/* Trailing slot: contextual 44x44 actions */}
+      <div className="relative z-10 flex shrink-0 items-center justify-end gap-0.5">
+        <IconButton icon="search-01" label="Search" iconSize={20} className="max-md:size-11" onPress={onSearch} />
+        {onOpenAssistant && !mobileBack && !isBrowseOpen && (
+          <IconButton icon="sparkles" label="Ask Crystal" iconSize={20} className="max-md:size-11" onPress={onOpenAssistant} />
+        )}
+        {notifications}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Mobile hub sub-navigation rendered inside `<main>` so it scrolls naturally with content
+ * instead of locking 58px of permanent chrome above the viewport. Hidden on detail views.
+ */
+export const MobileSubNav: React.FC<Pick<ShellProps, 'currentPage' | 'setCurrentPage'>> = ({ currentPage, setCurrentPage }) => {
+  const prefersReduced = useReducedMotion();
+  const hub = hubForPage(currentPage);
+  const tabs = mobileTabsForHub(hub);
+  const activeRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const urlTab = useUrlTab();
+  const [hasOverflow, setHasOverflow] = useState(false);
+
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [currentPage, urlTab]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const update = () => setHasOverflow(el.scrollWidth > el.clientWidth + 2);
+    update();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [hub.id, tabs.length]);
+
+  if (!tabs.length || currentPage === 'AccountDetail' || currentPage === 'HoldingDetail') return null;
+
+  const hasDirectPage = tabs.some(t => t.page === currentPage);
+  const effectivePage: Page = hasDirectPage ? currentPage : (PARENT_TAB_PAGE[currentPage] ?? currentPage);
+  const exactMatch = tabs.some(t => t.page === effectivePage && (t.tab ?? null) === urlTab);
+
+  return (
+    <nav aria-label={`${hub.label} pages`} className="relative mb-3 max-w-full overflow-hidden">
+      <ul
+        ref={listRef}
+        className={cn(
+          'no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-[22px] surface-card p-1',
+          hasOverflow && 'mobile-scroll-fade-x pr-5'
+        )}
+      >
+        {tabs.map(tab => {
+          const isActive = tab.page === effectivePage && (exactMatch ? (tab.tab ?? null) === urlTab : !tab.tab);
+          return (
+            <li key={tab.label} className="shrink-0">
+              <button
+                ref={isActive ? activeRef : undefined}
+                type="button"
+                onClick={() => { haptics.selection(); setCurrentPage(tab.page, tab.tab ?? null); setUrlTab(tab.tab ?? null); }}
+                aria-current={isActive ? 'page' : undefined}
+                className={cn(
+                  'relative flex min-h-11 cursor-pointer items-center whitespace-nowrap rounded-full px-3.5 py-2 text-[.8125rem] font-bold transition-colors duration-[var(--duration-base)]',
+                  isActive ? 'text-on-pill' : 'text-ink hover:bg-inset'
+                )}
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId={`mobile-page-pill-${hub.id}`}
+                    transition={prefersReduced ? { duration: 0 } : HIGHLIGHT}
+                    className="absolute inset-0 rounded-full bg-pill"
+                  />
+                )}
+                <span className="relative flex items-center gap-1.5">
+                  {tab.icon && (
+                    <Icon
+                      name={tab.icon}
+                      size={15}
+                      className={cn('shrink-0 transition-opacity', isActive ? 'text-on-pill' : 'text-muted')}
+                    />
+                  )}
+                  <span>{tab.label}</span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+  );
+};
 
 /** True while the on-screen keyboard covers the page, so the bar can step aside (D-070). */
 const useKeyboardOpen = () => {
@@ -710,63 +1000,118 @@ const useKeyboardOpen = () => {
   return isOpen;
 };
 
-const barItem = 'relative flex h-[58px] min-w-11 flex-1 cursor-pointer flex-col items-center justify-center gap-[3px] rounded-[20px] text-xs font-bold text-ink';
+const MOBILE_TABS: ({ id: string; label: string; icon: string; page: Page; isBrowse: false } | { id: 'browse'; label: string; icon: string; isBrowse: true })[] = [
+  { id: 'overview', label: 'Home', icon: 'home-02', page: 'Dashboard', isBrowse: false },
+  { id: 'accounts', label: 'Accounts', icon: 'layers-01', page: 'Accounts', isBrowse: false },
+  { id: 'transactions', label: 'Activity', icon: 'arrow-data-transfer-horizontal', page: 'Transactions', isBrowse: false },
+  { id: 'planning', label: 'Plan', icon: 'compass-01', page: 'Forecasting', isBrowse: false },
+  { id: 'browse', label: 'Browse', icon: 'grid_view', isBrowse: true },
+];
 
-/** Home, Accounts, Transactions, Planning and More, in glass, always labelled (D-054). */
-export const PhoneBar: React.FC<ShellProps> = props => {
-  const { currentPage, setCurrentPage, theme, setTheme, isPrivacyMode, togglePrivacyMode, isSyncing, onSync, onLogout, onLock, user } = props;
-  const [isMoreOpen, setMoreOpen] = useState(false);
+/**
+ * 5-tab floating glass mobile bar: Home | Accounts | Activity | Plan | Browse.
+ * Replaces the old overflow More sheet with a full-screen Browse tab (`MobileBrowseView`).
+ */
+export const MobileTabBar: React.FC<ShellProps> = ({
+  currentPage,
+  setCurrentPage,
+  isBrowseOpen = false,
+  onOpenBrowse,
+  onCloseBrowse,
+  onReselectActiveTab,
+  onSelectMobileTab,
+}) => {
+  const prefersReduced = useReducedMotion();
   const isKeyboardOpen = useKeyboardOpen();
   const activeHub = hubForPage(currentPage);
-  const barHubs = HUBS.filter(hub => PHONE_BAR_HUBS.includes(hub.id));
-  const moreHubs = HUBS.filter(hub => !PHONE_BAR_HUBS.includes(hub.id));
-  const isMoreActive = moreHubs.includes(activeHub);
-  const isDark = useIsDark();
+  const isBrowseActive = isBrowseOpen || !PHONE_BAR_HUBS.includes(activeHub.id);
 
-  const go = (page: Page) => {
-    setCurrentPage(page, null);
-    setUrlTab(null);
-    setMoreOpen(false);
-  };
+  if (isKeyboardOpen) return null;
 
   return (
-    <>
-      {!isKeyboardOpen && (
-        <nav aria-label="Main" className="glass-float fixed left-[max(0.75rem,env(safe-area-inset-left,0px))] right-[max(0.75rem,env(safe-area-inset-right,0px))] bottom-[calc(8px+env(safe-area-inset-bottom,0px))] z-[var(--z-bar)] flex gap-0.5 rounded-[var(--radius-2xl)] p-[7px]">
-          {barHubs.map(hub => {
-            const isActive = hub.id === activeHub.id;
-            return (
-              <button key={hub.id} type="button" onClick={() => go(hub.home)} aria-current={isActive ? 'page' : undefined} className={barItem}>
-                {isActive && <motion.span layoutId="bar-pill" transition={HIGHLIGHT} className="absolute inset-0 rounded-[20px] bg-primary-soft" />}
-                <Icon name={hub.icon} size={24} weight={isActive ? 'bold' : 'regular'} className="relative" />
-                <span className="relative whitespace-nowrap px-1">{hub.label}</span>
-              </button>
-            );
-          })}
-          <button type="button" onClick={() => setMoreOpen(true)} aria-haspopup="dialog" aria-expanded={isMoreOpen} aria-current={isMoreActive ? 'page' : undefined} className={barItem}>
-            {isMoreActive && <motion.span layoutId="bar-pill" transition={HIGHLIGHT} className="absolute inset-0 rounded-[20px] bg-primary-soft" />}
-            <Icon name="more_horiz" size={24} weight={isMoreActive ? 'bold' : 'regular'} className="relative" />
-            <span className="relative">More</span>
-          </button>
-        </nav>
-      )}
+    <nav
+      aria-label="Main"
+      className="glass-float fixed bottom-[calc(8px+env(safe-area-inset-bottom,0px))] left-[max(0.75rem,env(safe-area-inset-left,0px))] right-[max(0.75rem,env(safe-area-inset-right,0px))] z-[var(--z-bar)] flex items-center gap-0.5 rounded-[var(--radius-2xl)] p-1.5"
+    >
+      {MOBILE_TABS.map(tab => {
+        const isActive = tab.isBrowse
+          ? isBrowseActive
+          : !isBrowseOpen && activeHub.id === tab.id;
 
-      <BottomSheet isOpen={isMoreOpen} onClose={() => setMoreOpen(false)} title="More" height="content">
-        <div className="-mx-1 flex flex-col">
-          {moreHubs.map(hub => (
-            <SheetRow key={hub.id} icon={hub.icon} label={hub.label} isCurrent={hub.id === activeHub.id} onPress={() => go(hub.home)} />
-          ))}
-          <div className="mx-3 my-1.5 border-t border-line" />
-          <SheetRow icon="sync_banks" label={isSyncing ? 'Syncing banks' : 'Sync banks'} onPress={onSync} />
-          <SheetRow icon={isPrivacyMode ? 'visibility' : 'visibility_off'} label={isPrivacyMode ? 'Show amounts' : 'Hide amounts'} onPress={togglePrivacyMode} />
-          <SheetRow icon={isDark ? 'light_mode' : 'dark_mode'} label={isDark ? 'Use light theme' : 'Use dark theme'} onPress={() => setTheme(isDark ? 'light' : 'dark')} />
-          <div className="mx-3 my-1.5 border-t border-line" />
-          <SheetRow icon="person" label={`${user.firstName} ${user.lastName}`} isCurrent={currentPage === 'Personal Info'} onPress={() => go('Personal Info')} />
-          {onLock && <SheetRow icon="lock" label="Lock Crystal" onPress={() => { setMoreOpen(false); onLock(); }} />}
-          <SheetRow icon="logout" label="Sign out" tone="danger" onPress={() => { setMoreOpen(false); onLogout(); }} />
-          <p className="type-caption px-3 pt-2 text-muted tabular-nums">{APP_VERSION}</p>
-        </div>
-      </BottomSheet>
-    </>
+        const handlePress = () => {
+          haptics.selection();
+          if (onSelectMobileTab) {
+            onSelectMobileTab(tab.id, 'page' in tab ? tab.page : currentPage);
+            return;
+          }
+          if (tab.isBrowse === true) {
+            if (isBrowseOpen) {
+              onReselectActiveTab?.();
+            } else {
+              onOpenBrowse?.();
+            }
+          } else {
+            const page = 'page' in tab ? tab.page : 'Dashboard';
+            if (isActive) {
+              onReselectActiveTab?.();
+            }
+            onCloseBrowse?.();
+            setCurrentPage(page, null);
+            setUrlTab(null);
+          }
+        };
+
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={handlePress}
+            aria-current={isActive ? 'page' : undefined}
+            className={cn(
+              'touch-feedback relative flex min-h-[54px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[20px] px-0.5 py-1 text-[0.65625rem] font-bold leading-tight tracking-[-0.01em] transition-colors',
+              isActive ? 'text-primary' : 'text-muted'
+            )}
+          >
+            {isActive && (
+              <motion.span
+                layoutId="bar-pill"
+                transition={prefersReduced ? { duration: 0 } : HIGHLIGHT}
+                className="absolute inset-0 rounded-[20px] bg-primary-soft"
+              />
+            )}
+            <Icon name={tab.icon} size={22} weight={isActive ? 'bold' : 'regular'} className="relative" />
+            <span className="relative max-w-full truncate">{tab.label}</span>
+          </button>
+        );
+      })}
+    </nav>
   );
 };
+
+/** Thumb-zone floating quick-add button for phones (<768px). */
+export const MobileQuickAddFab: React.FC<Pick<ShellProps, 'onCreate' | 'showMobileFab' | 'isFabCompact'>> = ({ onCreate, showMobileFab, isFabCompact = false }) => {
+  const isKeyboardOpen = useKeyboardOpen();
+  if (isKeyboardOpen || !showMobileFab) return null;
+
+  return (
+    <button
+      type="button"
+      data-compact={isFabCompact ? 'true' : 'false'}
+      onClick={() => {
+        haptics.impact('light');
+        onCreate();
+      }}
+      aria-label="Add transaction"
+      aria-haspopup="dialog"
+      className={cn(
+        'touch-feedback fixed bottom-[calc(80px+env(safe-area-inset-bottom,0px))] right-[max(1rem,env(safe-area-inset-right,0px))] z-[var(--z-bar)] flex cursor-pointer items-center justify-center rounded-full bg-pill text-on-pill shadow-md transition-[width,height,opacity,transform] duration-[var(--duration-base)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none',
+        isFabCompact ? 'size-11 opacity-85' : 'size-[52px] opacity-100'
+      )}
+    >
+      <Icon name="add-01" size={isFabCompact ? 20 : 24} />
+    </button>
+  );
+};
+
+/** Home, Accounts, Transactions, Planning and More, in glass, always labelled (Legacy alias). */
+export const PhoneBar: React.FC<ShellProps> = props => <MobileTabBar {...props} />;

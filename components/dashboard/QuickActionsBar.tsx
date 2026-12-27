@@ -46,7 +46,7 @@ const QuickActionsBar: React.FC<QuickActionsBarProps> = ({
           key={action.id}
           type="button"
           onClick={() => onTriggerAction(action.id)}
-          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 type-caption font-bold text-ink transition-colors hover:bg-inset pointer-coarse:min-h-11"
+          className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 type-caption font-bold text-ink transition-colors hover:bg-inset pointer-coarse:min-h-11 max-md:min-h-11"
         >
           <Icon name={action.icon} size={15} className="text-primary" />
           <span>{action.label}</span>

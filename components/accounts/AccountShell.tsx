@@ -68,11 +68,11 @@ const AccountShell: React.FC<AccountShellProps> = ({ account, context, value, va
   return (
     <div className="space-y-5 max-md:space-y-4">
       <header className="flex items-center gap-2">
-        <IconButton icon="ArrowLeft" label="Back to accounts" onPress={onBack} tooltipPlacement="bottom" />
+        <IconButton icon="ArrowLeft" label="Back to accounts" onPress={onBack} tooltipPlacement="bottom" className="max-md:hidden" />
         <AccountLogo account={account} />
         <div className="min-w-0 flex-1">
-          <h1 className="type-section-title truncate text-ink">{account.name}</h1>
-          <p className="type-caption truncate text-muted">{context}{account.status === 'closed' && account.closedOn ? ` · Closed ${formatShortDate(account.closedOn)}` : ''}</p>
+          <h1 className="type-section-title truncate text-ink max-md:sr-only">{account.name}</h1>
+          <p className="type-caption truncate text-muted max-md:text-[0.8125rem] max-md:font-medium">{context}{account.status === 'closed' && account.closedOn ? ` · Closed ${formatShortDate(account.closedOn)}` : ''}</p>
         </div>
         {siblings && (siblings.previous || siblings.next) && (
           <div className="flex shrink-0 gap-1 max-md:hidden">
@@ -85,7 +85,7 @@ const AccountShell: React.FC<AccountShellProps> = ({ account, context, value, va
             {actions.map(action => <Button key={action.id} variant="secondary" icon={action.icon} onPress={action.onPress}>{action.label}</Button>)}
           </div>
         )}
-        {actions.length > 0 && <div className="lg:hidden max-md:hidden"><Menu title="Account actions" trigger={<IconButton icon="more-horizontal" label="More actions" />} items={menuItems} /></div>}
+        {actions.length > 0 && <div className="lg:hidden"><Menu title="Account actions" trigger={<IconButton icon="more-horizontal" label="More actions" className="max-md:size-11" />} items={menuItems} /></div>}
         {mainAction && <Button icon={mainAction.icon} className="shrink-0 max-md:hidden" onPress={mainAction.onPress}>{mainAction.label}</Button>}
       </header>
 
@@ -114,10 +114,9 @@ const AccountShell: React.FC<AccountShellProps> = ({ account, context, value, va
         {heroAside && <div className="flex shrink-0 items-center justify-center md:w-[min(34%,320px)]">{heroAside}</div>}
       </section>
 
-      {(mainAction || actions.length > 0) && (
-        <div className="flex gap-2 md:hidden">
-          {mainAction && <Button icon={mainAction.icon} className="min-w-0 flex-1" onPress={mainAction.onPress}>{mainAction.label}</Button>}
-          {menuItems.length > 0 && <Menu title="Account actions" trigger={<IconButton icon="more-horizontal" label="More actions" />} items={menuItems} />}
+      {mainAction && (
+        <div className="flex md:hidden">
+          <Button icon={mainAction.icon} className="min-w-0 flex-1" onPress={mainAction.onPress}>{mainAction.label}</Button>
         </div>
       )}
 

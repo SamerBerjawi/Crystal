@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useMotionValue, useReducedMotion, animate } fr
 import { cn } from '../../lib/utils';
 import { currencySign } from '../../utils';
 import { parseAmount } from '../../utils/parseAmount';
+import KeyboardAccessoryBar, { dismissNumericInput } from '../mobile/KeyboardAccessoryBar';
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 const MAX_WHOLE_DIGITS = 9;
@@ -58,6 +59,7 @@ export const AmountPad: React.FC<AmountPadProps> = ({
   alwaysShowDecimals = true,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [isFocused, setIsFocused] = useState(false);
   const nextId = useRef(1);
   const make = (char: string): Char => ({ id: nextId.current++, char });
 
@@ -146,7 +148,11 @@ export const AmountPad: React.FC<AmountPadProps> = ({
             }
           }
         }}
-        onBlur={onBlur}
+        onFocus={() => setIsFocused(true)}
+        onBlur={() => {
+          setIsFocused(false);
+          onBlur?.();
+        }}
         onKeyDown={onKeyDown}
         aria-label={label}
         className="absolute inset-0 z-10 h-full w-full opacity-0 cursor-text"
@@ -189,6 +195,13 @@ export const AmountPad: React.FC<AmountPadProps> = ({
           </AnimatePresence>
         </motion.div>
       </div>
+      <KeyboardAccessoryBar
+        isOpen={isFocused}
+        label={label}
+        canClear={value.length > 0}
+        onClear={() => onChange('')}
+        onDone={() => dismissNumericInput(inputRef.current)}
+      />
     </div>
   );
 };

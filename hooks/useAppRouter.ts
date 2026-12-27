@@ -123,20 +123,35 @@ export function useAppRouter(isAuthenticated: boolean, isDataLoaded: boolean) {
     if (typeof window === 'undefined') return;
     if (!isAuthenticated || !isDataLoaded) return;
     const preloadRoutes = async () => {
-      const primaryLoaders = [
-        pageRegistry.Accounts.loader,
-        pageRegistry.Transactions.loader,
-        pageRegistry.Budget.loader,
-        pageRegistry['Schedule & Bills'].loader,
-        pageRegistry.Reports.loader,
-        pageRegistry.Forecasting.loader,
-        pageRegistry.Investments.loader,
-        pageRegistry.Subscriptions.loader,
-      ];
+      const isPhoneViewport = window.innerWidth < 768;
+      const primaryLoaders = isPhoneViewport
+        ? [
+            pageRegistry.Accounts.loader,
+            pageRegistry.Transactions.loader,
+            pageRegistry.Forecasting.loader,
+            () => import('../components/mobile/MobileBrowseView'),
+            pageRegistry.Dashboard.loader,
+            pageRegistry.Budget.loader,
+            pageRegistry.Goals.loader,
+            pageRegistry['Schedule & Bills'].loader,
+            pageRegistry.Subscriptions.loader,
+            pageRegistry.Investments.loader,
+            pageRegistry.Reports.loader,
+          ]
+        : [
+            pageRegistry.Accounts.loader,
+            pageRegistry.Transactions.loader,
+            pageRegistry.Budget.loader,
+            pageRegistry['Schedule & Bills'].loader,
+            pageRegistry.Reports.loader,
+            pageRegistry.Forecasting.loader,
+            pageRegistry.Investments.loader,
+            pageRegistry.Subscriptions.loader,
+          ];
       for (const loader of primaryLoaders) {
         try {
           await loader();
-          await new Promise(r => setTimeout(r, 120));
+          await new Promise(r => setTimeout(r, isPhoneViewport ? 100 : 120));
         } catch { /* ignore */ }
       }
     };

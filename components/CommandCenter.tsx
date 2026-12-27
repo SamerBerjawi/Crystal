@@ -1,8 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { Page, Account, Transaction } from '../types';
 import { HUBS } from '../utils/navigation';
 import { formatCurrency } from '../utils';
+import { useIsMobile } from '../hooks/useIsMobile';
 import Icon from './ui/Icon';
 import ActionSearchBar, { type CommandItem } from './ui/action-search-bar';
 
@@ -43,6 +44,22 @@ const CommandCenter: React.FC<CommandCenterProps> = ({
   onOpenSetupWizard,
   onOpenAssistant,
 }) => {
+  const isPhone = useIsMobile();
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) {
+      setQuery('');
+      return;
+    }
+    if (!isPhone) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isPhone, onClose]);
+
   const items: CommandItem[] = useMemo(() => {
     const list: CommandItem[] = [];
     const seenPages = new Set<string>();
@@ -268,6 +285,168 @@ const CommandCenter: React.FC<CommandCenterProps> = ({
       return;
     }
   };
+
+  const flatItems = useMemo(() => {
+    const out: CommandItem[] = [];
+    items.forEach(item => {
+      if (item.children?.length) {
+        item.children.forEach(child => {
+          out.push({
+            ...child,
+            label: `${item.label} · ${child.label}`,
+            group: item.group || child.group,
+            keywords: [...(item.keywords || []), ...(child.keywords || [])],
+          });
+        });
+      } else {
+        out.push(item);
+      }
+    });
+    return out;
+  }, [items]);
+
+  const mobileGrouped = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const groups = new Map<string, CommandItem[]>();
+    const add = (group: string, item: CommandItem) => {
+      const list = groups.get(group) ?? [];
+      list.push(item);
+      groups.set(group, list);
+    };
+
+    if (!needle) {
+      flatItems
+        .filter(item => ['action-new-tx', 'action-sync-banks', 'action-privacy', 'theme-light', 'theme-dark'].includes(item.id))
+        .forEach(item => add('Quick Actions', item));
+      flatItems.filter(item => item.id.startsWith('acc-')).slice(0, 6).forEach(item => add('Accounts', item));
+      flatItems.filter(item => item.id.startsWith('page-')).slice(0, 8).forEach(item => add('Pages', item));
+      return Array.from(groups.entries());
+    }
+
+    flatItems.forEach(item => {
+      const haystack = `${item.label} ${item.group || ''} ${(item.keywords || []).join(' ')}`.toLowerCase();
+      if (haystack.includes(needle)) {
+        add(item.group || 'Results', item);
+      }
+    });
+    return Array.from(groups.entries());
+  }, [flatItems, query]);
+
+  if (isPhone) {
+    if (!isOpen) return null;
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search Crystal"
+        onKeyDown={e => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        className="safe-top fixed inset-0 z-[var(--z-overlay)] flex flex-col bg-canvas"
+      >
+        <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+          <div className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full bg-inset px-3.5">
+            <Icon name="search-01" size={18} className="shrink-0 text-muted" />
+            <input
+              autoFocus
+              type="search"
+              inputMode="search"
+              enterKeyHint="search"
+              aria-label="Search Crystal"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="Search accounts, pages…"
+              className="min-w-0 flex-1 appearance-none bg-transparent text-base font-medium text-ink placeholder:text-muted outline-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setQuery('')}
+                className="-mr-2.5 flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted active:bg-surface"
+              >
+                <Icon name="cancel-01" size={16} />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="touch-feedback min-h-11 shrink-0 cursor-pointer px-2 text-[0.9375rem] font-semibold text-primary"
+          >
+            Cancel
+          </button>
+        </div>
+
+        <div className="scroll-touch min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pb-[calc(24px+env(safe-area-inset-bottom,0px))] pt-3">
+          {!query.trim() && onOpenAssistant && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenAssistant();
+              }}
+              className="touch-feedback flex min-h-[58px] w-full cursor-pointer items-center gap-3.5 rounded-[var(--radius-xl)] border border-primary/25 bg-primary-soft/65 px-4 py-2.5 text-left"
+            >
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary text-on-primary">
+                <Icon name="sparkles" size={18} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="type-body-strong block truncate text-ink">Ask Crystal</span>
+                <span className="type-caption block truncate text-muted">Ask a question about your finances</span>
+              </span>
+              <Icon name="chevron_right" size={18} className="shrink-0 text-primary" />
+            </button>
+          )}
+
+          {mobileGrouped.length === 0 ? (
+            <div className="surface-card rounded-[var(--radius-xl)] px-5 py-8 text-center">
+              <p className="type-body-strong text-ink">Nothing matched “{query.trim()}”</p>
+              <p className="type-caption mt-1 text-muted">Try an account name, page, merchant, or action.</p>
+              {onOpenAssistant && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAssistant();
+                  }}
+                  className="touch-feedback mt-4 inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full bg-pill px-5 text-sm font-bold text-on-pill"
+                >
+                  <Icon name="sparkles" size={16} />
+                  <span>Ask Crystal instead</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            mobileGrouped.map(([group, groupItems]) => (
+              <section key={group}>
+                <h2 className="type-caption mb-2 px-4 uppercase tracking-[0.06em] text-muted">{group}</h2>
+                <div className="surface-card divide-y divide-line overflow-hidden rounded-[var(--radius-xl)]">
+                  {groupItems.map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelect(item)}
+                      className="touch-feedback flex min-h-[52px] w-full cursor-pointer items-center gap-3.5 px-4 py-2 text-left transition-colors active:bg-inset"
+                    >
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-inset text-ink">
+                        {item.icon}
+                      </span>
+                      <span className="type-body-strong min-w-0 flex-1 truncate text-ink">{item.label}</span>
+                      <Icon name="chevron_right" size={18} className="shrink-0 text-muted" />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <>

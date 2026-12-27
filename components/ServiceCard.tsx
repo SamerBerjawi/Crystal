@@ -14,6 +14,8 @@ import { Menu, type MenuAction } from './ui/Menu';
 import { Amount } from './ui/Money';
 import Icon from './ui/Icon';
 import { cn } from '../lib/utils';
+import SwipeableRow from './SwipeableRow';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 const FREQUENCY_SUFFIX: Record<string, string> = {
   daily: '/day',
@@ -99,6 +101,7 @@ const ServiceCard: React.FC<ServiceCardProps> = ({
   actions,
   quickAction,
 }) => {
+  const isMobile = useIsMobile();
   const name = service.merchant || service.description;
   const { expenseCategories, incomeCategories } = useCategoryContext();
   const allCategories = useMemo(() => [...expenseCategories, ...incomeCategories], [expenseCategories, incomeCategories]);
@@ -128,7 +131,7 @@ const ServiceCard: React.FC<ServiceCardProps> = ({
     return { label: `Next ${shortDay(nextDate)}`, tone: 'neutral' as const, urgent: false };
   }, [nextDate, status]);
 
-  return (
+  const card = (
     <article
       className={cn(
         'surface-card relative flex h-full flex-col justify-between rounded-[var(--radius-xl)] p-5 transition-shadow hover:shadow-sm border border-line',
@@ -229,6 +232,39 @@ const ServiceCard: React.FC<ServiceCardProps> = ({
         )}
       </footer>
     </article>
+  );
+
+  if (!isMobile) return card;
+
+  return (
+    <SwipeableRow
+      allowFullSwipe={false}
+      className="rounded-[var(--radius-xl)]"
+      leftActions={[
+        {
+          icon: 'pencil-edit-02',
+          label: 'Edit',
+          bgClass: 'bg-primary',
+          colorClass: 'text-on-primary',
+          onAction: onEdit,
+        },
+      ]}
+      rightActions={
+        quickAction
+          ? [
+              {
+                icon: quickAction.icon,
+                label: quickAction.label,
+                bgClass: 'bg-inset',
+                colorClass: 'text-ink',
+                onAction: quickAction.onPress,
+              },
+            ]
+          : []
+      }
+    >
+      {card}
+    </SwipeableRow>
   );
 };
 

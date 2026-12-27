@@ -11,6 +11,7 @@ import type {
 } from "./chart-context";
 import { useScheduledTooltip } from "./use-scheduled-tooltip";
 import { normalizeYAxisId } from "./y-axis-scales";
+import { haptics } from "../../../utils/haptics";
 
 type ScaleTime = ReturnType<typeof scaleTime<number>>;
 type ScaleLinear = ReturnType<typeof scaleLinear<number>>;
@@ -54,6 +55,7 @@ interface ChartInteractionResult {
     onTouchStart?: (event: React.TouchEvent<SVGGElement>) => void;
     onTouchMove?: (event: React.TouchEvent<SVGGElement>) => void;
     onTouchEnd?: () => void;
+    onTouchCancel?: () => void;
   };
   interactionStyle: React.CSSProperties;
 }
@@ -111,6 +113,32 @@ export function useChartInteraction({
   const isDraggingRef = useRef(false);
   const dragStartXRef = useRef<number>(0);
   const lastHoveredXRef = useRef<number | null>(null);
+  const touchStateRef = useRef<{
+    startX: number;
+    startY: number;
+    mode: "pending" | "scrub" | "scroll";
+    lastIndex: number | null;
+    holdTimer: number | null;
+  }>({
+    startX: 0,
+    startY: 0,
+    mode: "pending",
+    lastIndex: null,
+    holdTimer: null,
+  });
+
+  const clearHoldTimer = useCallback(() => {
+    if (touchStateRef.current.holdTimer !== null) {
+      window.clearTimeout(touchStateRef.current.holdTimer);
+      touchStateRef.current.holdTimer = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearHoldTimer();
+    };
+  }, [clearHoldTimer]);
 
   const resolveTooltipFromX = useCallback(
     (pixelX: number): TooltipData | null => {
@@ -256,18 +284,37 @@ export function useChartInteraction({
   const handleTouchStart = useCallback(
     (event: React.TouchEvent<SVGGElement>) => {
       if (event.touches.length === 1) {
-        event.preventDefault();
+        const touch = event.touches[0];
         const chartX = getChartX(event, 0);
-        if (chartX === null) {
-          return;
-        }
-        lastHoveredXRef.current = chartX;
-        const tooltip = resolveTooltipFromX(chartX);
-        if (tooltip) {
-          scheduleTooltip(tooltip);
+        clearHoldTimer();
+        touchStateRef.current = {
+          startX: touch.clientX,
+          startY: touch.clientY,
+          mode: "pending",
+          lastIndex: null,
+          holdTimer: null,
+        };
+        if (chartX !== null) {
+          touchStateRef.current.holdTimer = window.setTimeout(() => {
+            if (touchStateRef.current.mode !== "pending") {
+              return;
+            }
+            touchStateRef.current.mode = "scrub";
+            touchStateRef.current.holdTimer = null;
+            haptics.impact("light");
+            lastHoveredXRef.current = chartX;
+            const tooltip = resolveTooltipFromX(chartX);
+            if (tooltip) {
+              touchStateRef.current.lastIndex = tooltip.index;
+              scheduleTooltip(tooltip);
+            }
+          }, 140);
         }
       } else if (event.touches.length === 2) {
-        event.preventDefault();
+        clearHoldTimer();
+        if (event.cancelable) {
+          event.preventDefault();
+        }
         resetTooltipDedupe();
         clearTooltip();
         const x0 = getChartX(event, 0);
@@ -287,6 +334,7 @@ export function useChartInteraction({
       }
     },
     [
+      clearHoldTimer,
       getChartX,
       resolveTooltipFromX,
       resolveIndexFromX,
@@ -299,7 +347,29 @@ export function useChartInteraction({
   const handleTouchMove = useCallback(
     (event: React.TouchEvent<SVGGElement>) => {
       if (event.touches.length === 1) {
-        event.preventDefault();
+        const state = touchStateRef.current;
+        if (state.mode === "scroll") {
+          return;
+        }
+        const touch = event.touches[0];
+        if (state.mode === "pending") {
+          const dx = Math.abs(touch.clientX - state.startX);
+          const dy = Math.abs(touch.clientY - state.startY);
+          if (dy > 10 && dy > dx * 1.15) {
+            clearHoldTimer();
+            state.mode = "scroll";
+            return;
+          }
+          if (dx > 8 && dx >= dy) {
+            clearHoldTimer();
+            state.mode = "scrub";
+          } else {
+            return;
+          }
+        }
+        if (event.cancelable) {
+          event.preventDefault();
+        }
         const chartX = getChartX(event, 0);
         if (chartX === null) {
           return;
@@ -308,9 +378,16 @@ export function useChartInteraction({
         const tooltip = resolveTooltipFromX(chartX);
         if (tooltip) {
           scheduleTooltip(tooltip);
+          if (tooltip.index !== state.lastIndex) {
+            state.lastIndex = tooltip.index;
+            haptics.selection();
+          }
         }
       } else if (event.touches.length === 2) {
-        event.preventDefault();
+        clearHoldTimer();
+        if (event.cancelable) {
+          event.preventDefault();
+        }
         const x0 = getChartX(event, 0);
         const x1 = getChartX(event, 1);
         if (x0 === null || x1 === null) {
@@ -327,13 +404,21 @@ export function useChartInteraction({
         });
       }
     },
-    [getChartX, resolveTooltipFromX, resolveIndexFromX, scheduleTooltip]
+    [clearHoldTimer, getChartX, resolveTooltipFromX, resolveIndexFromX, scheduleTooltip]
   );
 
   const handleTouchEnd = useCallback(() => {
+    clearHoldTimer();
+    touchStateRef.current = {
+      startX: 0,
+      startY: 0,
+      mode: "pending",
+      lastIndex: null,
+      holdTimer: null,
+    };
     clearTooltip();
     setSelection(null);
-  }, [clearTooltip]);
+  }, [clearHoldTimer, clearTooltip]);
 
   const clearSelection = useCallback(() => {
     setSelection(null);
@@ -361,12 +446,13 @@ export function useChartInteraction({
         onTouchStart: handleTouchStart,
         onTouchMove: handleTouchMove,
         onTouchEnd: handleTouchEnd,
+        onTouchCancel: handleTouchEnd,
       }
     : {};
 
   const interactionStyle: React.CSSProperties = {
     cursor: canInteract ? "crosshair" : "default",
-    touchAction: "none",
+    touchAction: "pan-y",
   };
 
   return {

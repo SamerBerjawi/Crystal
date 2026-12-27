@@ -27,14 +27,14 @@ const SignIn: React.FC<SignInProps> = ({ onSignIn, onNavigateToSignUp, onEnterDe
     <AuthCard
       title="Sign in"
       description="Pick up where you left off."
-      footer={<>No account yet? <TextLink onPress={onNavigateToSignUp}>Create one</TextLink></>}
+      footer={<>No account yet? <TextLink className="max-md:inline-flex max-md:min-h-11 max-md:items-center" onPress={onNavigateToSignUp}>Create one</TextLink></>}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && <Banner tone="error">{error}</Banner>}
-        <TextInput autoFocus label="Email" type="email" autoComplete="email" isRequired value={email} onChange={setEmail} />
-        <TextInput label="Password" type="password" autoComplete="current-password" isRequired value={password} onChange={setPassword} />
+        <TextInput autoFocus label="Email" type="email" autoComplete="email" enterKeyHint="next" isRequired value={email} onChange={setEmail} />
+        <TextInput label="Password" type="password" autoComplete="current-password" enterKeyHint="done" isRequired value={password} onChange={setPassword} />
         <div>
-          <TextLink className="type-caption" onPress={() => setShowResetHelp(shown => !shown)}>Forgot your password?</TextLink>
+          <TextLink className="type-caption max-md:inline-flex max-md:min-h-11 max-md:items-center" onPress={() => setShowResetHelp(shown => !shown)}>Forgot your password?</TextLink>
           {showResetHelp && <p role="note" className="type-caption mt-1 text-muted">Crystal doesn't send emails, so whoever runs this server resets passwords. Ask them to reset yours.</p>}
         </div>
         <Button type="submit" block isBusy={isLoading}>Sign in</Button>

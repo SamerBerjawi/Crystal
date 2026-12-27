@@ -1,22 +1,22 @@
 import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy, useRef, Component, ErrorInfo, startTransition } from 'react';
 import { Toaster, toast } from 'sonner';
-import { motion, AnimatePresence } from 'motion/react';
-import CommandCenter from './components/CommandCenter';
-import AskCrystalPanel from './components/AskCrystalPanel';
-import SyncedTransactionsDrawer from './components/SyncedTransactionsDrawer';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
+const CommandCenter = lazyWithRetry(() => import('./components/CommandCenter'));
+const AskCrystalPanel = lazyWithRetry(() => import('./components/AskCrystalPanel'));
+const SyncedTransactionsDrawer = lazyWithRetry(() => import('./components/SyncedTransactionsDrawer'));
 import { isUnreviewedSync } from './utils/syncedReviewModel';
 import { useScrollMemory } from './hooks/useScrollMemory';
 import PageSkeleton from './components/PageSkeleton';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
-import KeyboardShortcutsModal from './components/KeyboardShortcutsModal';
+const KeyboardShortcutsModal = lazyWithRetry(() => import('./components/KeyboardShortcutsModal'));
 import { useIsMobile } from './hooks/useIsMobile';
 import { PrivacyContext } from './components/ui/Money';
 import { ReviewProvider } from './contexts/ReviewContext';
 import { applyAppFont } from './hooks/useFont';
 import { pageRegistry, useAppRouter } from './hooks/useAppRouter';
-import { FOLDED_PAGE_GROUPS, pageTitleForRoute } from './utils/navigation';
+import { FOLDED_PAGE_GROUPS, PHONE_BAR_HUBS, hubForPage, pageTitleForRoute } from './utils/navigation';
 import { updateAppBadge } from './utils/pwa';
-import StandaloneBankCallback from './components/StandaloneBankCallback';
+const StandaloneBankCallback = lazyWithRetry(() => import('./components/StandaloneBankCallback'));
 import { hasMaterialData, readLocalDevSnapshot, useFinancialPersistence } from './hooks/useFinancialPersistence';
 import { PERSISTED_SLICE_KEYS, type PersistedSliceKey } from './utils/sliceRegistry';
 import { useDomainCrudHandlers } from './hooks/useDomainCrudHandlers';
@@ -53,7 +53,7 @@ const InvoicesPage = lazyWithRetry(pageRegistry['Quotes & Invoices'].loader);
 const MerchantsPage = lazyWithRetry(pageRegistry.Merchants.loader);
 const RulesPage = lazyWithRetry(pageRegistry.Rules.loader);
 
-import { Theme, Category, User, Transaction, Account, RecurringTransaction, RecurringTransactionOverride, FinancialGoal, Budget, ImportExportHistoryItem, AppPreferences, InvestmentTransaction, Task, Warrant, FinancialData, BillPayment, Tag, LoanPaymentOverrides, Membership, Invoice, UserStats, Prediction, LifeEvent, CleanupProposal, PriceHistoryEntry, EnableBankingConnection, ForecastScenario } from './types';
+import { Page, Theme, Category, User, Transaction, Account, RecurringTransaction, RecurringTransactionOverride, FinancialGoal, Budget, ImportExportHistoryItem, AppPreferences, InvestmentTransaction, Task, Warrant, FinancialData, BillPayment, Tag, LoanPaymentOverrides, Membership, Invoice, UserStats, Prediction, LifeEvent, CleanupProposal, PriceHistoryEntry, EnableBankingConnection, ForecastScenario } from './types';
 import { upsertEntity, removeEntityById } from './utils/collection';
 import { MOCK_INCOME_CATEGORIES, MOCK_EXPENSE_CATEGORIES } from './constants';
 import { createDemoUser, emptyFinancialData, defaultPreferences } from './demoData';
@@ -67,7 +67,7 @@ import { useLocalStorage } from './hooks/useLocalStorage';
 import { useBillNotifications } from './hooks/useBillNotifications';
 import { moveLocalChoices, reconcileActiveGoals } from './utils/syncedChoices';
 import { updateActivityStreak } from './utils/challengesModel';
-import LockScreen from './components/LockScreen';
+const LockScreen = lazyWithRetry(() => import('./components/LockScreen'));
 import { Banner, Spinner } from './components/ui/States';
 import { useIdleLock } from './hooks/useIdleLock';
 import { DEFAULT_AUTO_LOCK_MINUTES } from './utils/lockModel';
@@ -79,7 +79,10 @@ const OnboardingModal = lazyWithRetry(() => import('./components/OnboardingModal
 const AddTransactionModal = lazyWithRetry(() => import('./components/AddTransactionModal'));
 import { FinancialDataProvider } from './contexts/FinancialDataContext';
 import { InsightsViewProvider } from './contexts/InsightsViewContext';
-import { PhoneBar, PhoneTopBar, Sidebar, SkipLink, TabRow, ToolRail, TopBar, type ShellProps } from './components/ui/Shell';
+import { MobileNavBar, MobileQuickAddFab, MobileSubNav, MobileTabBar, Sidebar, SkipLink, ToolRail, TopBar, mobileTitleForPage, useEdgeSwipeBack, type ShellProps } from './components/ui/Shell';
+const MobileBrowseView = lazyWithRetry(() => import('./components/mobile/MobileBrowseView'));
+import { setUrlTab, useUrlTab } from './hooks/useUrlTab';
+import { cn } from './lib/utils';
 import { fetchAllExchangeRates } from './src/services/twelveDataService';
 import { fetchEcbRates } from './src/services/exchangeRates';
 import { currenciesInUse } from './utils/currencies';
@@ -245,7 +248,7 @@ const App: React.FC = () => {
     navigateToTransactions,
     clearPendingTransactionFilters,
     pageSwipe,
-  } = useAppRouter(isAuthenticated, isDataLoaded);
+  } = useAppRouter(isAuthenticated || isDemoMode, isDataLoaded);
 
   const [theme, setTheme] = useState<Theme>(() => {
     const storedTheme = safeLocalStorage.getItem('theme');
@@ -1346,7 +1349,51 @@ const App: React.FC = () => {
     }
   }, [isDataLoaded, viewingAccount, viewingAccountId, viewingHolding, viewingHoldingSymbol, setCurrentPage, setViewingAccountId, setViewingHoldingSymbol]);
 
-  const renderInvestments = (linkedSymbol?: string) => <InvestmentsPage accounts={accounts} cashAccounts={cashAccounts} investmentTransactions={investmentTransactions} saveInvestmentTransaction={handleSaveInvestmentTransaction} saveAccount={handleSaveAccount} deleteInvestmentTransaction={handleDeleteInvestmentTransaction} saveTransaction={handleSaveTransaction} warrants={warrants} saveWarrant={handleSaveWarrant} deleteWarrant={handleDeleteWarrant} manualPrices={manualWarrantPrices} onManualPriceChange={handleManualWarrantPrice} prices={assetPrices} onToggleAccountStatus={handleToggleAccountStatus} deleteAccount={handleDeleteAccount} transactions={transactions} onViewAccount={handleOpenAccountDetail} onViewHolding={handleOpenHoldingDetail} priceHistory={priceHistory} linkedSymbol={linkedSymbol} onCloseLinkedHolding={() => setCurrentPage('Investments', typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null)} />;
+  const urlTab = useUrlTab();
+  const [isBrowseOpen, setIsBrowseOpen] = useState(false);
+  const mobileScrollMapRef = useRef<Record<string, number>>({});
+  const hubLastRouteRef = useRef<Record<string, { page: Page; tab: string | null }>>({});
+  const [mobileBackStack, setMobileBackStack] = useState<{ page: Page; tab: string | null; isBrowseOpen: boolean; label: string }[]>([]);
+  const mobileBackStackRef = useRef(mobileBackStack);
+  mobileBackStackRef.current = mobileBackStack;
+  const isPoppingBackRef = useRef(false);
+
+  const labelForMobileOrigin = useCallback((page: Page, browseOpen: boolean): string => {
+    if (browseOpen) return 'Browse';
+    if (page === 'Dashboard') return 'Home';
+    if (page === 'Transactions') return 'Activity';
+    return mobileTitleForPage(page);
+  }, []);
+
+  const openAccountWithHistory = useCallback((accountId: string, tab?: string | null) => {
+    if (isPhone) {
+      const origin = {
+        page: currentPage,
+        tab: urlTab ?? null,
+        isBrowseOpen,
+        label: labelForMobileOrigin(currentPage, isBrowseOpen),
+      };
+      setMobileBackStack(prev => [...prev.slice(-9), origin]);
+      setIsBrowseOpen(false);
+    }
+    handleOpenAccountDetail(accountId, tab);
+  }, [isPhone, currentPage, urlTab, isBrowseOpen, labelForMobileOrigin, handleOpenAccountDetail]);
+
+  const openHoldingWithHistory = useCallback((symbol: string) => {
+    if (isPhone) {
+      const origin = {
+        page: currentPage,
+        tab: urlTab ?? null,
+        isBrowseOpen,
+        label: labelForMobileOrigin(currentPage, isBrowseOpen),
+      };
+      setMobileBackStack(prev => [...prev.slice(-9), origin]);
+      setIsBrowseOpen(false);
+    }
+    handleOpenHoldingDetail(symbol);
+  }, [isPhone, currentPage, urlTab, isBrowseOpen, labelForMobileOrigin, handleOpenHoldingDetail]);
+
+  const renderInvestments = (linkedSymbol?: string) => <InvestmentsPage accounts={accounts} cashAccounts={cashAccounts} investmentTransactions={investmentTransactions} saveInvestmentTransaction={handleSaveInvestmentTransaction} saveAccount={handleSaveAccount} deleteInvestmentTransaction={handleDeleteInvestmentTransaction} saveTransaction={handleSaveTransaction} warrants={warrants} saveWarrant={handleSaveWarrant} deleteWarrant={handleDeleteWarrant} manualPrices={manualWarrantPrices} onManualPriceChange={handleManualWarrantPrice} prices={assetPrices} onToggleAccountStatus={handleToggleAccountStatus} deleteAccount={handleDeleteAccount} transactions={transactions} onViewAccount={openAccountWithHistory} onViewHolding={openHoldingWithHistory} priceHistory={priceHistory} linkedSymbol={linkedSymbol} onCloseLinkedHolding={() => setCurrentPage('Investments', typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null)} />;
 
   const renderPage = () => {
     if (viewingHoldingSymbol) {
@@ -1354,12 +1401,12 @@ const App: React.FC = () => {
       return <PageLoader label="Loading holding..." />;
     }
     if (viewingAccountId) {
-      if (viewingAccount) return <AccountDetail account={viewingAccount} setCurrentPage={setCurrentPage} setViewingAccountId={setViewingAccountId} onOpenAccount={handleOpenAccountDetail} saveAccount={handleSaveAccount} deleteAccount={handleDeleteAccount} onToggleStatus={handleToggleAccountStatus} enableBankingLink={enableBankingLinkMap.get(viewingAccount.id)} onTriggerEnableBankingSync={handleSyncEnableBankingConnection} onCloseAsset={handleCloseAsset} onRevertClosure={handleRevertAccountClosure} onNavigateToTransactions={navigateToTransactions} />;
+      if (viewingAccount) return <AccountDetail account={viewingAccount} setCurrentPage={setCurrentPage} setViewingAccountId={setViewingAccountId} onOpenAccount={openAccountWithHistory} saveAccount={handleSaveAccount} deleteAccount={handleDeleteAccount} onToggleStatus={handleToggleAccountStatus} enableBankingLink={enableBankingLinkMap.get(viewingAccount.id)} onTriggerEnableBankingSync={handleSyncEnableBankingConnection} onCloseAsset={handleCloseAsset} onRevertClosure={handleRevertAccountClosure} onNavigateToTransactions={navigateToTransactions} />;
       return <PageLoader label="Loading account..." />;
     }
     switch (currentPage) {
-      case 'Dashboard': return <Dashboard user={currentUser!} incomeCategories={incomeCategories} expenseCategories={expenseCategories} financialGoals={financialGoals} recurringTransactions={recurringTransactions} recurringTransactionOverrides={recurringTransactionOverrides} loanPaymentOverrides={loanPaymentOverrides} tasks={Array.isArray(tasks) ? tasks : []} saveTask={handleSaveTask} setCurrentPage={setCurrentPage} onOpenAccount={handleOpenAccountDetail} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} onOpenAssistant={(prompt?: string) => { if (prompt) setAssistantPrompt(prompt); setIsAssistantOpen(true); }} investmentTransactions={investmentTransactions} assetPrices={assetPrices} priceHistory={priceHistory} />;
-      case 'Accounts': return <Accounts accounts={accounts} transactions={transactions} saveAccount={handleSaveAccount} deleteAccount={handleDeleteAccount} setCurrentPage={setCurrentPage} setViewingAccountId={setViewingAccountId} onViewAccount={handleOpenAccountDetail} saveTransaction={handleSaveTransaction} accountOrder={accountOrder} setAccountOrder={setAccountOrder} initialSortBy={preferences.defaultAccountOrder} warrants={warrants} onToggleAccountStatus={handleToggleAccountStatus} onNavigateToTransactions={navigateToTransactions} linkedEnableBankingAccountIds={linkedEnableBankingAccountIds} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} enableBankingConnections={enableBankingConnections} />;
+      case 'Dashboard': return <Dashboard user={currentUser!} incomeCategories={incomeCategories} expenseCategories={expenseCategories} financialGoals={financialGoals} recurringTransactions={recurringTransactions} recurringTransactionOverrides={recurringTransactionOverrides} loanPaymentOverrides={loanPaymentOverrides} tasks={Array.isArray(tasks) ? tasks : []} saveTask={handleSaveTask} setCurrentPage={setCurrentPage} onOpenAccount={openAccountWithHistory} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} onOpenAssistant={(prompt?: string) => { if (prompt) setAssistantPrompt(prompt); setIsAssistantOpen(true); }} investmentTransactions={investmentTransactions} assetPrices={assetPrices} priceHistory={priceHistory} />;
+      case 'Accounts': return <Accounts accounts={accounts} transactions={transactions} saveAccount={handleSaveAccount} deleteAccount={handleDeleteAccount} setCurrentPage={setCurrentPage} setViewingAccountId={setViewingAccountId} onViewAccount={openAccountWithHistory} saveTransaction={handleSaveTransaction} accountOrder={accountOrder} setAccountOrder={setAccountOrder} initialSortBy={preferences.defaultAccountOrder} warrants={warrants} onToggleAccountStatus={handleToggleAccountStatus} onNavigateToTransactions={navigateToTransactions} linkedEnableBankingAccountIds={linkedEnableBankingAccountIds} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} enableBankingConnections={enableBankingConnections} />;
       case 'Transactions': return <Transactions user={currentUser!} initialAccountFilter={transactionsViewFilters.current.accountId ?? transactionsViewFilters.current.accountName ?? null} initialTagFilter={transactionsViewFilters.current.tagId ?? null} onClearInitialFilters={clearPendingTransactionFilters} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} />;
       case 'Reports': return <ReportsPage setCurrentPage={setCurrentPage} />;
       case 'Budget': return <Budgeting />;
@@ -1471,14 +1518,247 @@ const App: React.FC = () => {
     return () => { updateAppBadge(0); };
   }, [totalBadgeCount]);
 
+  const mainRef = useRef<HTMLElement>(null);
+  const mobileHeaderRef = useRef<HTMLElement>(null);
+  const lastScrollTopRef = useRef(0);
+  const [isMobileScrolled, setIsMobileScrolled] = useState(false);
+  const [isFabCompact, setIsFabCompact] = useState(false);
+  const [routeAnnouncement, setRouteAnnouncement] = useState('');
+  const hasAnnouncedInitialRouteRef = useRef(false);
+  const mobileRouteKey = isBrowseOpen ? 'browse' : `${currentPage}|${urlTab ?? ''}|${viewingAccountId ?? ''}|${viewingHoldingSymbol ?? ''}`;
+  const activeMobileKeyRef = useRef(mobileRouteKey);
+
+  useEffect(() => {
+    if (!isPhone) return;
+    if (!hasAnnouncedInitialRouteRef.current) {
+      hasAnnouncedInitialRouteRef.current = true;
+      return;
+    }
+    const label = isBrowseOpen
+      ? 'Browse'
+      : viewingAccount?.name
+        ? viewingAccount.name
+        : viewingHoldingSymbol
+          ? viewingHoldingSymbol
+          : mobileTitleForPage(currentPage);
+    setRouteAnnouncement(label);
+  }, [isPhone, mobileRouteKey, isBrowseOpen, viewingAccount?.name, viewingHoldingSymbol, currentPage]);
+
+  const syncMobileNavProgress = useCallback((scrollTop: number, forceFull: boolean) => {
+    const progress = forceFull ? 1 : Math.max(0, Math.min(1, (scrollTop - 8) / 40));
+    const header = mobileHeaderRef.current;
+    if (!header) return;
+    header.style.setProperty('--mobile-nav-progress', progress.toFixed(3));
+    header.setAttribute('data-nav-progress', progress.toFixed(2));
+  }, []);
+
+  useEffect(() => {
+    if (!isPhone) {
+      if (isBrowseOpen) setIsBrowseOpen(false);
+      setMobileBackStack([]);
+    }
+  }, [isPhone, isBrowseOpen]);
+
+  useEffect(() => {
+    if (!isPhone || isBrowseOpen || viewingAccountId || viewingHoldingSymbol) return;
+    const hubId = hubForPage(currentPage).id;
+    if (PHONE_BAR_HUBS.includes(hubId)) {
+      hubLastRouteRef.current[hubId] = { page: currentPage, tab: urlTab ?? null };
+    }
+  }, [isPhone, isBrowseOpen, currentPage, urlTab, viewingAccountId, viewingHoldingSymbol]);
+
+  useEffect(() => {
+    if (!isPhone) {
+      setIsMobileScrolled(false);
+      setIsFabCompact(false);
+      lastScrollTopRef.current = 0;
+      return;
+    }
+    activeMobileKeyRef.current = mobileRouteKey;
+    const isFreshDetailPush = Boolean(viewingAccountId || viewingHoldingSymbol) && !isPoppingBackRef.current;
+    if (isFreshDetailPush) {
+      mobileScrollMapRef.current[mobileRouteKey] = 0;
+    }
+    isPoppingBackRef.current = false;
+
+    const targetScroll = mobileScrollMapRef.current[mobileRouteKey] ?? 0;
+    const el = mainRef.current;
+    let userScrolled = false;
+    const onUserScroll = () => { userScrolled = true; };
+
+    if (el) {
+      el.scrollTop = targetScroll;
+      el.addEventListener('touchstart', onUserScroll, { passive: true, once: true });
+      el.addEventListener('wheel', onUserScroll, { passive: true, once: true });
+    }
+    setIsMobileScrolled(targetScroll > 28);
+    setIsFabCompact(false);
+    lastScrollTopRef.current = targetScroll;
+    syncMobileNavProgress(targetScroll, !isBrowseOpen && Boolean(viewingAccountId || viewingHoldingSymbol || !PHONE_BAR_HUBS.includes(hubForPage(currentPage).id)));
+
+    const rafId = requestAnimationFrame(() => {
+      if (el && !userScrolled) el.scrollTop = targetScroll;
+    });
+    const timerId = window.setTimeout(() => {
+      if (el && !userScrolled) el.scrollTop = targetScroll;
+    }, 60);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      el?.removeEventListener('touchstart', onUserScroll);
+      el?.removeEventListener('wheel', onUserScroll);
+    };
+  }, [isPhone, mobileRouteKey, isBrowseOpen, currentPage, viewingAccountId, viewingHoldingSymbol, syncMobileNavProgress]);
+
+  const handleMainScroll = useCallback((e: React.UIEvent<HTMLElement>) => {
+    if (!isPhone) return;
+    const scrollTop = e.currentTarget.scrollTop;
+    mobileScrollMapRef.current[activeMobileKeyRef.current] = scrollTop;
+    syncMobileNavProgress(scrollTop, !isBrowseOpen && Boolean(viewingAccountId || viewingHoldingSymbol || !PHONE_BAR_HUBS.includes(hubForPage(currentPage).id)));
+    const scrolled = scrollTop > 28;
+    setIsMobileScrolled(prev => (prev === scrolled ? prev : scrolled));
+    const delta = scrollTop - lastScrollTopRef.current;
+    if (scrollTop <= 28) {
+      setIsFabCompact(false);
+      lastScrollTopRef.current = scrollTop;
+    } else if (delta > 12 && scrollTop > 64) {
+      setIsFabCompact(true);
+      lastScrollTopRef.current = scrollTop;
+    } else if (delta < -12) {
+      setIsFabCompact(false);
+      lastScrollTopRef.current = scrollTop;
+    }
+  }, [isPhone, isBrowseOpen, currentPage, viewingAccountId, viewingHoldingSymbol, syncMobileNavProgress]);
+
+  const navigateClosingBrowse = useCallback((page: Page, tab?: string | null) => {
+    setIsBrowseOpen(false);
+    setCurrentPage(page, tab ?? null);
+    setUrlTab(tab ?? null);
+  }, [setCurrentPage]);
+
+  const navigateFromBrowse = useCallback((page: Page, tab?: string | null) => {
+    if (isPhone && !PHONE_BAR_HUBS.includes(hubForPage(page).id)) {
+      setMobileBackStack([{ page: currentPage, tab: urlTab ?? null, isBrowseOpen: true, label: 'Browse' }]);
+    } else {
+      setMobileBackStack([]);
+    }
+    navigateClosingBrowse(page, tab);
+  }, [isPhone, currentPage, urlTab, navigateClosingBrowse]);
+
+  const popMobileOrigin = useCallback((fallbackPage: Page, fallbackTab: string | null = null, fallbackBrowse = false) => {
+    isPoppingBackRef.current = true;
+    const stack = mobileBackStackRef.current;
+    const origin = stack[stack.length - 1];
+    if (origin) {
+      setMobileBackStack(prev => prev.slice(0, -1));
+      setViewingAccountId(null);
+      setViewingHoldingSymbol(null);
+      if (origin.isBrowseOpen) {
+        setIsBrowseOpen(true);
+      } else {
+        setIsBrowseOpen(false);
+        setCurrentPage(origin.page, origin.tab);
+        setUrlTab(origin.tab);
+      }
+      return;
+    }
+    setViewingAccountId(null);
+    setViewingHoldingSymbol(null);
+    if (fallbackBrowse) {
+      setIsBrowseOpen(true);
+    } else {
+      setCurrentPage(fallbackPage, fallbackTab);
+      setUrlTab(fallbackTab);
+    }
+  }, [setViewingAccountId, setViewingHoldingSymbol, setCurrentPage]);
+
+  const handleSelectMobileTab = useCallback((hubId: string, rootPage: Page) => {
+    const smoothBehavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    if (hubId === 'browse') {
+      if (isBrowseOpen) {
+        mobileScrollMapRef.current['browse'] = 0;
+        mainRef.current?.scrollTo({ top: 0, behavior: smoothBehavior });
+      } else {
+        setMobileBackStack([]);
+        setViewingAccountId(null);
+        setViewingHoldingSymbol(null);
+        setIsBrowseOpen(true);
+      }
+      return;
+    }
+
+    const isAlreadyActive = !isBrowseOpen && hubForPage(currentPage).id === hubId;
+    if (isAlreadyActive) {
+      if (viewingAccountId || viewingHoldingSymbol || currentPage !== rootPage || Boolean(urlTab)) {
+        setMobileBackStack([]);
+        setViewingAccountId(null);
+        setViewingHoldingSymbol(null);
+        hubLastRouteRef.current[hubId] = { page: rootPage, tab: null };
+        mobileScrollMapRef.current[`${rootPage}|||`] = 0;
+        setCurrentPage(rootPage, null);
+        setUrlTab(null);
+      } else {
+        mobileScrollMapRef.current[mobileRouteKey] = 0;
+        mainRef.current?.scrollTo({ top: 0, behavior: smoothBehavior });
+      }
+      return;
+    }
+
+    setIsBrowseOpen(false);
+    setMobileBackStack([]);
+    setViewingAccountId(null);
+    setViewingHoldingSymbol(null);
+    const saved = hubLastRouteRef.current[hubId];
+    if (saved) {
+      setCurrentPage(saved.page, saved.tab);
+      setUrlTab(saved.tab);
+    } else {
+      setCurrentPage(rootPage, null);
+      setUrlTab(null);
+    }
+  }, [isBrowseOpen, currentPage, viewingAccountId, viewingHoldingSymbol, urlTab, mobileRouteKey, setViewingAccountId, setViewingHoldingSymbol, setCurrentPage]);
+
+  const mobileBack = useMemo<ShellProps['mobileBack']>(() => {
+    if (!isPhone || isBrowseOpen) return null;
+    const top = mobileBackStack[mobileBackStack.length - 1];
+    if (viewingAccountId) {
+      return {
+        label: top?.label ?? 'Accounts',
+        title: viewingAccount?.name || 'Account',
+        onBack: () => popMobileOrigin('Accounts', urlTab ?? null, false),
+      };
+    }
+    if (viewingHoldingSymbol) {
+      return {
+        label: top?.label ?? 'Investments',
+        title: viewingHoldingSymbol,
+        onBack: () => popMobileOrigin('Investments', urlTab ?? null, false),
+      };
+    }
+    if (!PHONE_BAR_HUBS.includes(hubForPage(currentPage).id)) {
+      return {
+        label: top?.label ?? 'Browse',
+        title: mobileTitleForPage(currentPage),
+        onBack: () => popMobileOrigin('Dashboard', null, true),
+      };
+    }
+    return null;
+  }, [isPhone, isBrowseOpen, mobileBackStack, viewingAccountId, viewingAccount?.name, viewingHoldingSymbol, currentPage, urlTab, popMobileOrigin]);
+
+  const edgeSwipe = useEdgeSwipeBack(isPhone ? mobileBack?.onBack : null);
+  const prefersReduced = useReducedMotion();
+
   if (isLocked && user) {
     return (
-      <LockScreen
-        user={user}
-        fetcher={authorizedFetch}
-        onUnlocked={() => window.location.reload()}
-        onSignOut={() => { void authorizedFetch('/api/auth/logout', { method: 'POST' }).finally(() => window.location.reload()); }}
-      />
+      <Suspense fallback={<PageLoader label="Loading lock screen..." />}>
+        <LockScreen
+          user={user}
+          fetcher={authorizedFetch}
+          onUnlocked={() => window.location.reload()}
+          onSignOut={() => { void authorizedFetch('/api/auth/logout', { method: 'POST' }).finally(() => window.location.reload()); }}
+        />
+      </Suspense>
     );
   }
 
@@ -1494,13 +1774,15 @@ const App: React.FC = () => {
       );
       if (hasOAuthParams) {
         return (
-          <StandaloneBankCallback
-            onContinueToSignIn={() => {
-              setAuthError(null);
-              setAuthPage('signIn');
-              window.history.replaceState(null, '', '/');
-            }}
-          />
+          <Suspense fallback={<PageLoader label="Connecting bank..." />}>
+            <StandaloneBankCallback
+              onContinueToSignIn={() => {
+                setAuthError(null);
+                setAuthPage('signIn');
+                window.history.replaceState(null, '', '/');
+              }}
+            />
+          </Suspense>
         );
       }
     }
@@ -1535,11 +1817,17 @@ const App: React.FC = () => {
       }
     : undefined;
 
+  const showMobileFab = isPhone
+    && !isBrowseOpen
+    && !viewingAccountId
+    && !viewingHoldingSymbol
+    && PHONE_BAR_HUBS.includes(hubForPage(currentPage).id);
+
   const shellProps: ShellProps = {
     onLock: lockAction,
     syncStatus: isAuthenticated && !isDemoMode ? syncStatus : undefined,
     currentPage,
-    setCurrentPage,
+    setCurrentPage: navigateClosingBrowse,
     user: currentUser,
     theme,
     setTheme,
@@ -1557,6 +1845,24 @@ const App: React.FC = () => {
     },
     onOpenAssistant: () => setIsAssistantOpen(true),
     onLogout: handleLogout,
+    isScrolled: isMobileScrolled,
+    mobileBack,
+    isBrowseOpen,
+    onOpenBrowse: () => {
+      setViewingAccountId(null);
+      setViewingHoldingSymbol(null);
+      setIsBrowseOpen(true);
+    },
+    onCloseBrowse: () => setIsBrowseOpen(false),
+    showMobileFab,
+    isFabCompact,
+    onReselectActiveTab: () => {
+      mainRef.current?.scrollTo({
+        top: 0,
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      });
+    },
+    onSelectMobileTab: handleSelectMobileTab,
     notifications: (
       <NotificationCenter
         notifications={upcomingBillNotifications}
@@ -1567,7 +1873,7 @@ const App: React.FC = () => {
         onDismiss={dismissNotification}
         onClearAll={handleClearAllNotifications}
         onProcessItem={handleNotificationProcessItem}
-        setCurrentPage={setCurrentPage}
+        setCurrentPage={navigateClosingBrowse}
       />
     ),
   };
@@ -1585,110 +1891,213 @@ const App: React.FC = () => {
           mobileOffset={{ bottom: 'var(--toast-phone-bottom)', left: '16px', right: '16px' }}
           style={{ '--normal-bg': 'var(--solid)', '--normal-border': 'var(--line)', '--normal-text': 'var(--ink)', '--border-radius': 'var(--radius-lg)' } as React.CSSProperties}
         />
-        <div className={`flex h-dvh text-ink font-sans ${isPrivacyMode ? 'privacy-mode' : ''}`}>
+        <div data-mobile-app-frame="" className={`flex h-dvh text-ink font-sans ${isPrivacyMode ? 'privacy-mode' : ''}`}>
           <SkipLink />
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-route-announcer="true"
+            className="sr-only"
+          >
+            {routeAnnouncement}
+          </div>
           {!isPhone && <Sidebar currentPage={currentPage} setCurrentPage={setCurrentPage} />}
           <div className="flex min-w-0 flex-1 flex-col">
-            <header className="safe-top shrink-0">
+            <header
+              ref={mobileHeaderRef}
+              className={cn(
+                'safe-top shrink-0 z-[var(--z-sticky)]',
+                isPhone ? 'mobile-nav-glass-dynamic' : 'transition-colors duration-[var(--duration-fast)]'
+              )}
+            >
               {isPhone ? (
-                <>
-                  <PhoneTopBar {...shellProps} />
-                  <TabRow currentPage={currentPage} setCurrentPage={setCurrentPage} />
-                </>
+                <MobileNavBar {...shellProps} />
               ) : (
                 <TopBar {...shellProps} />
               )}
             </header>
             {!isPhone && <ToolRail {...shellProps} />}
-            <main className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-touch focus:outline-none" id="main-content" tabIndex={-1} {...(isPhone ? pageSwipe : {})}>
-              <div className="mx-auto w-full max-w-[1488px] pb-[calc(96px+env(safe-area-inset-bottom,0px))] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] pt-4 md:pb-24 md:pl-[max(1.5rem,env(safe-area-inset-left,0px))] md:pr-[max(1.5rem,env(safe-area-inset-right,0px))] md:pt-6 lg:pl-[max(2rem,env(safe-area-inset-left,0px))] lg:pr-[max(2rem,env(safe-area-inset-right,0px))] lg:pt-8">
-                <ErrorBoundary resetKey={`${currentPage}|${viewingAccountId || ''}|${viewingHoldingSymbol || ''}`}>
-                  {ratelessCurrencies.length > 0 && (
-                    <Banner tone="attention" className="mb-4" actionLabel="Add a rate" onAction={() => setCurrentPage('Preferences')}>
-                      Missing exchange rates for {ratelessCurrencies.join(', ')}. Cross-currency totals are incomplete.
-                    </Banner>
-                  )}
-                  {(() => {
-                    const group = FOLDED_PAGE_GROUPS.find(g => g.pages.some(p => p.page === currentPage));
-                    if (!group) return null;
-                    return (
-                      <div role="tablist" aria-label="Section views" className="mb-4 inline-flex items-center gap-1 rounded-full border border-line bg-inset p-1">
-                        {group.pages.map(item => {
-                          const active = item.page === currentPage;
-                          return (
-                            <button
-                              key={item.page}
-                              type="button"
-                              role="tab"
-                              aria-selected={active}
-                              onClick={() => setCurrentPage(item.page)}
-                              className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
-                                active
-                                  ? 'bg-solid text-ink shadow-xs'
-                                  : 'text-muted hover:text-ink'
-                              }`}
-                            >
-                              {item.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
-                  <Suspense key={getMainCurrency()} fallback={<PageSkeleton variant={currentPage === 'Dashboard' ? 'dashboard' : ['Accounts', 'Investments', 'Budget', 'Categories'].includes(currentPage) ? 'grid' : (viewingAccountId || viewingHoldingSymbol) ? 'detail' : 'list'} />}>
-                    <AnimatePresence mode="wait">
-                      <motion.div
-                        key={(currentPage === 'HoldingDetail' ? 'Investments' : currentPage) + (viewingAccountId || '')}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -6 }}
-                        transition={{ duration: 0.15, ease: 'easeInOut' }}
-                      >
-                        {renderPage()}
-                      </motion.div>
-                    </AnimatePresence>
+            <main
+              ref={mainRef}
+              onScroll={handleMainScroll}
+              className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-touch focus:outline-none"
+              id="main-content"
+              tabIndex={-1}
+              {...(isPhone ? (mobileBack ? edgeSwipe.handlers : (!isBrowseOpen ? pageSwipe : {})) : {})}
+            >
+              {isPhone && edgeSwipe.dragX > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none fixed inset-0 z-[calc(var(--z-sticky)-1)] bg-black"
+                  style={{ opacity: Math.max(0, (1 - edgeSwipe.swipeProgress) * 0.22) }}
+                />
+              )}
+              {isPhone && edgeSwipe.swipeProgress > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="glass-float pointer-events-none fixed left-2 top-1/2 z-[var(--z-sticky)] flex size-10 -translate-y-1/2 items-center justify-center rounded-full text-primary"
+                  style={{
+                    opacity: Math.min(1, edgeSwipe.swipeProgress * 1.4),
+                    transform: `translate3d(${(edgeSwipe.swipeProgress - 0.3) * 20}px, -50%, 0) scale(${0.82 + edgeSwipe.swipeProgress * 0.18})`,
+                  }}
+                >
+                  <span className="text-xl font-bold leading-none">‹</span>
+                </div>
+              )}
+              <div className="mx-auto w-full max-w-[1488px] pb-[calc(104px+env(safe-area-inset-bottom,0px))] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] pt-2 md:pb-24 md:pl-[max(1.5rem,env(safe-area-inset-left,0px))] md:pr-[max(1.5rem,env(safe-area-inset-right,0px))] md:pt-6 lg:pl-[max(2rem,env(safe-area-inset-left,0px))] lg:pr-[max(2rem,env(safe-area-inset-right,0px))] lg:pt-8">
+                {isPhone && isBrowseOpen ? (
+                  <Suspense fallback={<PageSkeleton variant="list" />}>
+                    <MobileBrowseView
+                      user={currentUser}
+                      theme={theme}
+                      setTheme={setTheme}
+                      isPrivacyMode={isPrivacyMode}
+                      togglePrivacyMode={() => setIsPrivacyMode(!isPrivacyMode)}
+                      isSyncing={isSyncingBanks}
+                      onSync={handleSyncAllEnableBankingConnections}
+                      onOpenAssistant={() => setIsAssistantOpen(true)}
+                      onNavigate={navigateFromBrowse}
+                      onLock={lockAction}
+                      onLogout={handleLogout}
+                    />
                   </Suspense>
-                </ErrorBoundary>
+                ) : (
+                  <>
+                    {isPhone && !viewingAccountId && !viewingHoldingSymbol && (
+                      <MobileSubNav currentPage={currentPage} setCurrentPage={navigateClosingBrowse} />
+                    )}
+                    <ErrorBoundary resetKey={`${currentPage}|${viewingAccountId || ''}|${viewingHoldingSymbol || ''}`}>
+                      {ratelessCurrencies.length > 0 && (
+                        <Banner tone="attention" className="mb-4" actionLabel="Add a rate" onAction={() => navigateClosingBrowse('Preferences')}>
+                          Missing exchange rates for {ratelessCurrencies.join(', ')}. Cross-currency totals are incomplete.
+                        </Banner>
+                      )}
+                      {(() => {
+                        if (isPhone) return null;
+                        const group = FOLDED_PAGE_GROUPS.find(g => g.pages.some(p => p.page === currentPage));
+                        if (!group) return null;
+                        return (
+                          <div role="tablist" aria-label="Section views" className="mb-4 inline-flex items-center gap-1 rounded-full border border-line bg-inset p-1">
+                            {group.pages.map(item => {
+                              const active = item.page === currentPage;
+                              return (
+                                <button
+                                  key={item.page}
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={active}
+                                  onClick={() => navigateClosingBrowse(item.page)}
+                                  className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors max-md:min-h-11 max-md:px-4 ${
+                                    active
+                                      ? 'bg-solid text-ink shadow-xs'
+                                      : 'text-muted hover:text-ink'
+                                  }`}
+                                >
+                                  {item.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+                      <Suspense key={getMainCurrency()} fallback={<PageSkeleton variant={currentPage === 'Dashboard' ? 'dashboard' : ['Accounts', 'Investments', 'Budget', 'Categories'].includes(currentPage) ? 'grid' : (viewingAccountId || viewingHoldingSymbol) ? 'detail' : 'list'} />}>
+                        {isPhone ? (
+                          mobileBack ? (
+                            <motion.div
+                              key={`${currentPage}|${viewingAccountId || ''}|${viewingHoldingSymbol || ''}`}
+                              initial={prefersReduced ? false : { x: 28, opacity: 0.92 }}
+                              animate={{ x: 0, opacity: 1 }}
+                              transition={{ duration: prefersReduced ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+                              style={edgeSwipe.dragX > 0 ? {
+                                transform: `translate3d(${edgeSwipe.dragX}px, 0, 0)`,
+                                transition: edgeSwipe.isDragging ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                                boxShadow: '-12px 0 32px rgba(0, 0, 0, 0.22)',
+                              } : undefined}
+                            >
+                              {renderPage()}
+                            </motion.div>
+                          ) : (
+                            renderPage()
+                          )
+                        ) : (
+                          <AnimatePresence mode="wait">
+                            <motion.div
+                              key={(currentPage === 'HoldingDetail' ? 'Investments' : currentPage) + (viewingAccountId || '')}
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, y: -6 }}
+                              transition={{ duration: 0.15, ease: 'easeInOut' }}
+                            >
+                              {renderPage()}
+                            </motion.div>
+                          </AnimatePresence>
+                        )}
+                      </Suspense>
+                    </ErrorBoundary>
+                  </>
+                )}
               </div>
             </main>
-            {isPhone && <PhoneBar {...shellProps} />}
+            {isPhone && <MobileQuickAddFab {...shellProps} />}
+            {isPhone && <MobileTabBar {...shellProps} />}
           </div>
-          {isOnboardingOpen && <OnboardingModal isOpen={isOnboardingOpen} onClose={handleOnboardingFinish} user={currentUser} saveAccount={handleSaveAccount} saveFinancialGoal={handleSaveFinancialGoal} saveRecurringTransaction={handleSaveRecurringTransaction} preferences={preferences} setPreferences={setPreferences} accounts={accounts} incomeCategories={incomeCategories} expenseCategories={expenseCategories} />}
-          <CommandCenter
-            isOpen={isCommandCenterOpen}
-            onClose={() => setIsCommandCenterOpen(false)}
-            setCurrentPage={setCurrentPage}
-            accounts={accounts}
-            transactions={transactions}
-            onOpenAccount={handleOpenAccountDetail}
-            togglePrivacyMode={() => setIsPrivacyMode(!isPrivacyMode)}
-            isPrivacyMode={isPrivacyMode}
-            theme={theme}
-            setTheme={setTheme}
-            onCreateTransaction={() => setIsQuickAddTxModalOpen(true)}
-            onSyncBanks={handleSyncAllEnableBankingConnections}
-            onLock={lockAction}
-            onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
-            onOpenSetupWizard={() => setIsOnboardingOpen(true)}
-            onOpenAssistant={() => setIsAssistantOpen(true)}
-          />
-          <AskCrystalPanel
-            isOpen={isAssistantOpen}
-            onClose={() => setIsAssistantOpen(false)}
-            onOpenSettings={() => setCurrentPage('Integrations')}
-            currentPage={currentPage}
-            initialPrompt={assistantPrompt}
-            onConsumeInitialPrompt={() => setAssistantPrompt(null)}
-            onOpenTidyUps={() => {
-              setIsAssistantOpen(false);
-              setCurrentPage('Transactions', 'review');
-            }}
-          />
-          <KeyboardShortcutsModal
-            isOpen={isShortcutsModalOpen}
-            onClose={() => setIsShortcutsModalOpen(false)}
-          />
-          <SyncedTransactionsDrawer setCurrentPage={setCurrentPage} />
+          {isOnboardingOpen && (
+            <Suspense fallback={null}>
+              <OnboardingModal isOpen={isOnboardingOpen} onClose={handleOnboardingFinish} user={currentUser} saveAccount={handleSaveAccount} saveFinancialGoal={handleSaveFinancialGoal} saveRecurringTransaction={handleSaveRecurringTransaction} preferences={preferences} setPreferences={setPreferences} accounts={accounts} incomeCategories={incomeCategories} expenseCategories={expenseCategories} />
+            </Suspense>
+          )}
+          {isCommandCenterOpen && (
+            <Suspense fallback={null}>
+              <CommandCenter
+                isOpen={isCommandCenterOpen}
+                onClose={() => setIsCommandCenterOpen(false)}
+                setCurrentPage={navigateClosingBrowse}
+                accounts={accounts}
+                transactions={transactions}
+                onOpenAccount={openAccountWithHistory}
+                togglePrivacyMode={() => setIsPrivacyMode(!isPrivacyMode)}
+                isPrivacyMode={isPrivacyMode}
+                theme={theme}
+                setTheme={setTheme}
+                onCreateTransaction={() => setIsQuickAddTxModalOpen(true)}
+                onSyncBanks={handleSyncAllEnableBankingConnections}
+                onLock={lockAction}
+                onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
+                onOpenSetupWizard={() => setIsOnboardingOpen(true)}
+                onOpenAssistant={() => setIsAssistantOpen(true)}
+              />
+            </Suspense>
+          )}
+          {isAssistantOpen && (
+            <Suspense fallback={null}>
+              <AskCrystalPanel
+                isOpen={isAssistantOpen}
+                onClose={() => setIsAssistantOpen(false)}
+                onOpenSettings={() => navigateClosingBrowse('Integrations')}
+                currentPage={currentPage}
+                initialPrompt={assistantPrompt}
+                onConsumeInitialPrompt={() => setAssistantPrompt(null)}
+                onOpenTidyUps={() => {
+                  setIsAssistantOpen(false);
+                  navigateClosingBrowse('Transactions', 'review');
+                }}
+              />
+            </Suspense>
+          )}
+          {isShortcutsModalOpen && (
+            <Suspense fallback={null}>
+              <KeyboardShortcutsModal
+                isOpen={isShortcutsModalOpen}
+                onClose={() => setIsShortcutsModalOpen(false)}
+              />
+            </Suspense>
+          )}
+          {isSyncReviewOpen && (
+            <Suspense fallback={null}>
+              <SyncedTransactionsDrawer setCurrentPage={setCurrentPage} />
+            </Suspense>
+          )}
           {isQuickAddTxModalOpen && (
             <Suspense fallback={null}>
               <AddTransactionModal

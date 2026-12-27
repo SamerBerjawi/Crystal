@@ -16,6 +16,9 @@ import { Checkbox } from './ui/Fields';
 import { IconButton } from './ui/Actions';
 import Icon from './ui/Icon';
 import { Menu } from './ui/Menu';
+import SegmentedControl from './ui/SegmentedControl';
+import { useIsMobile } from '../hooks/useIsMobile';
+import SwipeableRow from './SwipeableRow';
 
 const STATUSES: TaskStatus[] = ['To Do', 'In Progress', 'Done'];
 
@@ -51,7 +54,8 @@ const KanbanTaskCard: React.FC<{
   onMove: (task: Task, status: TaskStatus) => void;
   onDelete: (id: string) => void;
   isOverlay?: boolean;
-}> = ({ task, today, onEdit, onTick, onMove, onDelete, isOverlay }) => {
+  isMobile?: boolean;
+}> = ({ task, today, onEdit, onTick, onMove, onDelete, isOverlay, isMobile }) => {
   const isDone = task.status === 'Done';
   const due = task.dueDate ? dueLabel(task.dueDate, today) : null;
 
@@ -61,7 +65,9 @@ const KanbanTaskCard: React.FC<{
         'group surface-card relative rounded-xl border border-line p-3.5 shadow-2xs transition-all select-none',
         isOverlay
           ? 'shadow-xl ring-2 ring-primary border-primary/60 bg-solid cursor-grabbing'
-          : 'hover:border-line-strong hover:shadow-xs cursor-grab active:cursor-grabbing'
+          : isMobile
+            ? 'hover:border-line-strong'
+            : 'hover:border-line-strong hover:shadow-xs cursor-grab active:cursor-grabbing'
       )}
     >
       {/* Top Meta: Priority Badge, Due Tag, Grip Icon, and Actions Menu */}
@@ -90,7 +96,7 @@ const KanbanTaskCard: React.FC<{
             onClick={e => e.stopPropagation()}
           >
             <span
-              className="text-muted/40 group-hover:text-muted/80 transition-colors p-1"
+              className="text-muted/40 group-hover:text-muted/80 transition-colors p-1 max-md:hidden"
               title="Drag to move"
               aria-hidden="true"
             >
@@ -103,7 +109,7 @@ const KanbanTaskCard: React.FC<{
                   icon="more-horizontal"
                   label={`Actions for ${task.title}`}
                   tooltipPlacement="left"
-                  className="size-7 text-muted hover:text-ink opacity-60 group-hover:opacity-100 transition-opacity"
+                  className="size-7 text-muted hover:text-ink opacity-60 group-hover:opacity-100 transition-opacity max-md:size-11 max-md:opacity-100"
                   iconSize={14}
                 />
               }
@@ -345,6 +351,11 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
   onQuickAdd,
   onCommitMove,
 }) => {
+  const isMobile = useIsMobile();
+  const [mobileStatus, setMobileStatus] = useState<TaskStatus>('To Do');
+  const [isMobileAdding, setIsMobileAdding] = useState(false);
+  const [mobileQuickTitle, setMobileQuickTitle] = useState('');
+
   // Group tasks by their status columns
   const initialColumns = useMemo(() => {
     const groups: Record<string, Task[]> = {
@@ -367,6 +378,126 @@ export const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
   }, [initialColumns]);
 
   const taskMap = useMemo(() => new Map(tasks.map(t => [t.id, t])), [tasks]);
+
+  if (isMobile) {
+    const activeTasks = columns[mobileStatus] || [];
+    const submitMobileQuickAdd = () => {
+      const clean = mobileQuickTitle.trim();
+      if (clean) {
+        onQuickAdd(clean, mobileStatus);
+        setMobileQuickTitle('');
+      }
+      setIsMobileAdding(false);
+    };
+
+    return (
+      <div className="space-y-3">
+        <SegmentedControl
+          items={STATUSES.map(status => ({
+            id: status,
+            label: `${status} (${(columns[status] || []).length})`,
+          }))}
+          activeId={mobileStatus}
+          onChange={id => {
+            setMobileStatus(id as TaskStatus);
+            setIsMobileAdding(false);
+            setMobileQuickTitle('');
+          }}
+          scrollable
+        />
+        <div className="space-y-2.5">
+          {activeTasks.map(task => (
+            <SwipeableRow
+              key={task.id}
+              allowFullSwipe={false}
+              className="rounded-xl"
+              leftActions={[
+                {
+                  icon: task.status === 'Done' ? 'refresh' : 'checkmark-circle-02',
+                  label: task.status === 'Done' ? 'Reopen' : 'Done',
+                  bgClass: 'bg-primary',
+                  colorClass: 'text-on-primary',
+                  onAction: () => onTick(task),
+                },
+              ]}
+              rightActions={[
+                {
+                  icon: 'pencil-edit-02',
+                  label: 'Edit',
+                  bgClass: 'bg-inset',
+                  colorClass: 'text-ink',
+                  onAction: () => onEdit(task),
+                },
+                {
+                  icon: 'delete-02',
+                  label: 'Delete',
+                  bgClass: 'bg-negative',
+                  colorClass: 'text-white',
+                  onAction: () => onDelete(task.id),
+                },
+              ]}
+            >
+              <KanbanTaskCard
+                task={task}
+                today={today}
+                onEdit={onEdit}
+                onTick={onTick}
+                onMove={onMove}
+                onDelete={onDelete}
+                isMobile
+              />
+            </SwipeableRow>
+          ))}
+          {activeTasks.length === 0 && !isMobileAdding && (
+            <div className="surface-card flex flex-col items-center justify-center rounded-xl border border-dashed border-line px-6 py-10 text-center">
+              <Icon name={STATUS_ICONS[mobileStatus]} size={22} className="mb-1.5 text-muted/60" />
+              <p className="type-caption text-muted">No tasks in {mobileStatus}</p>
+            </div>
+          )}
+        </div>
+        {isMobileAdding ? (
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={mobileQuickTitle}
+              onChange={e => setMobileQuickTitle(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitMobileQuickAdd();
+                } else if (e.key === 'Escape') {
+                  setMobileQuickTitle('');
+                  setIsMobileAdding(false);
+                }
+              }}
+              onBlur={submitMobileQuickAdd}
+              placeholder={`New ${mobileStatus} task…`}
+              enterKeyHint="done"
+              autoFocus
+              className="type-body h-11 flex-1 rounded-xl border border-line bg-inset px-3 text-base text-ink placeholder:text-muted focus:border-primary focus:outline-hidden"
+            />
+            <button
+              type="button"
+              onMouseDown={e => e.preventDefault()}
+              onClick={submitMobileQuickAdd}
+              className="h-11 shrink-0 rounded-xl bg-primary px-4 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-hover"
+            >
+              Add
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setIsMobileAdding(true)}
+            className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-line bg-surface px-3 text-sm font-semibold text-muted transition-colors active:bg-inset"
+          >
+            <Icon name="add-01" size={16} />
+            <span>Add task to {mobileStatus}</span>
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <Kanban

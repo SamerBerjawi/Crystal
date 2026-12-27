@@ -43,7 +43,7 @@ const AskCrystalWidget: React.FC<AskCrystalWidgetProps> = ({
               key={item.page}
               type="button"
               onClick={() => setCurrentPage(item.page)}
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-inset px-3.5 type-caption font-bold text-ink transition-colors hover:bg-surface pointer-coarse:min-h-11"
+              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-inset px-3.5 type-caption font-bold text-ink transition-colors hover:bg-surface pointer-coarse:min-h-11 max-md:min-h-11"
             >
               <Icon name={item.icon} size={15} className="text-primary" />
               <span>{item.label}</span>
@@ -116,7 +116,7 @@ const AskCrystalWidget: React.FC<AskCrystalWidgetProps> = ({
             key={chip.label}
             type="button"
             onClick={() => submitPrompt(chip.prompt)}
-            className="inline-flex h-8 cursor-pointer items-center rounded-full bg-inset px-3 type-caption font-semibold text-ink transition-colors hover:bg-primary-soft pointer-coarse:min-h-10"
+            className="inline-flex h-8 cursor-pointer items-center rounded-full bg-inset px-3 type-caption font-semibold text-ink transition-colors hover:bg-primary-soft pointer-coarse:min-h-10 max-md:min-h-11"
           >
             {chip.label}
           </button>

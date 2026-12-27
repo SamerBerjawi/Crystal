@@ -8,6 +8,7 @@ import Icon from '../../ui/Icon';
 import { useWidgetBox } from '../../ui/WidgetGrid';
 import { cn } from '../../../lib/utils';
 import { LIGHT_APPLE_SURFACE } from './overviewTheme';
+import { haptics } from '../../../utils/haptics';
 
 export interface NetWorthSeriesPoint {
   name: string;
@@ -153,6 +154,8 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
   const box = useWidgetBox();
   const isPrivate = useContext(PrivacyContext);
   const chartRef = useRef<HTMLDivElement | null>(null);
+  const scrubRef = useRef({ startX: 0, didScrub: false });
+  const lastTouchIdxRef = useRef<number | null>(null);
   const [chartSize, setChartSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -415,6 +418,47 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
     const rel = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
     const idx = Math.round(rel * (points.length - 1));
     if (idx !== hoverIdx) setHoverIdx(idx);
+    return idx;
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    scrubRef.current = { startX: e.clientX, didScrub: false };
+    lastTouchIdxRef.current = null;
+    if (e.pointerType !== 'touch') {
+      handleMove(e);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      if (Math.abs(e.clientX - scrubRef.current.startX) > 6) {
+        scrubRef.current.didScrub = true;
+      }
+      if (!scrubRef.current.didScrub) return;
+      const idx = handleMove(e);
+      if (idx !== lastTouchIdxRef.current) {
+        lastTouchIdxRef.current = idx;
+        haptics.selection();
+      }
+      return;
+    }
+    handleMove(e);
+  };
+
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      setHoverIdx(null);
+      lastTouchIdxRef.current = null;
+    }
+  };
+
+  const handleChartClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (scrubRef.current.didScrub) {
+      scrubRef.current.didScrub = false;
+      e.stopPropagation();
+      return;
+    }
+    onInspect();
   };
 
   const handleChartKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -603,6 +647,7 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
         ref={chartRef}
         role="slider"
         tabIndex={0}
+        data-no-swipe="true"
         aria-label="Net worth trajectory scrubber"
         aria-valuemin={0}
         aria-valuemax={Math.max(0, points.length - 1)}
@@ -612,11 +657,16 @@ export const NetWorthHorizonCard: React.FC<NetWorthHorizonCardProps> = ({
           'relative z-10 min-h-[128px] w-full flex-1 touch-pan-y focus-visible:outline-2 focus-visible:outline-offset-[-2px]',
           isDark ? 'focus-visible:outline-sky-400' : 'focus-visible:outline-[#111315]'
         )}
-        onPointerMove={handleMove}
-        onPointerDown={handleMove}
-        onPointerLeave={() => setHoverIdx(null)}
+        onPointerMove={handlePointerMove}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUpOrCancel}
+        onPointerCancel={handlePointerUpOrCancel}
+        onPointerLeave={() => {
+          setHoverIdx(null);
+          lastTouchIdxRef.current = null;
+        }}
         onBlur={() => setHoverIdx(null)}
-        onClick={onInspect}
+        onClick={handleChartClick}
         onKeyDown={handleChartKey}
       >
         <span className="sr-only" aria-live="polite">{activeSrText}</span>

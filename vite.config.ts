@@ -112,6 +112,16 @@ export default defineConfig(({ mode }) => {
           // lazy page chunks that use them instead of being preloaded from the entry (AUD-17).
           manualChunks(id) {
             if (id.includes('node_modules')) {
+              if (
+                id.includes('/react-dom/') ||
+                id.includes('\\react-dom\\') ||
+                id.includes('/react/') ||
+                id.includes('\\react\\') ||
+                id.includes('/scheduler/') ||
+                id.includes('\\scheduler\\')
+              ) {
+                return 'vendorReact';
+              }
               if (id.includes('react-aria') || id.includes('@react-aria')) {
                 return 'reactAria';
               }
@@ -123,6 +133,12 @@ export default defineConfig(({ mode }) => {
               }
               if (id.includes('@tanstack/react-query')) {
                 return 'reactQuery';
+              }
+              if (id.includes('@visx/') || id.includes('/d3-') || id.includes('\\d3-')) {
+                return 'charts';
+              }
+              if (id.includes('/zod/') || id.includes('\\zod\\')) {
+                return 'validation';
               }
             }
           },

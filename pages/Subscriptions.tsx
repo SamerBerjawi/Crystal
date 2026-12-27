@@ -15,6 +15,7 @@ import { Button } from '../components/ui/Actions';
 import { Badge } from '../components/ui/Display';
 import { Amount } from '../components/ui/Money';
 import { ConfirmDialog } from '../components/ui/Overlays';
+import { Select } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import Icon from '../components/ui/Icon';
@@ -339,12 +340,12 @@ const Subscriptions: React.FC = () => {
 
           {/* 3. Category Spend Breakdown Strip */}
           {active.length > 0 && categoryBreakdown.categories.length > 1 && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 text-sm scrollbar-none">
+            <div className="no-scrollbar mobile-scroll-fade-x flex items-center gap-2 overflow-x-auto pb-1 text-sm">
               <button
                 type="button"
                 onClick={() => setSelectedCategory('all')}
                 className={cn(
-                  'inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors border',
+                  'inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors border max-md:min-h-11 max-md:px-3.5',
                   selectedCategory === 'all'
                     ? 'bg-ink text-solid border-ink'
                     : 'bg-surface text-muted border-line hover:text-ink hover:bg-inset'
@@ -361,7 +362,7 @@ const Subscriptions: React.FC = () => {
                     type="button"
                     onClick={() => setSelectedCategory(cat.category === selectedCategory ? 'all' : cat.category)}
                     className={cn(
-                      'inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors border',
+                      'inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors border max-md:min-h-11 max-md:px-3.5',
                       selectedCategory === cat.category
                         ? 'bg-ink text-solid border-ink font-semibold'
                         : 'bg-surface text-muted border-line hover:text-ink hover:bg-inset'
@@ -389,27 +390,30 @@ const Subscriptions: React.FC = () => {
                 />
                 <input
                   type="search"
+                  inputMode="search"
+                  enterKeyHint="search"
                   aria-label="Search active services"
                   placeholder="Search active subscriptions..."
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  className={cn(controlStyles, 'h-9 pl-9 pr-3 text-xs w-full')}
+                  className={cn(controlStyles, 'h-9 pl-9 pr-3 text-xs w-full max-md:h-11 max-md:text-base [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden')}
                 />
               </div>
 
               <div className="flex items-center gap-2 ml-auto">
                 <span className="type-caption text-muted hidden sm:inline">Sort by:</span>
-                <select
+                <Select
+                  label="Sort by"
+                  variant="chip"
+                  options={[
+                    { id: 'amount_desc', label: 'Cost (highest first)' },
+                    { id: 'amount_asc', label: 'Cost (lowest first)' },
+                    { id: 'next_date', label: 'Next renewal date' },
+                    { id: 'name_asc', label: 'Name (A–Z)' },
+                  ]}
                   value={sortBy}
-                  onChange={e => setSortBy(e.target.value as SortOption)}
-                  className={cn(controlStyles, 'h-9 text-xs px-2.5 font-medium cursor-pointer')}
-                  aria-label="Sort subscriptions"
-                >
-                  <option value="amount_desc">Cost (highest first)</option>
-                  <option value="amount_asc">Cost (lowest first)</option>
-                  <option value="next_date">Next renewal date</option>
-                  <option value="name_asc">Name (A–Z)</option>
-                </select>
+                  onChange={id => setSortBy(id as SortOption)}
+                />
 
                 <span className="type-caption text-muted pl-1">
                   {filteredActive.length} of {active.length}
@@ -498,11 +502,13 @@ const Subscriptions: React.FC = () => {
                 />
                 <input
                   type="search"
+                  inputMode="search"
+                  enterKeyHint="search"
                   aria-label="Search stopped services"
                   placeholder="Search paused and cancelled..."
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  className={cn(controlStyles, 'h-9 pl-9 pr-3 text-xs w-full')}
+                  className={cn(controlStyles, 'h-9 pl-9 pr-3 text-xs w-full max-md:h-11 max-md:text-base [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden')}
                 />
               </div>
               <span className="type-caption text-muted">{filteredStopped.length} items</span>
@@ -564,11 +570,13 @@ const Subscriptions: React.FC = () => {
                 />
                 <input
                   type="search"
+                  inputMode="search"
+                  enterKeyHint="search"
                   aria-label="Search cards in wallet"
                   placeholder="Search cards, numbers, holders..."
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  className={cn(controlStyles, 'h-9 pl-9 pr-3 text-xs w-full')}
+                  className={cn(controlStyles, 'h-9 pl-9 pr-3 text-xs w-full max-md:h-11 max-md:text-base [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden')}
                 />
               </div>
 

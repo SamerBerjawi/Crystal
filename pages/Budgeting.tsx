@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Button as AriaButton } from 'react-aria-components';
 import { toast } from 'sonner';
 import { useLocalDate } from '../hooks/useLocalDay';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { Budget, Category, Transaction, Account, AppPreferences } from '../types';
 import { QUICK_CREATE_BUDGET_OPTIONS } from '../constants';
 import { formatCurrency, convertToMain, getMainCurrency, round2 } from '../utils';
@@ -92,6 +93,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const preferences = propsPreferences || contextPreferences.preferences;
 
   const today = useLocalDate();
+  const isPhone = useIsMobile();
   const [view, setView] = useState<BudgetView>('monthly');
   const [currentDate, setCurrentDate] = useState(today);
   const [selectedYear, setSelectedYear] = useState(today.getFullYear());
@@ -499,7 +501,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
         </div>
       </div>
 
-      <div role="note" aria-label="Budget forecast independence" className="flex items-start gap-2.5 rounded-[var(--radius-lg)] border border-line bg-inset/60 px-4 py-3 text-ink">
+      <div role="note" aria-label="Budget forecast independence" className="flex items-start gap-2.5 rounded-[var(--radius-lg)] border border-line bg-inset/60 px-4 py-3 text-ink max-md:px-3 max-md:py-2">
         <Icon name="info" size={18} className="mt-0.5 shrink-0 text-muted" />
         <p className="type-caption text-muted">
           <strong className="font-semibold text-ink">Budgets do not affect cash-flow forecasts.</strong>{' '}
@@ -509,8 +511,8 @@ const Budgeting: React.FC<BudgetingProps> = ({
 
       {view === 'annual' ? (
         <div className="space-y-6">
-          <section aria-label="Annual budget summary" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <section aria-label="Annual budget summary" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
               <div>
                 <p className="type-caption text-muted">Annual planned limits</p>
                 <p className="type-figure-lg text-ink"><Amount value={annualPlan.totals.planned} currency={mainCurrency} /></p>
@@ -535,45 +537,83 @@ const Budgeting: React.FC<BudgetingProps> = ({
           <section aria-label="Monthly breakdown" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-4">
             <h2 className="type-card-title text-ink">{selectedYear} monthly planner</h2>
             <p className="type-caption text-muted">Includes seasonal monthly overrides. Select a month to inspect its category breakdown.</p>
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="border-b border-line type-caption text-muted">
-                    <th className="py-2 pr-3 font-medium">Month</th>
-                    <th className="py-2 px-3 text-right font-medium">Planned</th>
-                    <th className="py-2 px-3 text-right font-medium">Budgeted actual</th>
-                    <th className="py-2 px-3 text-right font-medium">Unbudgeted</th>
-                    <th className="py-2 pl-3 text-right font-medium">Variance</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {annualPlan.months.map(row => (
-                    <tr
-                      key={row.key}
+            {isPhone ? (
+              <ul className="mt-3 divide-y divide-line">
+                {annualPlan.months.map(row => (
+                  <li key={row.key}>
+                    <button
+                      type="button"
                       onClick={() => {
                         setCurrentDate(new Date(row.month.year, row.month.month, 1));
                         setView('monthly');
                       }}
-                      className="cursor-pointer transition-colors hover:bg-inset"
+                      className="touch-feedback flex min-h-14 w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left active:bg-inset"
                     >
-                      <td className="py-2.5 pr-3 type-body-strong text-ink">
-                        <span className="inline-flex items-center gap-2">
-                          {row.label}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="type-body-strong text-ink">{row.label}</span>
                           {row.isCurrent && <Badge tone="positive">Current</Badge>}
                           {row.isFuture && <Badge tone="neutral">Future</Badge>}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 text-right type-figure-row text-ink"><Amount value={row.planned} currency={mainCurrency} /></td>
-                      <td className="py-2.5 px-3 text-right type-figure-row text-ink"><Amount value={row.budgetedActual} currency={mainCurrency} /></td>
-                      <td className="py-2.5 px-3 text-right type-figure-row text-muted"><Amount value={row.unbudgeted} currency={mainCurrency} /></td>
-                      <td className={`py-2.5 pl-3 text-right type-figure-row ${row.variance < 0 ? 'text-money-out' : 'text-money-in'}`}>
-                        <Amount value={row.variance} currency={mainCurrency} tone="flow" />
-                      </td>
+                        </div>
+                        <p className="type-caption mt-0.5 truncate text-muted">
+                          Planned <Amount value={row.planned} currency={mainCurrency} />
+                          {row.unbudgeted > 0 && <> · Unbudgeted <Amount value={row.unbudgeted} currency={mainCurrency} /></>}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <div className="text-right">
+                          <p className="type-figure-row text-ink"><Amount value={row.budgetedActual} currency={mainCurrency} /></p>
+                          <p className={`type-caption tabular-nums ${row.variance < 0 ? 'text-money-out' : 'text-money-in'}`}>
+                            <Amount value={row.variance} currency={mainCurrency} tone="flow" />
+                          </p>
+                        </div>
+                        <Icon name="ChevronRight" size={16} className="shrink-0 text-muted" />
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr className="border-b border-line type-caption text-muted">
+                      <th className="py-2 pr-3 font-medium">Month</th>
+                      <th className="py-2 px-3 text-right font-medium">Planned</th>
+                      <th className="py-2 px-3 text-right font-medium">Budgeted actual</th>
+                      <th className="py-2 px-3 text-right font-medium">Unbudgeted</th>
+                      <th className="py-2 pl-3 text-right font-medium">Variance</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {annualPlan.months.map(row => (
+                      <tr
+                        key={row.key}
+                        onClick={() => {
+                          setCurrentDate(new Date(row.month.year, row.month.month, 1));
+                          setView('monthly');
+                        }}
+                        className="cursor-pointer transition-colors hover:bg-inset"
+                      >
+                        <td className="py-2.5 pr-3 type-body-strong text-ink">
+                          <span className="inline-flex items-center gap-2">
+                            {row.label}
+                            {row.isCurrent && <Badge tone="positive">Current</Badge>}
+                            {row.isFuture && <Badge tone="neutral">Future</Badge>}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right type-figure-row text-ink"><Amount value={row.planned} currency={mainCurrency} /></td>
+                        <td className="py-2.5 px-3 text-right type-figure-row text-ink"><Amount value={row.budgetedActual} currency={mainCurrency} /></td>
+                        <td className="py-2.5 px-3 text-right type-figure-row text-muted"><Amount value={row.unbudgeted} currency={mainCurrency} /></td>
+                        <td className={`py-2.5 pl-3 text-right type-figure-row ${row.variance < 0 ? 'text-money-out' : 'text-money-in'}`}>
+                          <Amount value={row.variance} currency={mainCurrency} tone="flow" />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
 
           {annualPlan.categories.length > 0 && (

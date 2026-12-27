@@ -1,6 +1,7 @@
 import React, { useRef, useCallback, useState } from 'react';
 import { motion, useAnimation, PanInfo } from 'motion/react';
 import Icon from './ui/Icon';
+import { haptics } from '../utils/haptics';
 
 interface SwipeAction {
   /** Icon name (material symbols or Untitled UI) */
@@ -27,6 +28,8 @@ interface SwipeableRowProps {
   className?: string;
   /** Threshold in px to trigger full action (default: 80) */
   threshold?: number;
+  /** Whether a long/fast swipe left executes rightActions[0] immediately (default: true) */
+  allowFullSwipe?: boolean;
 }
 
 /**
@@ -43,6 +46,7 @@ const SwipeableRow: React.FC<SwipeableRowProps> = ({
   disabled = false,
   className = '',
   threshold = 80,
+  allowFullSwipe = true,
 }) => {
   const controls = useAnimation();
   const [revealedSide, setRevealedSide] = useState<'left' | 'right' | null>(null);
@@ -60,9 +64,19 @@ const SwipeableRow: React.FC<SwipeableRowProps> = ({
 
       const { offset, velocity } = info;
 
+      // Full-swipe trigger must run before the reveal check so long/fast swipes execute immediately.
+      if (allowFullSwipe && (offset.x < -(threshold * 2.5) || velocity.x < -1100) && rightActions.length > 0) {
+        haptics.impact('medium');
+        rightActions[0].onAction();
+        controls.start({ x: 0 });
+        setRevealedSide(null);
+        return;
+      }
+
       // Swipe left → reveal right actions
       if (offset.x < -threshold || velocity.x < -500) {
         if (rightActions.length > 0) {
+          haptics.impact('light');
           const revealWidth = Math.min(rightActions.length * 72, 216);
           actionWidth.current = revealWidth;
           controls.start({ x: -revealWidth });
@@ -74,6 +88,7 @@ const SwipeableRow: React.FC<SwipeableRowProps> = ({
       // Swipe right → reveal left actions
       if (offset.x > threshold || velocity.x > 500) {
         if (leftActions.length > 0) {
+          haptics.impact('light');
           const revealWidth = Math.min(leftActions.length * 72, 216);
           actionWidth.current = revealWidth;
           controls.start({ x: revealWidth });
@@ -82,21 +97,11 @@ const SwipeableRow: React.FC<SwipeableRowProps> = ({
         }
       }
 
-      // Full-swipe trigger (very fast or very far)
-      if (offset.x < -(threshold * 3) || velocity.x < -1200) {
-        if (rightActions.length > 0) {
-          rightActions[0].onAction();
-          controls.start({ x: 0 });
-          setRevealedSide(null);
-          return;
-        }
-      }
-
       // Bounce back
       controls.start({ x: 0 });
       setRevealedSide(null);
     },
-    [controls, disabled, leftActions, rightActions, threshold]
+    [controls, disabled, leftActions, rightActions, threshold, allowFullSwipe]
   );
 
   const handleTap = useCallback(() => {
@@ -112,6 +117,7 @@ const SwipeableRow: React.FC<SwipeableRowProps> = ({
 
     return (
       <div
+        aria-hidden={!isVisible}
         className={`absolute top-0 bottom-0 flex items-stretch z-0 transition-opacity duration-150 ${
           side === 'right' ? 'right-0' : 'left-0'
         } ${isVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
@@ -119,6 +125,9 @@ const SwipeableRow: React.FC<SwipeableRowProps> = ({
         {actions.map((action, i) => (
           <button
             key={i}
+            type="button"
+            tabIndex={isVisible ? 0 : -1}
+            aria-label={action.label || action.icon}
             onClick={(e) => {
               e.stopPropagation();
               action.onAction();
@@ -138,7 +147,7 @@ const SwipeableRow: React.FC<SwipeableRowProps> = ({
   };
 
   return (
-    <div className={`relative overflow-hidden w-full select-none ${className}`}>
+    <div data-no-swipe="true" className={`relative overflow-hidden w-full select-none ${className}`}>
       {/* Background actions */}
       {renderActions(leftActions, 'left')}
       {renderActions(rightActions, 'right')}
@@ -147,6 +156,7 @@ const SwipeableRow: React.FC<SwipeableRowProps> = ({
       <motion.div
         animate={controls}
         drag={disabled ? false : 'x'}
+        dragDirectionLock
         dragConstraints={{ left: -(rightActions.length * 72), right: leftActions.length * 72 }}
         dragElastic={0.15}
         onDragStart={handleDragStart}

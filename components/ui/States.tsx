@@ -38,7 +38,7 @@ export interface EmptyStateProps {
 
 /** An icon, one line on what belongs here, one action. Never an illustration. */
 export const EmptyState: React.FC<EmptyStateProps> = ({ icon = 'inbox', title, description, actionLabel, onAction, secondaryActionLabel, onSecondaryAction, className }) => (
-  <div className={cn('flex flex-col items-center justify-center px-6 py-16 text-center', className)}>
+  <div className={cn('flex flex-col items-center justify-center px-6 py-16 text-center max-md:py-10', className)}>
     <Icon name={icon} size={24} className="mb-3 text-muted" />
     <h3 className="type-card-title text-ink">{title}</h3>
     <p className="type-body mt-1 max-w-sm text-muted">{description}</p>

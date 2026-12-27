@@ -275,6 +275,7 @@ export const OverviewInspectors: React.FC<OverviewInspectorsProps> = props => {
       title={meta.title}
       description={meta.description}
       width={480}
+      mobileHeight={active?.kind && ['wealth', 'triage', 'runway', 'keyRatios'].includes(active.kind) ? 'content' : 'full'}
     >
       {active?.kind === 'wealth' && <WealthInspectorBody {...props} />}
       {active?.kind === 'triage' && <TriageInspectorBody {...props} />}

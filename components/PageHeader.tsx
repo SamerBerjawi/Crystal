@@ -4,7 +4,9 @@ import { motion, useReducedMotion } from 'motion/react';
 import type { Currency } from '../types';
 import { cn } from '../lib/utils';
 import Icon from './ui/Icon';
-import { CountUp } from './ui/Money';
+import { Amount, CountUp } from './ui/Money';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { getMainCurrency } from '../utils';
 
 const EASE_OUT_QUINT = [0.23, 1, 0.32, 1] as const;
 const EASE_OUT_QUART = [0.165, 0.84, 0.44, 1] as const;
@@ -207,10 +209,93 @@ const Rise: React.FC<{ index: number; className?: string; children: React.ReactN
   </motion.div>
 );
 
+const MobileStatValue: React.FC<{ stat: PageStat }> = ({ stat }) => {
+  const format = stat.format ?? 'number';
+  if (format === 'money') {
+    return <Amount value={stat.value} currency={stat.currency ?? getMainCurrency()} />;
+  }
+  if (format === 'percent') return <span className="tabular-nums">{Math.round(stat.value)}%</span>;
+  if (format === 'year') return <span className="tabular-nums">{stat.value <= 0 ? '—' : String(Math.round(stat.value))}</span>;
+  return <span className="tabular-nums">{Math.round(stat.value).toLocaleString()}</span>;
+};
+
 /** Title, headline figures and actions in one row. Search and notifications live in the app's top bar. */
 export const PageHeader: React.FC<PageHeaderProps> = ({ title, subtitle, stats = [], actions, className }) => {
+  const isPhone = useIsMobile();
   const isStill = useReducedMotion();
-  const Wrapper = isStill ? 'div' : Rise;
+  const Wrapper = isStill || isPhone ? 'div' : Rise;
+
+  if (isPhone) {
+    const isScrollStrip = stats.length >= 4;
+    return (
+      <header className={cn('mb-3 space-y-2.5', className)}>
+        <div className="min-w-0">
+          <h1 className="text-[1.875rem] font-extrabold leading-[2.2rem] tracking-[-0.02em] text-ink">{title}</h1>
+          {subtitle && stats.length === 0 && <p className="type-body mt-0.5 text-muted">{subtitle}</p>}
+        </div>
+        {stats.length > 0 && (
+          <dl
+            data-mobile-summary-strip="true"
+            className={cn(
+              'surface-card w-full divide-x divide-line rounded-[var(--radius-xl)]',
+              isScrollStrip
+                ? 'no-scrollbar mobile-scroll-fade-x flex overflow-x-auto pr-4'
+                : cn('grid', stats.length === 1 ? 'grid-cols-1' : stats.length === 2 ? 'grid-cols-2' : 'grid-cols-3')
+            )}
+          >
+            {stats.map(stat => (
+              <div
+                key={stat.label}
+                className={cn(
+                  'min-w-0 py-2.5',
+                  stats.length === 3 ? 'px-2' : 'px-3',
+                  isScrollStrip && 'min-w-[132px] flex-1 shrink-0',
+                  stats.length === 1 ? 'text-left' : 'text-center'
+                )}
+              >
+                <dt
+                  className={cn(
+                    'truncate font-bold uppercase text-muted',
+                    stats.length === 3
+                      ? 'text-[0.59375rem] tracking-[0.03em]'
+                      : 'text-[0.625rem] tracking-[0.06em]'
+                  )}
+                >
+                  {stat.label}
+                </dt>
+                <dd
+                  className={cn(
+                    'mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[1rem] font-extrabold leading-tight tracking-[-0.015em] text-ink',
+                    stats.length >= 2 && 'justify-center',
+                    stats.length >= 3 && '[&_.amount-fraction]:hidden'
+                  )}
+                >
+                  <span className="truncate"><MobileStatValue stat={stat} /></span>
+                  {stat.badge && (
+                    <span
+                      title={stat.badgeTitle}
+                      className={cn(
+                        'shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none',
+                        BADGE_TONES[stat.badgeTone ?? 'pine']
+                      )}
+                    >
+                      {stat.badge}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {actions && (
+          <div className="flex w-full flex-wrap items-center gap-2">
+            {actions}
+          </div>
+        )}
+      </header>
+    );
+  }
+
   return (
     <header className={cn('mb-6 flex flex-wrap items-center gap-x-[clamp(28px,4vw,72px)] gap-y-4', className)}>
       <div className="min-w-0 max-md:w-full">

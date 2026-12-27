@@ -425,7 +425,16 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
     <section aria-label={selected.name} className="min-w-0 space-y-4">
       <div className="space-y-4 rounded-[var(--radius-xl)] surface-card p-6 max-md:p-5">
         <header className="flex flex-wrap items-center gap-3">
-          {isPhone && <IconButton icon="arrow-left-01" label="Back to the list" className="mr-auto" onPress={() => setSelectedId(null)} />}
+          {isPhone && (
+            <button
+              type="button"
+              onClick={() => setSelectedId(null)}
+              className="touch-feedback -ml-1.5 mr-auto inline-flex min-h-11 cursor-pointer items-center gap-0.5 rounded-full px-2 text-[0.9375rem] font-semibold text-primary"
+            >
+              <Icon name="chevron_left" size={20} className="shrink-0" />
+              <span>Merchants</span>
+            </button>
+          )}
           <div className="flex min-w-0 flex-1 items-center gap-3 max-md:order-last max-md:basis-full">
             {entityLogo(selected, 48)}
             <div className="min-w-0 flex-1">

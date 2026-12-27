@@ -30,8 +30,8 @@ export const buttonStyles = cva(
         destructive: 'bg-money-out text-on-danger data-[hovered]:brightness-95 data-[pressed]:brightness-90',
       },
       size: {
-        sm: 'h-8 px-3 text-[.8125rem] pointer-coarse:h-11 pointer-coarse:px-4',
-        md: 'h-10 px-[18px] text-sm pointer-coarse:h-11',
+        sm: 'h-8 px-3 text-[.8125rem] pointer-coarse:h-11 pointer-coarse:px-4 max-md:h-11 max-md:px-4',
+        md: 'h-10 px-[18px] text-sm pointer-coarse:h-11 max-md:h-11',
         lg: 'h-12 px-6 text-[.9375rem]',
       },
       block: { true: 'w-full' },
@@ -86,7 +86,7 @@ export const Tooltip: React.FC<{
   </TooltipTrigger>
 );
 
-const iconButtonStyles = cva(`${pressable} shrink-0 rounded-full size-10 pointer-coarse:size-11`, {
+const iconButtonStyles = cva(`${pressable} shrink-0 rounded-full size-10 pointer-coarse:size-11 max-md:size-11`, {
   variants: {
     variant: {
       plain: 'text-ink data-[hovered]:bg-inset data-[pressed]:bg-inset',

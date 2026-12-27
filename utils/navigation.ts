@@ -134,6 +134,27 @@ export const FOLDED_PAGE_GROUPS: { pages: { page: Page; label: string }[] }[] = 
 
 export const PHONE_BAR_HUBS = ['overview', 'accounts', 'transactions', 'planning'];
 
+const FOLDED_TAB_ICONS: Partial<Record<Page, string>> = {
+  Subscriptions: 'repeat',
+  Wrapped: 'sparkles',
+  'Tax Pack': 'file-02',
+  Categories: 'grid_view',
+  Tags: 'tag-01',
+};
+
+/** Flattens folded secondary pages into a single horizontal tab strip on mobile (<768px) to avoid stacked double tab bars. */
+export const mobileTabsForHub = (hub: Hub): HubTab[] =>
+  hub.tabs.flatMap(tab => {
+    if (tab.tab) return [tab];
+    const group = FOLDED_PAGE_GROUPS.find(g => g.pages[0]?.page === tab.page);
+    if (!group) return [tab];
+    return group.pages.map((entry, idx) => ({
+      label: entry.label,
+      page: entry.page,
+      icon: idx === 0 ? tab.icon : (FOLDED_TAB_ICONS[entry.page] ?? tab.icon),
+    }));
+  });
+
 export const hubForPage = (page: Page): Hub =>
   HUBS.find(hub => hub.home === page || hub.tabs.some(tab => tab.page === page) || hub.otherPages?.includes(page)) ?? HUBS[0];
 

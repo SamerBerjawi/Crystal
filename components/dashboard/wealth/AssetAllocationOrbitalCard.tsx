@@ -119,8 +119,8 @@ export const AssetAllocationOrbitalCard: React.FC<AssetAllocationOrbitalCardProp
   const size = 196;
   const cx = size / 2;
   const cy = size / 2;
-  const rOuter = 80;
-  const rInner = 56;
+  const rOuter = 82;
+  const rInner = 60;
   const cOuter = 2 * Math.PI * rOuter;
   const cInner = 2 * Math.PI * rInner;
   const ringGap = rankedAssets.length > 1 ? 5 : 0;
@@ -231,7 +231,7 @@ export const AssetAllocationOrbitalCard: React.FC<AssetAllocationOrbitalCardProp
             })}
 
             {/* Inner debt track & arc */}
-            <circle cx={cx} cy={cy} r={rInner} fill="none" stroke={trackColor} strokeWidth={12} />
+            <circle cx={cx} cy={cy} r={rInner} fill="none" stroke={trackColor} strokeWidth={10} />
             {debtArc > 0 && (
               <circle
                 cx={cx}
@@ -239,7 +239,7 @@ export const AssetAllocationOrbitalCard: React.FC<AssetAllocationOrbitalCardProp
                 r={rInner}
                 fill="none"
                 stroke={debtRingColor}
-                strokeWidth={12}
+                strokeWidth={10}
                 strokeLinecap="round"
                 strokeDasharray={`${Math.max(4, debtArc).toFixed(1)} ${cInner.toFixed(1)}`}
                 transform={`rotate(-90 ${cx} ${cy})`}
@@ -249,11 +249,11 @@ export const AssetAllocationOrbitalCard: React.FC<AssetAllocationOrbitalCardProp
           </svg>
 
           {/* Centered HTML Readout (preserves <Amount /> privacy & currency formatting) */}
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8 text-center">
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-7 text-center">
             <span className={cn('max-w-full truncate text-[11px] font-semibold', mutedClass)}>
               {hoveredItem ? hoveredItem.name : 'Net worth'}
             </span>
-            <span className="mt-0.5 max-w-full truncate text-base font-black leading-tight tabular-nums">
+            <span className="mt-0.5 max-w-full truncate text-[0.875rem] font-black leading-tight tabular-nums sm:text-base">
               <Amount value={toDisplay(hoveredItem ? hoveredItem.value : netWorth)} currency={currency} />
             </span>
             {hoveredItem && (

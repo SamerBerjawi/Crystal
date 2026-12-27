@@ -6,6 +6,7 @@ import type { Occurrence } from '../utils/scheduleModel';
 import { toast } from 'sonner';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -66,6 +67,7 @@ const Sortable: React.FC<{ id: string; children: (handle: React.ReactNode) => Re
 
 /** Goals, on a page of their own (D-017, D-042). Progress comes from each goal's own saved amount (D-094). */
 const Goals: React.FC = () => {
+  const isPhone = useIsMobile();
   const { financialGoals, goalOrder, setGoalOrder, saveFinancialGoal, deleteFinancialGoal } = useGoalsContext();
   const { accounts } = useAccountsContext();
   const { preferences } = usePreferencesContext();
@@ -91,6 +93,7 @@ const Goals: React.FC = () => {
   const [contributingGoalId, setContributingGoalId] = useState<string | null>(null);
   const contributingGoal = financialGoals.find(goal => goal.id === contributingGoalId);
   const [view, setView] = useState('cards');
+  const effectiveView = isPhone ? 'cards' : view;
   const [schedule, setSchedule] = useState<'account' | 'month'>('account');
   const [accountFilter, setAccountFilter] = useState(ALL);
   const [isReordering, setReordering] = useState(false);
@@ -240,7 +243,7 @@ const Goals: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-8 max-md:space-y-4">
-      <PageHeader title="Goals" stats={pageStats} actions={<Button icon="add-01" onPress={() => openForm()}>New goal</Button>} />
+      <PageHeader title="Goals" stats={isPhone && financialGoals.length > 0 ? [] : pageStats} actions={<Button icon="add-01" onPress={() => openForm()}>New goal</Button>} />
 
       {financialGoals.length === 0 ? (
         <EmptyState icon="target-01" title="No goals yet" description="Set a number and a date, and Crystal works out the monthly amount." actionLabel="New goal" onAction={() => openForm()} />
@@ -249,25 +252,27 @@ const Goals: React.FC = () => {
           <section aria-label="Goals summary" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3">
               {ringData.length > 0 && (
-                <div className="mx-auto shrink-0 sm:mx-0" style={{ width: 250 }}>
+                <div className="mx-auto shrink-0 sm:mx-0" style={{ width: isPhone ? 210 : 250 }}>
                   <RingChart
                     data={ringData}
-                    endAngle={Math.PI / 2}
-                    size={250}
+                    endAngle={isPhone ? Math.PI : Math.PI / 2}
+                    size={isPhone ? 210 : 250}
                     startAngle={-Math.PI}
+                    enterStaggerScale={isPhone ? 0 : 1}
+                    enterTransition={isPhone ? { duration: 0 } : undefined}
                   >
                     <RingGrid />
                     {ringData.map((item, index) => (
                       <Ring index={index} key={item.label} />
                     ))}
-                    <RingLabels colorByRing />
-                    <RingCenter defaultLabel="Activity" />
+                    {!isPhone && <RingLabels colorByRing />}
+                    <RingCenter defaultLabel="Goals" />
                   </RingChart>
                 </div>
               )}
               <div className="min-w-[180px] flex-1">
                 <p className="type-label text-muted">Saved towards your goals</p>
-                <p className="type-figure-hero text-ink"><Amount value={savings.saved} currency={getMainCurrency()} countUp /></p>
+                <p className="type-figure-hero text-ink"><Amount value={savings.saved} currency={getMainCurrency()} countUp={!isPhone} /></p>
               </div>
               {rings.slice(1).filter(ring => ring.count > 0).map(ring => (
                 <div key={ring.category}>
@@ -313,12 +318,12 @@ const Goals: React.FC = () => {
             <Select className="w-56 max-sm:w-full" label="Show goals for" options={accountOptions} value={accountFilter} onChange={setAccountFilter} />
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="ghost" onPress={toggleAll}>{allIncluded ? 'Take all out of forecast' : 'Include all in forecast'}</Button>
-              {view === 'cards' && <Button variant={isReordering ? 'primary' : 'secondary'} icon="arrow-up-down" onPress={() => setReordering(on => !on)}>{isReordering ? 'Done' : 'Reorder'}</Button>}
-              <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />
+              {effectiveView === 'cards' && <Button variant={isReordering ? 'primary' : 'secondary'} icon="arrow-up-down" onPress={() => setReordering(on => !on)}>{isReordering ? 'Done' : 'Reorder'}</Button>}
+              {!isPhone && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
             </div>
           </div>
 
-          {view === 'table' ? (
+          {effectiveView === 'table' ? (
             <GoalTable goals={visibleGoals} accounts={accounts} today={today} onEdit={openForm} onShowForecast={showGoalForecast} onContribute={goal => setContributingGoalId(goal.id)} onDelete={setDeletingGoal} onToggleComplete={toggleComplete} />
           ) : tree.length > 0 ? (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
