@@ -361,3 +361,44 @@ test('links saved without identifiers survive renewal via the linked account IBA
   const withIban = [{ ...existing[0], accountNumber: 'BE11' }];
   assert.equal(matchExistingProviderAccount(withIban, { uid: 'n1', accountNumber: 'BE22' }, { name: 'Compte courant' }), undefined);
 });
+
+test('bank fees with billing periods use booking_date while card purchases keep purchase date', () => {
+  const mapCtx = { linkedAccountId: 'acc-1', providerAccountId: 'prov-1', currency: 'EUR' as const, connectionId: 'conn-1' };
+
+  const feeRange = mapEnableBankingTransaction({
+    entry_reference: 'fee-1',
+    booking_date: '2026-11-30',
+    transaction_amount: { amount: '4.00', currency: 'EUR' },
+    credit_debit_indicator: 'DBIT',
+    remittance_information: ['Beheerskosten rekening periode 01/11/2026 - 30/11/2026'],
+  }, mapCtx);
+  assert.equal(feeRange?.date, '2026-11-30');
+
+  const cardFeeRange = mapEnableBankingTransaction({
+    entry_reference: 'fee-2',
+    booking_date: '2026-11-30',
+    transaction_amount: { amount: '4.00', currency: 'EUR' },
+    credit_debit_indicator: 'DBIT',
+    remittance_information: ['Debit card fee 01/11/2026 to 30/11/2026'],
+  }, mapCtx);
+  assert.equal(cardFeeRange?.date, '2026-11-30');
+
+  const cardPurchaseFromText = mapEnableBankingTransaction({
+    entry_reference: 'card-1',
+    booking_date: '2026-11-30',
+    transaction_amount: { amount: '25.50', currency: 'EUR' },
+    credit_debit_indicator: 'DBIT',
+    remittance_information: ['Betaling met bankkaart bij DELHAIZE te ELSENE op 28/11/2026'],
+  }, mapCtx);
+  assert.equal(cardPurchaseFromText?.date, '2026-11-28');
+
+  const explicitTxDate = mapEnableBankingTransaction({
+    entry_reference: 'card-2',
+    booking_date: '2026-11-30',
+    transaction_date: '2026-11-28',
+    transaction_amount: { amount: '19.99', currency: 'EUR' },
+    credit_debit_indicator: 'DBIT',
+    remittance_information: ['Supermarket'],
+  }, mapCtx);
+  assert.equal(explicitTxDate?.date, '2026-11-28');
+});

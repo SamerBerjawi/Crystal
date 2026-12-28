@@ -48,3 +48,20 @@ test('D-AT-10 the form round-trips the policy and never sets one on accounts tha
   const plain = acc();
   assert.equal(buildAccount(draftFromAccount(plain), { base: plain }).balancePolicy, undefined);
 });
+
+test('non-booked balance reports (e.g. ITAV/XPCD) update drifted linked accounts to match the bank report', () => {
+  const drifted = acc({ balance: 40.55 });
+  const revolutReport = { amount: 5.79, currency: 'EUR' as const, type: 'ITAV', observedAt: '2026-12-28T10:00:00' };
+  const { account, outcome } = applyBankBalance(drifted, revolutReport, [], { todayIso: '2026-12-28', updateBalance: true });
+  assert.equal(outcome, 'updated');
+  assert.equal(account.balance, 5.79);
+  assert.deepEqual(account.bankObservation, revolutReport);
+});
+
+test('future-dated offsets use safe decimal math', () => {
+  const futureA = tx({ id: 'f1', amount: -0.1 });
+  const futureB = tx({ id: 'f2', amount: -0.2 });
+  const { account, outcome } = applyBankBalance(acc({ balance: 5372.56 }), { amount: 5372.49, currency: 'EUR', type: 'CLBD', observedAt: '2026-12-28T10:00:00' }, [futureA, futureB], { todayIso: '2026-12-28', updateBalance: true });
+  assert.equal(outcome, 'updated');
+  assert.equal(account.balance, 5372.19);
+});
