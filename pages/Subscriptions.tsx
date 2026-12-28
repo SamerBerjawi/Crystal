@@ -3,7 +3,7 @@ import React, { useMemo, useState } from 'react';
 import { useLocalDate } from '../hooks/useLocalDay';
 import { toast } from 'sonner';
 import type { Membership, RecurringTransaction } from '../types';
-import { convertToMain, parseLocalDate, getMainCurrency, round2 } from '../utils';
+import { formatCurrency, parseLocalDate, getMainCurrency, round2, safeAdd } from '../utils';
 import MembershipModal from '../components/MembershipModal';
 import LoyaltyCard from '../components/LoyaltyCard';
 import PageHeader, { type PageStat } from '../components/PageHeader';
@@ -25,7 +25,7 @@ import { getCategoryDetails } from '../utils/categories';
 import { useAccountsContext, usePreferencesContext, useTransactionsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useScheduleContext } from '../contexts/FinancialDataContext';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { iso, nextDates, monthlyEquivalent, type Occurrence } from '../utils/scheduleModel';
+import { iso, makeConverter, nextDates, monthlyEquivalent, type Occurrence } from '../utils/scheduleModel';
 import EventDetailSheet from '../components/EventDetailSheet';
 import RecurringOverrideModal from '../components/RecurringOverrideModal';
 import { subscriptionAudit } from '../utils/subscriptionAudit';
@@ -54,7 +54,6 @@ type Scope = 'all' | 'services';
 type SortOption = 'amount_desc' | 'amount_asc' | 'next_date' | 'name_asc';
 type SeriesDraft = Omit<RecurringTransaction, 'id'> & { id?: string };
 
-const convert = (amount: number, currency: Parameters<typeof convertToMain>[1]) => convertToMain(amount, currency);
 const shortDay = (date: string) => parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** Services and cards in one place (D-028). Pausing changes what Crystal counts, and cancels nothing with the provider (D-093). */
@@ -74,6 +73,11 @@ const Subscriptions: React.FC = () => {
   const [sortBy, setSortBy] = useState<SortOption>('amount_desc');
 
   const { preferences, setPreferences } = usePreferencesContext();
+  const mainCurrency = getMainCurrency();
+  const convert = useMemo(
+    () => makeConverter(mainCurrency, preferences.conversionRates),
+    [mainCurrency, preferences.conversionRates],
+  );
   const ignored = useMemo(() => preferences.ignoredSubscriptions ?? [], [preferences.ignoredSubscriptions]);
   const [editing, setEditing] = useState<SeriesDraft | null>(null);
   const [isFormOpen, setFormOpen] = useState(false);
@@ -110,12 +114,22 @@ const Subscriptions: React.FC = () => {
     () => ({ transactions, overrides: recurringTransactionOverrides, accounts }),
     [transactions, recurringTransactionOverrides, accounts]
   );
-  const totals = useMemo(() => serviceTotals(active, today, convert, renewalOptions), [active, today, renewalOptions]);
-  const coming = useMemo(() => renewals(active, today, convert, 30, renewalOptions), [active, today, renewalOptions]);
-  const saved = useMemo(() => savedByPausing(paused, convert), [paused]);
+  const totals = useMemo(() => serviceTotals(active, today, convert, renewalOptions), [active, today, convert, renewalOptions]);
+  const coming = useMemo(() => renewals(active, today, convert, 30, renewalOptions), [active, today, convert, renewalOptions]);
+  const saved = useMemo(() => savedByPausing(paused, convert), [paused, convert]);
   const expiring = useMemo(() => expiringCards(memberships, today), [memberships, today]);
   const changes = useMemo(() => priceChanges(active, transactions, ignored, today), [active, transactions, ignored, today]);
-  const audit = useMemo(() => subscriptionAudit(active, transactions, today, convert, ignored), [active, transactions, today, ignored]);
+  const audit = useMemo(() => subscriptionAudit(active, transactions, today, convert, ignored), [active, transactions, today, convert, ignored]);
+
+  const activeMeta = useMemo(() => {
+    const costById = new Map<string, number>();
+    const nextById = new Map<string, string | undefined>();
+    for (const item of active) {
+      costById.set(item.id, convert(monthlyEquivalent(item), item.currency));
+      nextById.set(item.id, nextDates(item, today, 1)[0]);
+    }
+    return { costById, nextById };
+  }, [active, today, convert]);
 
   // Category breakdown for active subscriptions
   const categoryBreakdown = useMemo(() => {
@@ -123,18 +137,18 @@ const Subscriptions: React.FC = () => {
     let totalMonthly = 0;
     active.forEach(item => {
       const cat = item.category || 'Other';
-      const monthlyCost = convert(monthlyEquivalent(item), item.currency);
-      totalMonthly += monthlyCost;
+      const monthlyCost = activeMeta.costById.get(item.id) ?? 0;
+      totalMonthly = safeAdd(totalMonthly, monthlyCost);
       const cur = map.get(cat) || { count: 0, monthly: 0 };
-      map.set(cat, { count: cur.count + 1, monthly: cur.monthly + monthlyCost });
+      map.set(cat, { count: cur.count + 1, monthly: safeAdd(cur.monthly, monthlyCost) });
     });
 
     const categories = [...map.entries()]
-      .map(([cat, data]) => ({ category: cat, ...data }))
+      .map(([cat, data]) => ({ category: cat, count: data.count, monthly: round2(data.monthly) }))
       .sort((a, b) => b.monthly - a.monthly);
 
     return { totalMonthly: round2(totalMonthly), categories };
-  }, [active]);
+  }, [active, activeMeta]);
 
   // Filtered and sorted active services
   const filteredActive = useMemo(() => {
@@ -151,27 +165,20 @@ const Subscriptions: React.FC = () => {
       );
     }
     return [...list].sort((a, b) => {
-      const nameA = a.merchant || a.description || '';
-      const nameB = b.merchant || b.description || '';
-      const costA = convert(monthlyEquivalent(a), a.currency);
-      const costB = convert(monthlyEquivalent(b), b.currency);
-      const nextA = nextDates(a, today, 1)[0] || '9999-99-99';
-      const nextB = nextDates(b, today, 1)[0] || '9999-99-99';
-
       switch (sortBy) {
         case 'amount_desc':
-          return costB - costA;
+          return (activeMeta.costById.get(b.id) ?? 0) - (activeMeta.costById.get(a.id) ?? 0);
         case 'amount_asc':
-          return costA - costB;
+          return (activeMeta.costById.get(a.id) ?? 0) - (activeMeta.costById.get(b.id) ?? 0);
         case 'next_date':
-          return nextA.localeCompare(nextB);
+          return (activeMeta.nextById.get(a.id) || '9999-99-99').localeCompare(activeMeta.nextById.get(b.id) || '9999-99-99');
         case 'name_asc':
-          return nameA.localeCompare(nameB);
+          return (a.merchant || a.description || '').localeCompare(b.merchant || b.description || '');
         default:
           return 0;
       }
     });
-  }, [active, selectedCategory, searchQuery, sortBy, today]);
+  }, [active, selectedCategory, searchQuery, sortBy, activeMeta]);
 
   // Filtered stopped services
   const filteredStopped = useMemo(() => {
@@ -250,20 +257,51 @@ const Subscriptions: React.FC = () => {
   };
 
   const handleUpdatePrice = (change: SubscriptionPriceChange) => {
-    saveRecurringTransaction({ ...change.service, amount: change.newAmount });
-    setPreferences(prev => ({
-      ...prev,
-      ignoredSubscriptions: [...(prev.ignoredSubscriptions ?? []), change.key],
-    }));
+    const previousService = change.service;
+    const wasIgnored = ignored.includes(change.key);
     const name = change.service.merchant || change.service.description;
-    toast.success(`Updated ${name} to ${change.newAmount}`);
+    const formatted = formatCurrency(change.newAmount, change.service.currency);
+    saveSeriesEdit({ ...change.service, amount: change.newAmount }, null, () => {
+      setPreferences(prev => ({
+        ...prev,
+        ignoredSubscriptions: Array.from(new Set([...(prev.ignoredSubscriptions ?? []), change.key])),
+      }));
+      toast.success(`Updated ${name} to ${formatted}`, {
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            saveRecurringTransaction(previousService);
+            if (!wasIgnored) {
+              setPreferences(prev => ({
+                ...prev,
+                ignoredSubscriptions: (prev.ignoredSubscriptions ?? []).filter(k => k !== change.key),
+              }));
+            }
+          },
+        },
+      });
+    });
   };
 
   const handleDismissAlert = (key: string) => {
+    const wasIgnored = ignored.includes(key);
     setPreferences(prev => ({
       ...prev,
-      ignoredSubscriptions: [...(prev.ignoredSubscriptions ?? []), key],
+      ignoredSubscriptions: Array.from(new Set([...(prev.ignoredSubscriptions ?? []), key])),
     }));
+    toast('Alert dismissed', {
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          if (!wasIgnored) {
+            setPreferences(prev => ({
+              ...prev,
+              ignoredSubscriptions: (prev.ignoredSubscriptions ?? []).filter(k => k !== key),
+            }));
+          }
+        },
+      },
+    });
   };
 
   const track = (candidate: DetectedSubscription) => openForm(seriesFromDetected(candidate, today));
@@ -352,7 +390,9 @@ const Subscriptions: React.FC = () => {
                 )}
               >
                 <span>All</span>
-                <span className="opacity-80">({categoryBreakdown.totalMonthly ? `${getMainCurrency()} ${categoryBreakdown.totalMonthly}/mo` : ''} · {active.length})</span>
+                <span className="opacity-80">
+                  ({categoryBreakdown.totalMonthly > 0 ? <><Amount value={categoryBreakdown.totalMonthly} currency={mainCurrency} />/mo · </> : null}{active.length})
+                </span>
               </button>
               {categoryBreakdown.categories.map(cat => {
                 const catDetails = getCategoryDetails(cat.category, allCategories);
@@ -432,7 +472,7 @@ const Subscriptions: React.FC = () => {
                     service={service}
                     status="active"
                     accountName={accountName(service.accountId)}
-                    nextDate={nextDates(service, today, 1)[0]}
+                    nextDate={activeMeta.nextById.get(service.id)}
                     onEdit={() => openForm(service)}
                     quickAction={{
                       label: 'Pause',

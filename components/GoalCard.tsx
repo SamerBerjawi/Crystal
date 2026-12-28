@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { FinancialGoal } from '../types';
 import { convertToMain, parseLocalDate, getMainCurrency } from '../utils';
+import type { Converter } from '../utils/scheduleModel';
 import { goalCardView, planLine, type GoalCardView, type PlanLine } from '../utils/goalsModel';
 import { cn } from '../lib/utils';
 import { Button, IconButton } from './ui/Actions';
@@ -55,6 +56,7 @@ interface GoalCardProps {
   isIncluded: boolean;
   today: Date;
   onToggleIncluded: (goal: FinancialGoal) => void;
+  onTogglePaused?: (goal: FinancialGoal) => void;
   onToggleComplete: (goal: FinancialGoal) => void;
   onEdit: (goal: FinancialGoal) => void;
   onShowForecast?: (goal: FinancialGoal) => void;
@@ -62,8 +64,13 @@ interface GoalCardProps {
   onDuplicate: (goal: FinancialGoal) => void;
   onDelete: (goal: FinancialGoal) => void;
   onAddItem: (bucketId: string) => void;
-  /** Numerical priority ranking (#1, #2, etc.) */
+  /** Reactive currency converter matching the page's FX rates. */
+  convert?: Converter;
+  /** Compact one-line feasibility warning from the funding optimizer. */
+  feasibilityNote?: string;
+  /** Numerical priority ranking (#1, #2, etc.), shown when reordering. */
   priorityRank?: number;
+  showPriorityRank?: boolean;
   /** Handles shown in reorder mode. */
   reorder?: React.ReactNode;
 }
@@ -72,13 +79,14 @@ const goalMenu = (goal: FinancialGoal, view: GoalCardView, props: GoalCardProps)
   ...(!goal.isBucket && !view.done && props.onShowForecast ? [{ id: 'forecast', label: 'Next forecast movement', icon: 'chart-evaluation', onAction: () => props.onShowForecast!(goal) }] : []),
   ...(!goal.isBucket && props.onContribute ? [{ id: 'contribute', label: 'Contributions', icon: 'add-01', onAction: () => props.onContribute!(goal) }] : []),
   { id: 'complete', label: view.done ? 'Mark as not reached' : 'Mark as reached', icon: 'checkmark-circle-02', onAction: () => props.onToggleComplete(goal) },
+  ...(props.onTogglePaused ? [{ id: 'pause', label: goal.disabled ? 'Resume goal' : 'Pause goal', icon: goal.disabled ? 'play' : 'pause', onAction: () => props.onTogglePaused!(goal) }] : []),
   ...(goal.isBucket ? [{ id: 'add', label: 'Add an item', icon: 'add-01', onAction: () => props.onAddItem(goal.id) }] : []),
   { id: 'duplicate', label: 'Duplicate', icon: 'copy-01', onAction: () => props.onDuplicate(goal) },
   { id: 'delete', label: 'Delete', icon: 'delete-02', isDestructive: true, startsGroup: true, onAction: () => props.onDelete(goal) },
 ];
 
-const ItemRow: React.FC<{ item: FinancialGoal; today: Date; card: GoalCardProps }> = ({ item, today, card }) => {
-  const view = goalCardView(item, [], today, convertToMain);
+const ItemRow: React.FC<{ item: FinancialGoal; today: Date; card: GoalCardProps; convert: Converter }> = ({ item, today, card, convert }) => {
+  const view = goalCardView(item, [], today, convert);
   const status = GOAL_STATUS[view.status];
   return (
     <li className="flex items-center gap-2 py-2">
@@ -99,22 +107,22 @@ const ItemRow: React.FC<{ item: FinancialGoal; today: Date; card: GoalCardProps 
 
 /** A goal as Rivolo draws it: ring, three figures, and what a month gets you (D-042). Buckets expand. */
 const GoalCard: React.FC<GoalCardProps> = props => {
-  const { goal, items, isIncluded, today, onToggleIncluded, onEdit, reorder } = props;
+  const { goal, items, isIncluded, today, onToggleIncluded, onEdit, reorder, convert = convertToMain, feasibilityNote, showPriorityRank } = props;
   const [isOpen, setOpen] = useState(false);
-  const view = goalCardView(goal, items, today, convertToMain);
+  const view = goalCardView(goal, items, today, convert);
   const status = GOAL_STATUS[view.status];
-  const line = planLine(goal, view, today, convertToMain);
+  const line = planLine(goal, view, today, convert);
   const months = monthsLeft(view.date, today);
   const ringTone = view.status === 'off-track' ? 'loss' : view.status === 'at-risk' ? 'amber' : 'pine';
 
   return (
-    <article className="surface-card flex h-full flex-col gap-4 rounded-[var(--radius-xl)] p-5">
+    <article className={cn('surface-card flex h-full flex-col gap-4 rounded-[var(--radius-xl)] p-5', goal.disabled && 'opacity-75')}>
       <header className="flex items-start gap-3">
         <div className="relative shrink-0">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-inset text-ink">
             <Icon name={goal.isBucket ? 'folder' : 'flag'} size={20} />
           </span>
-          {props.priorityRank && (
+          {showPriorityRank && props.priorityRank && (
             <span
               title={`Priority #${props.priorityRank}`}
               className="absolute -top-1.5 -left-1.5 flex size-5 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-on-primary shadow-xs"
@@ -133,7 +141,7 @@ const GoalCard: React.FC<GoalCardProps> = props => {
         </div>
         {reorder ?? (
           <div className="flex shrink-0 flex-col items-end gap-1">
-            <Badge tone={status.tone}>{status.label}</Badge>
+            <Badge tone={goal.disabled ? 'neutral' : status.tone}>{goal.disabled ? 'Paused' : status.label}</Badge>
           </div>
         )}
       </header>
@@ -158,6 +166,13 @@ const GoalCard: React.FC<GoalCardProps> = props => {
         <Icon name={planIsGood(line) ? 'check' : 'info'} size={18} className="mt-0.5 shrink-0 text-muted" />
         <span><PlanText line={line} /></span>
       </p>
+
+      {feasibilityNote && !view.done && !goal.disabled && (
+        <p className="type-caption flex items-start gap-1.5 rounded-[var(--radius-md)] border border-amber/35 bg-amber-soft/70 px-2.5 py-1.5 text-attention-text">
+          <Icon name="alert-02" size={14} className="mt-0.5 shrink-0" />
+          <span>{feasibilityNote}</span>
+        </p>
+      )}
 
       {goal.milestones && goal.milestones.length > 0 && (
         <div className="rounded-[var(--radius-md)] border border-line/70 px-3 py-2">
@@ -185,7 +200,7 @@ const GoalCard: React.FC<GoalCardProps> = props => {
           </button>
           {isOpen && (
             <>
-              {items.length > 0 && <ul className="divide-y divide-line">{items.map(item => <ItemRow key={item.id} item={item} today={today} card={props} />)}</ul>}
+              {items.length > 0 && <ul className="divide-y divide-line">{items.map(item => <ItemRow key={item.id} item={item} today={today} card={props} convert={convert} />)}</ul>}
               <Button variant="ghost" size="sm" icon="add-01" onPress={() => props.onAddItem(goal.id)}>Add an item</Button>
             </>
           )}
@@ -193,10 +208,12 @@ const GoalCard: React.FC<GoalCardProps> = props => {
       )}
 
       <footer className="mt-auto flex items-center justify-between gap-2">
-        <Switch isSelected={isIncluded} onChange={() => onToggleIncluded(goal)} className="min-w-0 flex-1">In forecast</Switch>
+        <Switch isSelected={isIncluded} isDisabled={!!goal.disabled} onChange={() => onToggleIncluded(goal)} className="min-w-0 flex-1">
+          {goal.disabled ? 'Paused' : 'In forecast'}
+        </Switch>
         <div className="flex shrink-0 items-center gap-1">
-          {!goal.isBucket && props.onContribute && (
-            <Button variant="ghost" size="sm" onPress={() => props.onContribute!(goal)}>Contributions</Button>
+          {!goal.isBucket && !view.done && props.onContribute && (
+            <IconButton icon="add-01" label={`Add contribution to ${goal.name}`} onPress={() => props.onContribute!(goal)} />
           )}
           <Button variant="secondary" size="sm" onPress={() => onEdit(goal)}>Edit</Button>
           <Menu title={goal.name} trigger={<IconButton icon="more-horizontal" label={`Actions for ${goal.name}`} tooltipPlacement="left" />} items={goalMenu(goal, view, props)} />

@@ -1,5 +1,5 @@
 import React from 'react';
-import { parseLocalDate, getMainCurrency } from '../utils';
+import { parseLocalDate, getMainCurrency, round2, safeAdd } from '../utils';
 import { addDays, iso } from '../utils/scheduleModel';
 import type { ForecastEvent } from '../utils/forecastModel';
 import { Button } from './ui/Actions';
@@ -21,6 +21,7 @@ interface ForecastDayPanelProps {
   onClose: () => void;
   onEdit: (event: ForecastEvent) => void;
   onMove: (event: ForecastEvent, toDate: string) => void;
+  onPost?: (event: ForecastEvent) => void;
   onSkip?: (event: ForecastEvent) => void;
   onWithhold?: (event: ForecastEvent) => void;
   onAdd: () => void;
@@ -32,8 +33,8 @@ const fullDate = (date: string) => parseLocalDate(date).toLocaleDateString(undef
 const movable = (event: ForecastEvent) => (event.kind === 'recurring' || event.kind === 'bill') && !event.occurrence?.isReadOnly;
 
 /** A day or a bubble: what happens, what it leaves you with, and a date field to move it (FCT-05). */
-const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balance, title, nextIncomeDate, onClose, onEdit, onMove, onSkip, onWithhold, onAdd, onDetails }) => {
-  const net = events.reduce((sum, event) => sum + event.amount, 0);
+const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balance, title, nextIncomeDate, onClose, onEdit, onMove, onPost, onSkip, onWithhold, onAdd, onDetails }) => {
+  const net = round2(events.reduce((sum, event) => safeAdd(sum, event.amount), 0));
   return (
     <SidePanel
       isOpen
@@ -79,39 +80,28 @@ const ForecastDayPanel: React.FC<ForecastDayPanelProps> = ({ date, events, balan
                     <Button variant="secondary" onPress={() => onEdit(event)}>Edit</Button>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onMove(event, iso(addDays(parseLocalDate(event.date), 7)))}
-                      className="type-caption cursor-pointer rounded-full border border-line bg-solid px-2.5 py-1 font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface"
-                    >
+                    {onPost && event.occurrence && event.occurrence.status !== 'paid' && (
+                      <Button size="sm" variant="primary" icon="checkmark-circle-02" onPress={() => onPost(event)}>
+                        {event.amount > 0 ? 'Mark received' : 'Mark paid'}
+                      </Button>
+                    )}
+                    <Button size="sm" variant="secondary" onPress={() => onMove(event, iso(addDays(parseLocalDate(event.date), 7)))}>
                       +1 week
-                    </button>
+                    </Button>
                     {nextIncomeDate && nextIncomeDate > event.date && event.amount < 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onMove(event, nextIncomeDate)}
-                        className="type-caption cursor-pointer rounded-full border border-line bg-solid px-2.5 py-1 font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface"
-                      >
+                      <Button size="sm" variant="secondary" onPress={() => onMove(event, nextIncomeDate)}>
                         After next income
-                      </button>
+                      </Button>
                     )}
                     {onWithhold && event.occurrence?.bill?.id?.startsWith('warrant-tax-') && (
-                      <button
-                        type="button"
-                        onClick={() => onWithhold(event)}
-                        className="type-caption cursor-pointer rounded-full border border-line bg-solid px-2.5 py-1 font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface"
-                      >
+                      <Button size="sm" variant="secondary" onPress={() => onWithhold(event)}>
                         Withheld from income
-                      </button>
+                      </Button>
                     )}
                     {onSkip && (
-                      <button
-                        type="button"
-                        onClick={() => onSkip(event)}
-                        className="type-caption cursor-pointer rounded-full border border-line bg-solid px-2.5 py-1 font-medium text-muted transition-colors hover:border-line-strong hover:text-ink"
-                      >
+                      <Button size="sm" variant="ghost" onPress={() => onSkip(event)}>
                         {event.occurrence?.bill?.id?.startsWith('warrant-tax-') ? 'Mark as expired' : 'Skip this one'}
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </div>

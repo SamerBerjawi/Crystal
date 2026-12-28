@@ -11,13 +11,15 @@ import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, us
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { FinancialGoal } from '../types';
-import { convertToMain, getMainCurrency } from '../utils';
+import { formatCurrency, getMainCurrency, round2, safeAdd, safeSubtract } from '../utils';
+import { optimizeGoalFunding } from '../utils/goalOptimizer';
 import { sortAccountsByType } from '../utils/accountsModel';
 import { GoalEventDetailSheet } from '../components/EventDetailSheet';
 import GoalCard, { progressAccentColor } from '../components/GoalCard';
 import GoalOptimizerPanel from '../components/GoalOptimizerPanel';
 import GoalScenarioModal from '../components/GoalScenarioModal';
 import GoalTable from '../components/GoalTable';
+import GoalTimeline from '../components/GoalTimeline';
 import PageHeader, { type PageStat } from '../components/PageHeader';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Badge } from '../components/ui/Display';
@@ -35,7 +37,7 @@ import { buildEffectiveMerchantLogoOverrides, getAccountBrandfetchUrl, getMercha
 import { goalViews } from '../utils/budgetModel';
 import { RingChart, Ring, RingCenter, RingGrid, RingLabels } from '../src/components/charts';
 import { defaultForecastAccounts, forecastFromData, goalCategoryOf, horizonEnd, mergeWarrantTaxBills, nextGoalEvent, NO_ASSUMPTIONS, projectionImpact, type ForecastEvent } from '../utils/forecastModel';
-import { iso } from '../utils/scheduleModel';
+import { iso, makeConverter } from '../utils/scheduleModel';
 import {
   accountCoverage,
   completionChanges,
@@ -49,6 +51,17 @@ import {
 } from '../utils/goalsModel';
 
 const VIEWS = [{ id: 'cards', label: 'Cards' }, { id: 'table', label: 'Table' }];
+const PAGE_TABS = [
+  { id: 'overview', label: 'Goals' },
+  { id: 'timeline', label: 'Timeline' },
+  { id: 'plan', label: 'Plan & optimize' },
+];
+const STATUS_FILTERS = [
+  { id: 'active', label: 'Active' },
+  { id: 'reached', label: 'Reached' },
+  { id: 'paused', label: 'Paused' },
+  { id: 'all', label: 'All' },
+];
 const SCHEDULES = [{ id: 'account', label: 'By account' }, { id: 'month', label: 'By month' }];
 const DOTS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)'];
 const ALL = 'all';
@@ -89,31 +102,59 @@ const Goals: React.FC = () => {
   });
   const [isFormOpen, setFormOpen] = useState(!!editingGoal);
   const [parentForNew, setParentForNew] = useState<string | undefined>();
+  const [dateForNew, setDateForNew] = useState<string | undefined>();
+  const [accountForNew, setAccountForNew] = useState<string | undefined>();
   const [deletingGoal, setDeletingGoal] = useState<FinancialGoal | null>(null);
   const [contributingGoalId, setContributingGoalId] = useState<string | null>(null);
   const contributingGoal = financialGoals.find(goal => goal.id === contributingGoalId);
   const [view, setView] = useState('cards');
+  const [pageTab, setPageTab] = useState<'overview' | 'timeline' | 'plan'>('overview');
+  const [timelineMonths, setTimelineMonths] = useState<12 | 18 | 24>(12);
+  const [statusFilter, setStatusFilter] = useState<'active' | 'reached' | 'paused' | 'all'>('active');
   const effectiveView = isPhone ? 'cards' : view;
   const [schedule, setSchedule] = useState<'account' | 'month'>('account');
   const [accountFilter, setAccountFilter] = useState(ALL);
   const [isReordering, setReordering] = useState(false);
 
   const today = useLocalDate();
+  const mainCurrency = getMainCurrency();
+  const convert = useMemo(() => makeConverter(mainCurrency, preferences?.conversionRates), [mainCurrency, preferences?.conversionRates]);
   const sensors = useSensors(useSensor(PointerSensor), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const { expenseCategories } = useCategoryContext();
 
-  const projectGoals = useCallback((overrides = recurringTransactionOverrides) => {
+  const projectGoals = useCallback((overrides = recurringTransactionOverrides, goalIds: string[] = activeGoalIds) => {
     const selected = defaultForecastAccounts(accounts);
     return forecastFromData(
       { accounts, transactions, recurring: recurringTransactions, overrides, categories: expenseCategories,
         invoices, bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
-      selected, financialGoals, activeGoalIds, today, horizonEnd('1Y', today), convertToMain, NO_ASSUMPTIONS,
+      selected, financialGoals, goalIds, today, horizonEnd('1Y', today), convert, NO_ASSUMPTIONS,
       { goalOrder, globalCushion: preferences?.safeToSpendCushion ?? 0 },
     );
-  }, [accounts, transactions, recurringTransactions, recurringTransactionOverrides, expenseCategories, invoices, billsAndPayments, warrants, loanPaymentOverrides, financialGoals, activeGoalIds, today, goalOrder, preferences?.safeToSpendCushion]);
-  const goalProjection = useMemo(() => projectGoals(), [projectGoals]);
+  }, [accounts, transactions, recurringTransactions, recurringTransactionOverrides, expenseCategories, invoices, billsAndPayments, warrants, loanPaymentOverrides, financialGoals, activeGoalIds, today, convert, goalOrder, preferences?.safeToSpendCushion]);
+  const goalProjection = useMemo(
+    () => (financialGoals.length > 0 ? projectGoals() : null),
+    [financialGoals.length, projectGoals],
+  );
+  // Goal-free baseline timeline so the optimizer never double-counts active goals.
+  const goalFreeProjection = useMemo(
+    () => (financialGoals.length > 0 ? projectGoals(recurringTransactionOverrides, []) : null),
+    [financialGoals.length, projectGoals, recurringTransactionOverrides],
+  );
+  // Extended projection solely for the Timeline tab when the user picks 18m or 24m.
+  const timelineProjection = useMemo(() => {
+    if (pageTab !== 'timeline' || financialGoals.length === 0) return goalProjection;
+    if (timelineMonths <= 12) return goalProjection;
+    const selected = defaultForecastAccounts(accounts);
+    const extendedEnd = new Date(today.getFullYear(), today.getMonth() + timelineMonths, 0);
+    return forecastFromData(
+      { accounts, transactions, recurring: recurringTransactions, overrides: recurringTransactionOverrides, categories: expenseCategories,
+        invoices, bills: mergeWarrantTaxBills(billsAndPayments, warrants, selected, accounts), loanPaymentOverrides },
+      selected, financialGoals, activeGoalIds, today, extendedEnd, convert, NO_ASSUMPTIONS,
+      { goalOrder, globalCushion: preferences?.safeToSpendCushion ?? 0 },
+    );
+  }, [pageTab, timelineMonths, goalProjection, financialGoals, accounts, transactions, recurringTransactions, recurringTransactionOverrides, expenseCategories, invoices, billsAndPayments, warrants, loanPaymentOverrides, activeGoalIds, today, convert, goalOrder, preferences?.safeToSpendCushion]);
   const contributionLedger = useMemo(() => (contributingGoalId || financialGoals.some(goal => goal.bookedContributions?.length))
-    ? goalContributionLedger(accounts, transactions, [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices, goalProjection.goalReceiptClaims)
+    ? goalContributionLedger(accounts, transactions, [...billsAndPayments, ...warrants.flatMap(warrant => warrant.taxPayments ?? [])], invoices, goalProjection?.goalReceiptClaims)
     : null, [accounts, transactions, billsAndPayments, warrants, invoices, financialGoals, contributingGoalId, goalProjection]);
   const progress = useMemo(() => contributionLedger ? reconcileGoalProgress(financialGoals, contributionLedger, iso(today)) : null,
     [contributionLedger, financialGoals, today]);
@@ -123,32 +164,94 @@ const Goals: React.FC = () => {
     ? availableGoalReceipts(contributingGoal, financialGoals, contributionLedger, iso(today)) : [],
     [contributingGoal, financialGoals, contributionLedger, today]);
   const visibleGoals = useMemo(
-    () => displayGoals.filter(goal => accountFilter === ALL || !goal.paymentAccountId || goal.paymentAccountId === accountFilter),
-    [displayGoals, accountFilter]
+    () => displayGoals.filter(goal => {
+      const matchesAccount = (
+        accountFilter === ALL
+        || (!goal.paymentAccountId && !goal.destinationAccountId)
+        || goal.paymentAccountId === accountFilter
+        || goal.destinationAccountId === accountFilter
+      );
+      if (!matchesAccount) return false;
+      if (statusFilter === 'all') return true;
+      const done = isGoalDone(goal);
+      if (statusFilter === 'reached') return done;
+      if (statusFilter === 'paused') return !!goal.disabled && !done;
+      return !done && !goal.disabled;
+    }),
+    [displayGoals, accountFilter, statusFilter]
   );
   const tree = useMemo(() => goalTree(visibleGoals, goalOrder || []), [visibleGoals, goalOrder]);
-  const rings = useMemo(() => summaryRings(visibleGoals, convertToMain), [visibleGoals]);
+  const rings = useMemo(() => summaryRings(visibleGoals, convert), [visibleGoals, convert]);
+  const optimizerPreview = useMemo(
+    () => (goalFreeProjection && displayGoals.length > 0
+      ? optimizeGoalFunding({
+          goals: displayGoals,
+          activeGoalIds,
+          accounts,
+          days: goalFreeProjection.days,
+          today,
+          globalCushion: preferences?.safeToSpendCushion ?? 0,
+          convert,
+          goalOrder: goalOrder || [],
+          strategy: 'constant',
+          sortOrder: 'priority',
+        })
+      : null),
+    [goalFreeProjection, displayGoals, activeGoalIds, accounts, today, preferences?.safeToSpendCushion, convert, goalOrder],
+  );
+  const optimizerItemsById = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof optimizerPreview>['items'][number]>();
+    if (!optimizerPreview) return map;
+    for (const item of optimizerPreview.items) map.set(item.goalId, item);
+    return map;
+  }, [optimizerPreview]);
+  const feasibilityNotes = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!optimizerPreview) return map;
+    for (const item of optimizerPreview.items) {
+      if (!item.feasible && item.shortfall !== undefined) {
+        const suffix = item.fundingKind === 'overdue'
+          ? ' (overdue)'
+          : item.fundingKind === 'lump-sum'
+            ? ' due soon'
+            : '';
+        map.set(item.goalId, `Short ${formatCurrency(item.shortfall, mainCurrency)} on ${item.accountName}${suffix}`);
+      }
+    }
+    return map;
+  }, [optimizerPreview, mainCurrency]);
   const savings = rings[0];
-  const need = useMemo(() => monthlyNeed(visibleGoals, today, convertToMain), [visibleGoals, today]);
+  const need = useMemo(() => monthlyNeed(visibleGoals, today, convert), [visibleGoals, today, convert]);
   const coverageWarnings = useMemo(() => {
+    if (!goalProjection) return [];
     const todayBalances: Record<string, number> = {};
-    for (const acc of accounts) todayBalances[acc.id] = convertToMain(acc.balance, acc.currency);
-    return accountCoverage(visibleGoals, goalProjection.days, todayBalances, convertToMain);
-  }, [visibleGoals, accounts, goalProjection.days]);
+    for (const acc of accounts) todayBalances[acc.id] = convert(acc.balance, acc.currency);
+    return accountCoverage(visibleGoals, goalProjection.days, todayBalances, convert);
+  }, [visibleGoals, accounts, goalProjection, convert]);
   const targets = useMemo(() => {
     const nameOf = (id?: string) => accounts.find(account => account.id === id)?.name ?? '';
-    return monthlyTargetGroups(displayGoals, activeGoalIds, nameOf, today, convertToMain, schedule, 12, recurringTransactionOverrides, accountFilter === ALL ? undefined : accountFilter);
-  }, [displayGoals, activeGoalIds, accounts, today, schedule, recurringTransactionOverrides, accountFilter]);
+    return monthlyTargetGroups(displayGoals, activeGoalIds, nameOf, today, convert, schedule, 12, recurringTransactionOverrides, accountFilter === ALL ? undefined : accountFilter);
+  }, [displayGoals, activeGoalIds, accounts, today, convert, schedule, recurringTransactionOverrides, accountFilter]);
+  const targetsTotal = useMemo(
+    () => round2(targets.reduce(
+      (sum, g) => safeAdd(sum, g.items.reduce(
+        (s, i) => safeAdd(s, safeSubtract(safeAdd(i.savings, i.expense), i.income)),
+        0,
+      )),
+      0,
+    )),
+    [targets],
+  );
 
   const shares = useMemo(() => {
     const leaves = (node: GoalNode) => (node.goal.isBucket ? node.children : [node.goal]);
     return tree
-      .map(node => ({ id: node.goal.id, name: node.goal.name, saved: leaves(node).filter(goal => !isGoalDone(goal) && goalCategoryOf(goal) === 'savings').reduce((sum, goal) => sum + convertToMain(goal.currentAmount, goal.currency), 0) }))
+      .map(node => ({ id: node.goal.id, name: node.goal.name, saved: leaves(node).filter(goal => !isGoalDone(goal) && goalCategoryOf(goal) === 'savings').reduce((sum, goal) => safeAdd(sum, convert(goal.currentAmount, goal.currency)), 0) }))
       .filter(share => share.saved > 0);
-  }, [tree]);
+  }, [tree, convert]);
   const ringData = useMemo(
     () =>
-      goalViews(visibleGoals, convertToMain)
+      goalViews(visibleGoals, convert)
         .filter(goal => !goal.done && goal.target > 0)
         .slice(0, 5)
         .map(goal => {
@@ -160,9 +263,9 @@ const Goals: React.FC = () => {
             color: progressAccentColor(pct),
           };
         }),
-    [visibleGoals]
+    [visibleGoals, convert]
   );
-  const sharesTotal = shares.reduce((sum, share) => sum + share.saved, 0);
+  const sharesTotal = useMemo(() => round2(shares.reduce((sum, share) => safeAdd(sum, share.saved), 0)), [shares]);
 
   const accountOptions = useMemo<PickerOption[]>(() => {
     const used = new Set(financialGoals.map(goal => goal.paymentAccountId).filter(Boolean));
@@ -187,10 +290,17 @@ const Goals: React.FC = () => {
 
   const toggleIncluded = (goal: FinancialGoal) => {
     const related = financialGoals.filter(item => item.id === goal.id || (goal.isBucket && item.parentId === goal.id));
-    const disabled = isIncluded(goal);
-    related.forEach(item => saveFinancialGoal({ ...item, disabled }));
     const ids = related.map(item => item.id);
-    setActiveGoalIds(prev => (disabled ? prev.filter(id => !ids.includes(id)) : [...new Set([...prev, ...ids])]));
+    const removing = activeGoalIds.includes(goal.id);
+    setActiveGoalIds(prev => (removing ? prev.filter(id => !ids.includes(id)) : [...new Set([...prev, ...ids])]));
+  };
+
+  const togglePaused = (goal: FinancialGoal) => {
+    const related = financialGoals.filter(item => item.id === goal.id || (goal.isBucket && item.parentId === goal.id));
+    const nextDisabled = !goal.disabled;
+    related.forEach(item => saveFinancialGoal({ ...item, disabled: nextDisabled }));
+    const ids = related.map(item => item.id);
+    setActiveGoalIds(prev => (nextDisabled ? prev.filter(id => !ids.includes(id)) : [...new Set([...prev, ...ids])]));
   };
 
   const toggleAll = () => {
@@ -213,9 +323,11 @@ const Goals: React.FC = () => {
     else toast.info('No movement for this goal in the default forecast accounts over the next year.');
   };
 
-  const openForm = (goal?: FinancialGoal, parentId?: string) => {
+  const openForm = (goal?: FinancialGoal, parentId?: string, initialDate?: string, initialAccountId?: string) => {
     setEditingGoal(goal ? financialGoals.find(item => item.id === goal.id) ?? null : null);
     setParentForNew(parentId);
+    setDateForNew(initialDate);
+    setAccountForNew(initialAccountId);
     setFormOpen(true);
   };
 
@@ -223,7 +335,7 @@ const Goals: React.FC = () => {
     const source = financialGoals.find(item => item.id === goal.id);
     if (!source) return;
     const { id: _id, bookedContributions: _links, ...rest } = source;
-    saveFinancialGoal({ ...rest, name: `${goal.name} (Copy)` });
+    saveFinancialGoal({ ...rest, name: `${goal.name} (Copy)`, completed: false, currentAmount: 0, disabled: false });
   };
 
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
@@ -314,186 +426,202 @@ const Goals: React.FC = () => {
             </section>
           )}
 
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <Select className="w-56 max-sm:w-full" label="Show goals for" options={accountOptions} value={accountFilter} onChange={setAccountFilter} />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 max-sm:w-full">
+              <SegmentedControl items={PAGE_TABS} activeId={pageTab} onChange={id => setPageTab(id as 'overview' | 'timeline' | 'plan')} scrollable />
+              {pageTab !== 'plan' && (
+                <SegmentedControl items={STATUS_FILTERS} activeId={statusFilter} onChange={id => setStatusFilter(id as 'active' | 'reached' | 'paused' | 'all')} scrollable />
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="ghost" onPress={toggleAll}>{allIncluded ? 'Take all out of forecast' : 'Include all in forecast'}</Button>
-              {effectiveView === 'cards' && <Button variant={isReordering ? 'primary' : 'secondary'} icon="arrow-up-down" onPress={() => setReordering(on => !on)}>{isReordering ? 'Done' : 'Reorder'}</Button>}
-              {!isPhone && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
+              <Select className="w-52 max-sm:w-full" label="Show goals for" variant="chip" options={accountOptions} value={accountFilter} onChange={setAccountFilter} />
+              {pageTab === 'overview' && (
+                <>
+                  <Button variant="ghost" onPress={toggleAll}>{allIncluded ? 'Take all out of forecast' : 'Include all in forecast'}</Button>
+                  {effectiveView === 'cards' && <Button variant={isReordering ? 'primary' : 'secondary'} icon="arrow-up-down" onPress={() => setReordering(on => !on)}>{isReordering ? 'Done' : 'Reorder'}</Button>}
+                  {!isPhone && <SegmentedControl items={VIEWS} activeId={view} onChange={setView} />}
+                </>
+              )}
             </div>
           </div>
 
-          {effectiveView === 'table' ? (
-            <GoalTable goals={visibleGoals} accounts={accounts} today={today} onEdit={openForm} onShowForecast={showGoalForecast} onContribute={goal => setContributingGoalId(goal.id)} onDelete={setDeletingGoal} onToggleComplete={toggleComplete} />
-          ) : tree.length > 0 ? (
-            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-              <SortableContext items={tree.map(node => node.goal.id)} strategy={rectSortingStrategy}>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-                  {tree.map((node, index) => (
-                    <Sortable
-                      key={node.goal.id}
-                      id={node.goal.id}
-                      isOn={isReordering}
-                      extra={
-                        <>
-                          <IconButton icon="arrow-up-02" label={`Move ${node.goal.name} up`} isDisabled={index === 0} onPress={() => setGoalOrder(moveGoal(tree, node.goal.id, -1))} />
-                          <IconButton icon="arrow-down-02" label={`Move ${node.goal.name} down`} isDisabled={index === tree.length - 1} onPress={() => setGoalOrder(moveGoal(tree, node.goal.id, 1))} />
-                        </>
-                      }
-                    >
-                      {handle => (
-                        <GoalCard
-                          goal={node.goal}
-                          items={node.children}
-                          isIncluded={isIncluded(node.goal)}
-                          today={today}
-                          priorityRank={index + 1}
-                          onToggleIncluded={toggleIncluded}
-                          onToggleComplete={toggleComplete}
-                          onEdit={openForm}
-                          onShowForecast={showGoalForecast}
-                          onContribute={goal => setContributingGoalId(goal.id)}
-                          onDuplicate={duplicate}
-                          onDelete={setDeletingGoal}
-                          onAddItem={id => openForm(undefined, id)}
-                          reorder={handle}
-                        />
-                      )}
-                    </Sortable>
-                  ))}
-                </div>
-              </SortableContext>
-            </DndContext>
-          ) : (
-            <EmptyState icon="target-01" title="No goals for this account" description="Choose all accounts to see the rest." />
-          )}
-
-          <GoalOptimizerPanel
-            goals={displayGoals}
-            activeGoalIds={activeGoalIds}
-            accounts={accounts}
-            days={goalProjection.days}
-            today={today}
-            globalCushion={preferences.safeToSpendCushion ?? 0}
-            goalOrder={goalOrder || []}
-            convert={convertToMain}
-            onApplyGoalChange={saveFinancialGoal}
-          />
-
-          <section aria-label="Monthly targets" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-line/60">
-              <div>
-                <h2 className="type-card-title text-ink font-semibold">What your goals ask for</h2>
-                <p className="type-caption text-muted mt-0.5">
-                  12-month forward commitment schedule for goals included in your forecast.
-                </p>
-              </div>
-              <div className="flex items-center gap-3">
-                <SegmentedControl items={SCHEDULES} activeId={schedule} onChange={id => setSchedule(id as 'account' | 'month')} />
-              </div>
-            </div>
-
-            {targets.length > 0 ? (
-              <div className="mt-5 space-y-6">
-                {/* Visual Summary Metric Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="rounded-xl bg-inset/70 border border-line/60 p-3.5">
-                    <span className="type-caption block text-muted text-[11px] font-semibold uppercase tracking-wider">
-                      12-Month Total Planned
-                    </span>
-                    <span className="type-figure-lg block text-ink mt-0.5">
-                      <Amount
-                        value={targets.reduce((sum, g) => sum + g.items.reduce((s, i) => s + i.savings + i.expense - i.income, 0), 0)}
-                        currency={getMainCurrency()}
-                      />
-                    </span>
+          {pageTab === 'overview' ? (
+            effectiveView === 'table' ? (
+              <GoalTable goals={visibleGoals} accounts={accounts} today={today} convert={convert} onEdit={openForm} onShowForecast={showGoalForecast} onContribute={goal => setContributingGoalId(goal.id)} onDelete={setDeletingGoal} onToggleComplete={toggleComplete} />
+            ) : tree.length > 0 ? (
+              <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                <SortableContext items={tree.map(node => node.goal.id)} strategy={rectSortingStrategy}>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                    {tree.map((node, index) => (
+                      <Sortable
+                        key={node.goal.id}
+                        id={node.goal.id}
+                        isOn={isReordering}
+                        extra={
+                          <>
+                            <IconButton icon="arrow-up-02" label={`Move ${node.goal.name} up`} isDisabled={index === 0} onPress={() => setGoalOrder(moveGoal(tree, node.goal.id, -1))} />
+                            <IconButton icon="arrow-down-02" label={`Move ${node.goal.name} down`} isDisabled={index === tree.length - 1} onPress={() => setGoalOrder(moveGoal(tree, node.goal.id, 1))} />
+                          </>
+                        }
+                      >
+                        {handle => (
+                          <GoalCard
+                            goal={node.goal}
+                            items={node.children}
+                            isIncluded={isIncluded(node.goal)}
+                            today={today}
+                            convert={convert}
+                            feasibilityNote={feasibilityNotes.get(node.goal.id)}
+                            priorityRank={index + 1}
+                            showPriorityRank={isReordering}
+                            onToggleIncluded={toggleIncluded}
+                            onTogglePaused={togglePaused}
+                            onToggleComplete={toggleComplete}
+                            onEdit={openForm}
+                            onShowForecast={showGoalForecast}
+                            onContribute={goal => setContributingGoalId(goal.id)}
+                            onDuplicate={duplicate}
+                            onDelete={setDeletingGoal}
+                            onAddItem={id => openForm(undefined, id)}
+                            reorder={handle}
+                          />
+                        )}
+                      </Sortable>
+                    ))}
                   </div>
-                  <div className="rounded-xl bg-inset/70 border border-line/60 p-3.5">
-                    <span className="type-caption block text-muted text-[11px] font-semibold uppercase tracking-wider">
-                      Monthly Average
-                    </span>
-                    <span className="type-figure-lg block text-ink mt-0.5">
-                      <Amount
-                        value={targets.reduce((sum, g) => sum + g.items.reduce((s, i) => s + i.savings + i.expense - i.income, 0), 0) / 12}
-                        currency={getMainCurrency()}
-                      />
-                    </span>
-                  </div>
-                  <div className="rounded-xl bg-inset/70 border border-line/60 p-3.5">
-                    <span className="type-caption block text-muted text-[11px] font-semibold uppercase tracking-wider">
-                      {schedule === 'account' ? 'Contributing Accounts' : 'Scheduled Periods'}
-                    </span>
-                    <span className="type-figure-lg block text-ink mt-0.5">
-                      {targets.length} {schedule === 'account' ? (targets.length === 1 ? 'account' : 'accounts') : 'months'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Original Clean 2-Column Schedule Breakdown */}
-                <div className="mt-4 md:columns-2 md:gap-x-8">
-                  {targets.map((group, index) => {
-                    const acc = accounts.find(a => a.name === group.label || a.id === group.key);
-                    return (
-                      <section key={group.key} aria-label={group.label} className="mb-6 min-w-0 break-inside-avoid">
-                        <h3 className="type-body-strong flex items-center gap-2 text-ink">
-                          {schedule === 'account' && acc ? (
-                            <AccountLogo account={acc} size={20} />
-                          ) : (
-                            schedule === 'account' && (
-                              <span
-                                aria-hidden="true"
-                                className="size-2 shrink-0 rounded-full"
-                                style={{ backgroundColor: DOTS[index % DOTS.length] }}
-                              />
-                            )
-                          )}
-                          <span className="truncate">{group.label}</span>
-                        </h3>
-                      <ul className="mt-1 divide-y divide-line border-l-2 border-line pl-3">
-                        {group.items.map(item => (
-                          <li
-                            key={item.key}
-                            className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2"
-                          >
-                            <span className="type-body min-w-0 truncate text-muted">{item.label}</span>
-                            <span className="flex flex-wrap justify-end gap-x-4">
-                              {item.savings > 0 && (
-                                <span className="type-caption text-muted">
-                                  Saving{' '}
-                                  <span className="type-figure-row whitespace-nowrap text-ink">
-                                    <Amount value={item.savings} currency={getMainCurrency()} />
-                                  </span>
-                                </span>
-                              )}
-                              {item.expense > 0 && (
-                                <span className="type-caption text-muted">
-                                  Spending{' '}
-                                  <span className="type-figure-row whitespace-nowrap text-ink">
-                                    <Amount value={item.expense} currency={getMainCurrency()} />
-                                  </span>
-                                </span>
-                              )}
-                              {item.income > 0 && (
-                                <span className="type-caption text-muted">
-                                  Income{' '}
-                                  <span className="type-figure-row whitespace-nowrap text-ink">
-                                    <Amount value={item.income} currency={getMainCurrency()} />
-                                  </span>
-                                </span>
-                              )}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  );
-                })}
-              </div>
-              </div>
+                </SortableContext>
+              </DndContext>
             ) : (
-              <p className="type-body mt-3 text-muted">Nothing is due in the next twelve months.</p>
-            )}
-          </section>
+              <EmptyState icon="target-01" title={statusFilter === 'all' ? 'No goals for this account' : `No ${statusFilter} goals`} description="Adjust the status or account filter to see your other goals." />
+            )
+          ) : pageTab === 'timeline' ? (
+            <GoalTimeline
+              goals={visibleGoals}
+              allGoals={displayGoals}
+              accounts={accounts}
+              days={timelineProjection?.days ?? []}
+              today={today}
+              globalCushion={preferences?.safeToSpendCushion ?? 0}
+              convert={convert}
+              horizonMonths={timelineMonths}
+              onHorizonChange={setTimelineMonths}
+              shortfallNotes={feasibilityNotes}
+              optimizerItems={optimizerItemsById}
+              onEditGoal={openForm}
+              onAddGoal={(date, accountId) => openForm(undefined, undefined, date, accountId)}
+              onMoveGoal={(goal, updates) => {
+                const source = financialGoals.find(g => g.id === goal.id);
+                if (!source) return;
+                const nextGoal: FinancialGoal = {
+                  ...source,
+                  ...('date' in updates ? { date: updates.date } : {}),
+                  ...('endDate' in updates ? { endDate: updates.endDate } : {}),
+                  ...('paymentAccountId' in updates ? { paymentAccountId: updates.paymentAccountId } : {}),
+                };
+                saveFinancialGoal(nextGoal);
+                const movedDate = updates.date ?? updates.endDate;
+                const accName = 'paymentAccountId' in updates
+                  ? (accounts.find(a => a.id === updates.paymentAccountId)?.name ?? 'Unassigned')
+                  : undefined;
+                const label = movedDate
+                  ? `Moved ${source.name} to ${new Date(`${movedDate}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}${accName ? ` (${accName})` : ''}`
+                  : `Moved ${source.name} to ${accName}`;
+                toast.success(label, {
+                  action: { label: 'Undo', onClick: () => saveFinancialGoal(source) },
+                });
+              }}
+            />
+          ) : (
+            <div className="space-y-6">
+              <GoalOptimizerPanel
+                goals={displayGoals}
+                activeGoalIds={activeGoalIds}
+                accounts={accounts}
+                days={goalFreeProjection?.days ?? []}
+                today={today}
+                globalCushion={preferences.safeToSpendCushion ?? 0}
+                goalOrder={goalOrder || []}
+                convert={convert}
+                onApplyGoalChange={saveFinancialGoal}
+              />
+
+              <section aria-label="Monthly targets" className="surface-card rounded-[var(--radius-xl)] p-6 max-md:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-line/60">
+                  <div>
+                    <h2 className="type-card-title text-ink font-semibold">12-month target schedule</h2>
+                    <p className="type-caption text-muted mt-0.5">
+                      Forward commitments for goals included in your forecast ({targets.length} {schedule === 'account' ? (targets.length === 1 ? 'account' : 'accounts') : 'months'}, <Amount value={targetsTotal} currency={mainCurrency} /> total).
+                    </p>
+                  </div>
+                  <SegmentedControl items={SCHEDULES} activeId={schedule} onChange={id => setSchedule(id as 'account' | 'month')} />
+                </div>
+
+                {targets.length > 0 ? (
+                  <div className="mt-4 md:columns-2 md:gap-x-8">
+                    {targets.map((group, index) => {
+                      const acc = accounts.find(a => a.name === group.label || a.id === group.key);
+                      return (
+                        <section key={group.key} aria-label={group.label} className="mb-6 min-w-0 break-inside-avoid">
+                          <h3 className="type-body-strong flex items-center gap-2 text-ink">
+                            {schedule === 'account' && acc ? (
+                              <AccountLogo account={acc} size={20} />
+                            ) : (
+                              schedule === 'account' && (
+                                <span
+                                  aria-hidden="true"
+                                  className="size-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: DOTS[index % DOTS.length] }}
+                                />
+                              )
+                            )}
+                            <span className="truncate">{group.label}</span>
+                          </h3>
+                          <ul className="mt-1 divide-y divide-line border-l-2 border-line pl-3">
+                            {group.items.map(item => (
+                              <li
+                                key={item.key}
+                                className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2"
+                              >
+                                <span className="type-body min-w-0 truncate text-muted">{item.label}</span>
+                                <span className="flex flex-wrap justify-end gap-x-4">
+                                  {item.savings > 0 && (
+                                    <span className="type-caption text-muted">
+                                      Saving{' '}
+                                      <span className="type-figure-row whitespace-nowrap text-ink">
+                                        <Amount value={item.savings} currency={mainCurrency} />
+                                      </span>
+                                    </span>
+                                  )}
+                                  {item.expense > 0 && (
+                                    <span className="type-caption text-muted">
+                                      Spending{' '}
+                                      <span className="type-figure-row whitespace-nowrap text-ink">
+                                        <Amount value={item.expense} currency={mainCurrency} />
+                                      </span>
+                                    </span>
+                                  )}
+                                  {item.income > 0 && (
+                                    <span className="type-caption text-muted">
+                                      Income{' '}
+                                      <span className="type-figure-row whitespace-nowrap text-ink">
+                                        <Amount value={item.income} currency={mainCurrency} />
+                                      </span>
+                                    </span>
+                                  )}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="type-body mt-3 text-muted">Nothing is due in the next twelve months.</p>
+                )}
+              </section>
+            </div>
+          )}
         </>
       )}
 
@@ -528,6 +656,8 @@ const Goals: React.FC = () => {
           goalToEdit={editingGoal}
           financialGoals={financialGoals}
           parentId={parentForNew}
+          initialDate={dateForNew}
+          initialAccountId={accountForNew}
           accounts={accounts}
           bills={billsAndPayments}
           recurringTransactions={recurringTransactions}

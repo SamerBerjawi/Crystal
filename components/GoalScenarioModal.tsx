@@ -17,6 +17,8 @@ interface GoalScenarioModalProps {
   goalToEdit?: FinancialGoal | null;
   financialGoals: FinancialGoal[];
   parentId?: string;
+  initialDate?: string;
+  initialAccountId?: string;
   accounts: Account[];
   bills?: BillPayment[];
   recurringTransactions?: RecurringTransaction[];
@@ -36,11 +38,19 @@ const NONE = 'none';
 
 /** The goal form (GOL-01, GOL-02): short by default, and what a bucket doesn't need goes away. */
 const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({
-  onClose, onSave, goalToEdit, financialGoals, parentId, accounts, bills = [], recurringTransactions = [], invoices = [],
+  onClose, onSave, goalToEdit, financialGoals, parentId, initialDate, initialAccountId, accounts, bills = [], recurringTransactions = [], invoices = [],
 }) => {
   const isEditing = !!goalToEdit;
   const isSubGoal = !!parentId;
-  const initial = useRef<GoalDraft>(goalToEdit ? draftFromGoal(goalToEdit) : emptyGoalDraft(getMainCurrency(), new Date(), parentId));
+  const initial = useRef<GoalDraft>(
+    goalToEdit
+      ? draftFromGoal(goalToEdit)
+      : {
+          ...emptyGoalDraft(getMainCurrency(), new Date(), parentId),
+          ...(initialDate ? { date: initialDate } : {}),
+          ...(initialAccountId ? { paymentAccountId: initialAccountId } : {}),
+        },
+  );
   const [draft, setDraft] = useState<GoalDraft>(initial.current);
   const update = (patch: Partial<GoalDraft>) => setDraft(prev => ({ ...prev, ...patch }));
   const [selectedSourceLinkKey, setSelectedSourceLinkKey] = useState<string>('');
