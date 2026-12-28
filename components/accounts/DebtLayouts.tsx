@@ -1,11 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import type { Account } from '../../types';
-import { convertCurrency, generateAmortizationSchedule, parseLocalDate, safeAdd, safeRound } from '../../utils';
+import { convertCurrency, generateAmortizationSchedule, parseLocalDate, safeAdd, safeRound, safeSubtract } from '../../utils';
 import { assetForLoan } from '../../utils/accountLinks';
+import { isCorrection } from '../../utils/balanceEngine';
 import { interestAlong, isoDay, monthlyBalanceHistory, monthlyFlows, payoffPath } from '../../utils/accountPagesModel';
+import LoanEarlyPaymentModal from '../LoanEarlyPaymentModal';
 import PaymentPlanTable from '../PaymentPlanTable';
 import MortgageAmortizationChart from './MortgageAmortizationChart';
 import { Button } from '../ui/Actions';
+import { Badge } from '../ui/Display';
 import { Slider } from '../ui/Fields';
 import { Amount } from '../ui/Money';
 import { StatGauge } from '../ui/StatGauge';
@@ -13,7 +16,7 @@ import { EmptyState } from '../ui/States';
 import AccountShell from './AccountShell';
 import { Board, Donut, Figures, Section, ShareBar, TimeSeries } from './charts';
 import { useLiveBalance } from './ConnectionsStrip';
-import { addAction, commonActions, day, detailsTab, Grid2, money, pct, shortDay, type AccountPanelProps } from './pageKit';
+import { addAction, commonActions, day, daysUntil, detailsTab, Grid2, money, pct, shortDay, type AccountPanelProps } from './pageKit';
 import { monthPeriods } from '../../utils/activityModel';
 import { activityTab } from './ActivityView';
 import MoneyFlowChart from './MoneyFlowChart';
@@ -29,7 +32,7 @@ const monthsLabel = (months: number) => {
 export const PaymentAccountCard: React.FC<{ from?: Account; date: Date | null; amount: number; label: string; onOpenAccount: (id: string) => void }> = ({ from, date, amount, label, onOpenAccount }) => {
   const balanceOf = useLiveBalance();
   const today = from ? balanceOf(from) : 0;
-  const days = date ? Math.max(1, Math.round((date.getTime() - Date.now()) / 86_400_000) + 1) : 1;
+  const days = date ? Math.max(1, daysUntil(date) + 1) : 1;
   const projection = useAccountProjection(from ?? ({ id: '__none__', name: '', type: 'Checking', balance: 0, currency: 'EUR' } as Account), today, days);
   if (!from) return <p className="type-body text-muted">No payment account set. Add one in Edit so payments show on its forecast.</p>;
   const onDay = date ? projection.days.find(item => item.date >= isoDay(date))?.value ?? today : today;
@@ -53,6 +56,7 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
   const overrides = props.loanOverrides[account.id] || {};
   const [extra, setExtra] = useState(0);
   const [lump, setLump] = useState(0);
+  const [isEarlyPaymentOpen, setEarlyPaymentOpen] = useState(false);
 
   const plan = useMemo(() => {
     const filtered = props.transactions.filter(tx => props.showBalanceAdjustments || !tx.isBalanceAdjustment);
@@ -65,8 +69,8 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
     }, 0);
     const paidPrincipal = sum('principal', true);
     const paidInterest = sum('interest', true);
-    const outstandingPrincipal = Math.max(0, sum('principal', false) - paidPrincipal);
-    const outstandingInterest = Math.max(0, sum('interest', false) - paidInterest);
+    const outstandingPrincipal = Math.max(0, safeSubtract(sum('principal', false), paidPrincipal));
+    const outstandingInterest = Math.max(0, safeSubtract(sum('interest', false), paidInterest));
     const principal = account.principalAmount || account.totalAmount || sum('principal', false) || 1;
     const next = schedule.find(payment => payment.status !== 'Paid');
     const last = schedule[schedule.length - 1];
@@ -93,7 +97,10 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
     };
   }, [outstanding, rate, payment, extra, lump]);
 
+  const isNextOverdue = Boolean(plan.next && daysUntil(parseLocalDate(plan.next.date)) < 0);
+
   return (
+    <>
     <AccountShell
       account={account}
       context={`${isLending ? `Money you lent${account.counterparty ? ` to ${account.counterparty}` : ''}` : 'Loan'}${account.interestRate != null ? `, ${account.interestRate}%` : ''}${account.financialInstitution ? `, ${account.financialInstitution}` : ''}`}
@@ -102,7 +109,11 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
       heroNote={hasSchedule ? <>{pct(plan.progress)} paid off{plan.payoff ? `, done ${plan.payoff.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}` : ''}</> : 'Add the term, rate and start date in Edit to see the schedule'}
       kpis={[
         { label: 'Paid off', value: pct(plan.progress), visual: <ShareBar value={plan.progress} label="Paid off" onHero /> },
-        { label: isLending ? 'Next repayment' : 'Next payment', value: plan.next ? money(plan.next.totalPayment, account) : '—', context: plan.next ? shortDay(plan.next.date) : undefined },
+        {
+          label: isLending ? 'Next repayment' : 'Next payment',
+          value: plan.next ? money(plan.next.totalPayment, account) : '—',
+          context: plan.next ? (isNextOverdue ? <Badge tone="negative">Overdue · {shortDay(plan.next.date)}</Badge> : shortDay(plan.next.date)) : undefined,
+        },
         { label: 'Interest to come', value: money(plan.outstandingInterest, account), context: <>Paid <Amount value={plan.paidInterest} currency={account.currency} /></> },
         asset ? { label: 'Loan to value', value: pct(ltv, 1), context: asset.name } : { label: 'Term', value: account.duration ? monthsLabel(account.duration) : '—' },
       ]}
@@ -111,7 +122,11 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
       onOpenAccount={props.onOpenAccount}
       onOpenGoals={props.onOpenGoals}
       mainAction={addAction(props, isLending ? 'Add repayment' : 'Add payment')}
-      actions={commonActions(props, false)}
+      actions={[
+        ...(!isLending && hasSchedule && outstanding > 0 ? [{ id: 'early-payment', label: 'Extra payment', icon: 'flash', onPress: () => setEarlyPaymentOpen(true) }] : []),
+        ...(isLending && plan.next && props.onAddTransfer && payFrom ? [{ id: 'record-repayment', label: 'Record repayment', icon: 'arrow-data-transfer-horizontal', onPress: () => props.onAddTransfer!({ from: payFrom.id, to: account.id, amount: plan.next!.totalPayment, date: isoDay(new Date()) }) }] : []),
+        ...commonActions(props, false),
+      ]}
       onBack={props.onBack}
       tabs={[
         {
@@ -153,7 +168,7 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
                     <Figures className="@4xl:grid-cols-1 @4xl:gap-2" items={[
                       { label: 'Principal back', value: money(plan.paidPrincipal, account) },
                       { label: 'Interest earned', value: money(plan.paidInterest, account) },
-                      { label: 'Still to come', value: money(plan.outstandingPrincipal + plan.outstandingInterest, account) },
+                      { label: 'Still to come', value: money(safeAdd(plan.outstandingPrincipal, plan.outstandingInterest), account) },
                     ]} />
                   </Section>
                 )}
@@ -175,7 +190,7 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
                       <div className="flex items-center gap-5">
                         <StatGauge fill={ltv} tone={ltv > 90 ? 'loss' : ltv > 75 ? 'amber' : 'pine'} display={pct(ltv)} caption="loan to value" label="Loan to value" size={120} />
                         <div className="min-w-0 flex-1 space-y-3">
-                          <Figures items={[{ label: asset.name, value: money(assetValue, account) }, { label: 'Equity', value: money(assetValue - outstanding, account, 'flow') }]} />
+                          <Figures items={[{ label: asset.name, value: money(assetValue, account) }, { label: 'Equity', value: money(safeSubtract(assetValue, outstanding), account, 'flow') }]} />
                           <Button variant="secondary" size="sm" icon="arrow-right-01" onPress={() => props.onOpenAccount(asset.id)}>Open {asset.name}</Button>
                         </div>
                       </div>
@@ -210,6 +225,32 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
         ]),
       ]}
     />
+    {isEarlyPaymentOpen && hasSchedule && (
+      <LoanEarlyPaymentModal
+        account={account}
+        schedule={plan.schedule}
+        defaultPaymentNumber={plan.next?.paymentNumber}
+        onClose={() => setEarlyPaymentOpen(false)}
+        onRecordTransferPayment={(pmt, desc) => {
+          setEarlyPaymentOpen(false);
+          props.onMakePayment(pmt, desc);
+        }}
+        onApplyScheduleOverride={(paymentNumber, extraPrincipal) => {
+          const existing = overrides[paymentNumber] || {};
+          const target = plan.schedule.find(p => p.paymentNumber === paymentNumber);
+          props.onOverridesChange({
+            ...overrides,
+            [paymentNumber]: {
+              ...existing,
+              principal: safeAdd(target?.principal ?? 0, extraPrincipal),
+              totalPayment: safeAdd(target?.totalPayment ?? 0, extraPrincipal),
+            },
+          });
+          setEarlyPaymentOpen(false);
+        }}
+      />
+    )}
+    </>
   );
 };
 
@@ -218,10 +259,17 @@ export const LiabilityLayout: React.FC<AccountPanelProps> = props => {
   const { account } = props;
   const page = useAccountPage(account, props);
   const owed = Math.abs(Math.min(0, page.todayBalance));
-  const flows = useMemo(() => monthlyFlows(page.amounts, 12), [page.amounts]);
+  const cleanAmounts = useMemo(
+    () => page.own
+      .filter(tx => !tx.isPending && !isCorrection(tx))
+      .map(tx => ({ date: tx.date, amount: page.convert(tx) })),
+    [page.own, page.convert]
+  );
+  const flows = useMemo(() => monthlyFlows(cleanAmounts, 12), [cleanAmounts]);
   const flowPeriodsByMonth = useMemo(() => monthPeriods(flows), [flows]);
-  const paidTotal = page.amounts.filter(item => item.amount > 0).reduce((sum, item) => safeAdd(sum, item.amount), 0);
-  const pace = flows.slice(-6).reduce((sum, row) => sum + row.in, 0) / 6;
+  const paidTotal = cleanAmounts.filter(item => item.amount > 0).reduce((sum, item) => safeAdd(sum, item.amount), 0);
+  const recentFlows = flows.slice(-6);
+  const pace = recentFlows.length ? recentFlows.reduce((sum, row) => safeAdd(sum, row.in), 0) / recentFlows.length : 0;
   const monthsLeft = pace > 0 ? Math.ceil(owed / pace) : null;
 
   const chart = useMemo(() => {

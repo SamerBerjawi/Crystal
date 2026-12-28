@@ -331,9 +331,11 @@ export function computeSavingsAccountMetrics(
     : (parsedOpening || earliestTxDate);
   const effectiveOpenStr = effectiveOpenDate ? toLocalISOString(effectiveOpenDate) : null;
 
-  // Map daily net transaction changes on or before todayStr
+  // Map daily net transaction changes on or before todayStr, skipping pending holds and restated split children.
+  const splitParentIds = collectSplitParentIds(normalized.map(item => item.tx));
   const dailyChanges: Record<string, number> = {};
-  for (const { dateStr, amountInAccountCurrency } of normalized) {
+  for (const { tx, dateStr, amountInAccountCurrency } of normalized) {
+    if (isRestatedForBalance(tx, splitParentIds)) continue;
     if (dateStr <= todayStr) {
       dailyChanges[dateStr] = safeAdd(dailyChanges[dateStr] || 0, amountInAccountCurrency);
     }
@@ -519,7 +521,7 @@ export function computeCreditCardAccountMetrics(
   // One period computation. Cycles run from the statement day to the day before the next one;
   // without a statement day, calendar months.
   const periods = account.statementStartDate
-    ? calculateStatementPeriods(account.statementStartDate, account.paymentDate || 25)
+    ? calculateStatementPeriods(account.statementStartDate, account.paymentDate || 25, today)
     : null;
   const activeWindowStart = periods ? periods.current.start : new Date(today.getFullYear(), today.getMonth(), 1);
   const activeWindowEnd = periods ? periods.current.end : new Date(today.getFullYear(), today.getMonth() + 1, 0);
@@ -533,7 +535,7 @@ export function computeCreditCardAccountMetrics(
     let spent = 0;
     let payments = 0;
     for (const { tx, parsedDate, amountInAccountCurrency } of normalized) {
-      if (parsedDate < start || parsedDate > end || tx.isBalanceAdjustment) continue;
+      if (parsedDate < start || parsedDate > end || tx.isBalanceAdjustment || tx.isMarketAdjustment || tx.isPending) continue;
       const absVal = Math.abs(amountInAccountCurrency);
       if (amountInAccountCurrency < 0) spent = safeAdd(spent, absVal);
       else if (isCardPayment(tx)) payments = safeAdd(payments, absVal);
