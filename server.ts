@@ -271,15 +271,66 @@ async function startServer() {
       return res.json({ message: 'Password updated successfully. Please sign in again.' });
     }
 
+    if (subpath.startsWith('/smart-fetch/cookies')) {
+      if (!getSessionUser(req)) return res.status(401).json({ message: 'Authentication required.' });
+      const g = globalThis as { __crystalMockSmartCookies?: Map<string, string> };
+      const store = (g.__crystalMockSmartCookies ??= new Map<string, string>());
+      const parts = subpath.split('/').filter(Boolean); // ['smart-fetch', 'cookies', symbol?]
+      const sym = parts[2] ? decodeURIComponent(parts[2]).trim().toUpperCase() : '';
+      if (req.method === 'GET' && !sym) return res.json({ symbols: [...store.keys()] });
+      if (req.method === 'PUT' && sym) {
+        const cookies = typeof req.body?.cookies === 'string' ? req.body.cookies.trim() : '';
+        if (!cookies || cookies.length > 4096 || /[\r\n]/.test(cookies)) return res.status(400).json({ error: 'Invalid cookies value.' });
+        store.set(sym, cookies);
+        return res.json({ symbol: sym, hasCookies: true });
+      }
+      if (req.method === 'DELETE' && sym) {
+        store.delete(sym);
+        return res.json({ symbol: sym, hasCookies: false });
+      }
+      return res.status(405).json({ error: 'Method not allowed' });
+    }
+
     if (subpath === '/smart-fetch') {
       if (!getSessionUser(req)) return res.status(401).json({ message: 'Authentication required.' });
-      const targetUrl = req.body?.url ?? req.query.url; // the app POSTs { url }, like the real backend
-      if (typeof targetUrl !== 'string' || !targetUrl) return res.status(400).json({ error: 'URL query param required' });
+      if (req.method === 'GET' && req.query.cookies !== undefined) {
+        return res.status(400).json({ error: 'Cookies are not allowed in query strings. Use POST /api/smart-fetch.' });
+      }
+      const targetUrl = req.body?.url ?? req.query.url;
+      if (typeof targetUrl !== 'string' || !targetUrl) return res.status(400).json({ error: 'A target URL is required.' });
+      const g = globalThis as { __crystalMockSmartCookies?: Map<string, string> };
+      const inlineCookie = req.method === 'POST' && typeof req.body?.cookies === 'string' ? req.body.cookies : '';
+      const sym = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
+      const cookies = inlineCookie || (sym ? (g.__crystalMockSmartCookies?.get(sym) ?? '') : '');
+      if (cookies.length > 4096 || /[\r\n]/.test(cookies)) return res.status(400).json({ error: 'Invalid cookies value.' });
       try {
-        const result = await urlGuard.safeFetchText(targetUrl);
-        return res.type('text/html').send(result.body);
+        const result = await urlGuard.safeFetchText(targetUrl, {
+          maxBytes: 4 * 1024 * 1024,
+          timeoutMs: 12_000,
+          totalTimeoutMs: 15_000,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Accept-Encoding': 'gzip, deflate, br',
+            ...(cookies ? { Cookie: cookies } : {}),
+          },
+        });
+        if (result.status < 200 || result.status >= 300) return res.status(502).json({ error: `Failed to fetch target (${result.status})` });
+        const baseCt = result.contentType?.split(';')[0].trim().toLowerCase();
+        if (baseCt && !(baseCt.startsWith('text/') || baseCt === 'application/json' || baseCt.endsWith('+json') || baseCt === 'application/xml' || baseCt.endsWith('+xml') || baseCt === 'application/xhtml+xml')) {
+          return res.status(415).json({ error: `Unsupported content type (${baseCt}). Expected HTML or JSON.` });
+        }
+        res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+        res.setHeader('Content-Disposition', 'attachment; filename="smart-fetch.txt"');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'no-store');
+        if (baseCt) res.setHeader('X-Smart-Fetch-Content-Type', baseCt);
+        return res.type('text/plain; charset=utf-8').send(result.body);
       } catch (err: any) {
         if (err instanceof urlGuard.UrlBlockedError) return res.status(400).json({ error: err.message });
+        if (err instanceof urlGuard.FetchTooLargeError) return res.status(413).json({ error: 'The page is too large (over 4 MB).' });
+        if (err instanceof urlGuard.FetchTimeoutError) return res.status(504).json({ error: 'The page took too long to respond.' });
         return res.status(502).json({ error: 'Failed to fetch page' });
       }
     }

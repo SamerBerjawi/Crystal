@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { curveNatural } from '@visx/curve';
 import type { Currency } from '../../types';
-import { formatCurrency, parseLocalDate } from '../../utils';
+import { formatCurrency, parseLocalDate, safeSubtract } from '../../utils';
 import { ChartTooltip, Grid, Line, LineChart, LineSeriesTerminalMarker, XAxis, YAxis } from '../../src/components/charts';
 import { useChartHover } from '../../src/components/charts/chart-context';
 import { SpotlightIndicator } from '../../src/components/charts/spotlight-indicator';
@@ -69,7 +69,7 @@ const PortfolioHero: React.FC<PortfolioHeroProps> = ({ points, currency, value, 
   const last = points[points.length - 1]?.value ?? value;
   const shown = scrub !== null && points[scrub] ? points[scrub] : null;
   const headline = shown ? shown.value : value;
-  const change = (shown ? shown.value : last) - first;
+  const change = safeSubtract(shown ? shown.value : last, first);
   const changePct = first > 0 ? (change / first) * 100 : null;
   const rising = change >= 0;
   const lineColor = rising ? 'var(--money-in)' : 'var(--money-out)';

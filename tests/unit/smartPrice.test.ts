@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAltSelectors,
   buildCssSelector,
+  detectCurrencyFromText,
+  extractJsonPriceCandidates,
   extractPriceCandidates,
   extractPriceText,
   normalizeDecimalString,
   parsePriceFromText,
+  readJsonPath,
 } from '../../utils/smartPrice';
 
 interface FakeNode {
@@ -96,6 +100,46 @@ test('normalizeDecimalString handles US, European, and multi-thousand formats', 
   assert.equal(normalizeDecimalString('1,234,567'), '1234567');
   assert.equal(normalizeDecimalString('1.234.567'), '1234567');
   assert.equal(normalizeDecimalString('€ 42,50'), '42.50');
+  assert.equal(normalizeDecimalString('1 234,56 €'), '1234.56');
+  assert.equal(normalizeDecimalString('1\u202f234,56'), '1234.56');
+  assert.equal(normalizeDecimalString("1'234.56"), '1234.56');
+  assert.equal(normalizeDecimalString('1,234'), '1234');
+});
+
+test('parsePriceFromText handles space/apostrophe grouping and ISO T timestamps', () => {
+  assert.equal(parsePriceFromText('1 234,56 €'), 1234.56);
+  assert.equal(parsePriceFromText("CHF 1'234.56"), 1234.56);
+  assert.equal(parsePriceFromText('2026-12-28T09:55:15Z €128.45'), 128.45);
+  assert.equal(parsePriceFromText('2026-12-28T09:55:15'), null);
+});
+
+test('detectCurrencyFromText detects codes, symbols, GBX pence, and ignores FX pairs', () => {
+  assert.deepEqual(detectCurrencyFromText('42.50 EUR'), { currency: 'EUR' });
+  assert.deepEqual(detectCurrencyFromText('$199.99'), { currency: 'USD' });
+  assert.deepEqual(detectCurrencyFromText('4,250 GBX'), { currency: 'GBP', multiplier: 0.01, isPence: true });
+  assert.deepEqual(detectCurrencyFromText('EUR/USD 1.09'), {});
+});
+
+test('extractJsonPriceCandidates and readJsonPath extract structured API prices', () => {
+  const payload = {
+    chart: {
+      result: [
+        { meta: { regularMarketPrice: 112.45, currency: 'EUR', regularMarketTime: 1735390000 } },
+      ],
+    },
+  };
+  assert.equal(readJsonPath(payload, 'chart.result.0.meta.regularMarketPrice'), 112.45);
+  const candidates = extractJsonPriceCandidates(payload);
+  assert.equal(candidates[0]?.value, 112.45);
+  assert.equal(candidates[0]?.detectedCurrency, 'EUR');
+  assert.equal(candidates[0]?.source, 'json');
+});
+
+test('buildAltSelectors extracts semantic fallback selectors', () => {
+  const el = new FakeElement('span', { itemprop: 'price', 'data-price': '99.50' }, '99.50');
+  const alts = buildAltSelectors(el as unknown as Element, '#primary');
+  assert.ok(alts.includes('span[itemprop="price"]'));
+  assert.ok(alts.includes('span[data-price]'));
 });
 
 test('parsePriceFromText ignores leading dates and times to extract the price', () => {

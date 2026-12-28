@@ -218,6 +218,16 @@ export const initializeDatabase = async () => {
             )
         `);
         await db.query(`CREATE INDEX IF NOT EXISTS idx_tax_documents_user_year ON tax_documents(user_id, tax_year)`);
+        await db.query(`
+            CREATE TABLE IF NOT EXISTS smart_price_cookies (
+                user_id INTEGER NOT NULL,
+                symbol TEXT NOT NULL,
+                encrypted_cookie TEXT NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (user_id, symbol),
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        `);
         // PIN lock: the hash sits on the user, and locks and failed tries on each session.
         await db.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT`);
         await db.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ`);
