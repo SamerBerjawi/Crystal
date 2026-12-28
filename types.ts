@@ -147,6 +147,11 @@ export interface Account {
   // Investment specific
   subType?: InvestmentSubType;
   expectedRetirementYear?: number; // For Pension Funds
+  annualContributionLimit?: number; // Optional annual tax-advantaged contribution cap
+  inflationRate?: number; // Optional assumed annual inflation % for real-value pension projection
+  monthlyTarget?: number; // Optional monthly target for Spare Change round-ups
+  autoSweepThreshold?: number; // Suggest sweeping Spare Change once balance reaches this amount
+  autoSweepTargetAccountId?: string; // Destination savings/goal account for Spare Change sweeps
   /** Optional brokerage cash model: 'direct_settlement' (simplified) or 'cash_account' (explicit settlement cash). */
   brokerCashModel?: 'direct_settlement' | 'cash_account';
   /** Linked checking/cash account for direct settlement or funding. */
@@ -161,6 +166,9 @@ export interface Account {
   counterparty?: string; // Who owes you or who you owe
   assetCondition?: string; // Mint, Good, Fair
   location?: string; // Physical location of asset
+  serialNumber?: string;
+  warrantyEndDate?: string;
+  depreciationYears?: number; // Custom straight-line life (defaults to 5 for Electronics/Furniture)
   /** Saved defaults for one-tap meal voucher top-ups (e.g. Pluxee, Edenred, Monizze). */
   mealVoucherConfig?: MealVoucherTopUpConfig;
 
@@ -210,6 +218,9 @@ export interface Account {
   leasePaymentAccountId?: string;
   // Mileage
   mileageLogs?: MileageLog[];
+  nextInspectionDate?: string; // Annual inspection (APK / keuring / contrôle technique)
+  nextServiceDate?: string;
+  nextServiceMileage?: number;
   imageUrl?: string;
   priceHistory?: PriceHistoryEntry[];
 
@@ -217,6 +228,7 @@ export interface Account {
   address?: string;
   propertyType?: PropertyType;
   purchasePrice?: number; // Shared with Vehicle
+  purchaseClosingCosts?: number; // Notary, registration, and buyer closing fees
   principalOwned?: number;
   /** Legacy. The loan's `linkedAssetId` is the only link now; this is migrated on load and only sent by the form. */
   linkedLoanId?: string;

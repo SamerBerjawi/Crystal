@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import type { Account, Transaction } from '../../types';
-import { calculateTrendLine, convertCurrency, flattenCategories, generateAmortizationSchedule, parseLocalDate, safeAdd, safeRound } from '../../utils';
+import { calculateTrendLine, convertCurrency, flattenCategories, generateAmortizationSchedule, parseLocalDate, safeAdd, safeDivide, safeRound, safeSubtract } from '../../utils';
 import { computePropertyAccountMetrics, computeVehicleAccountMetrics } from '../../utils/accountDetailModel';
+import { isCorrection } from '../../utils/balanceEngine';
+import { propertyMonthlyCashFlow, vehicleChangeSummary, vehicleCostPerKmBreakdown } from '../../utils/assetAccountHelpers';
 import { loansForAsset } from '../../utils/accountLinks';
 import { isoDay, isoMonth, monthsBetween, rentRoll, splitByLabel, toggleVacantMonth, valueTrendPerYear, yearlyOwnershipCosts, type RentMonth } from '../../utils/accountPagesModel';
 import { CAR_MAKE_DOMAINS, LicensePlate } from '../LicensePlate';
@@ -21,7 +23,7 @@ import { useCategoryContext, useScheduleContext } from '../../contexts/Financial
 import { propertyForecastDrafts } from '../../utils/propertySeries';
 import type { RecurringTransaction } from '../../types';
 import { Bars, Board, Donut, Figures, Section, ShareBar, TimeSeries } from './charts';
-import { closureBanner, day, detailsTab, money, pct, shortDay, valuationActions, type AccountPanelProps } from './pageKit';
+import { closureBanner, day, daysUntil, detailsTab, money, pct, shortDay, valuationActions, type AccountPanelProps } from './pageKit';
 import { activityTab } from './ActivityView';
 import { useAccountPage } from './useAccountPage';
 
@@ -50,7 +52,7 @@ const useAssetMoney = (account: Account, transactions: Transaction[], rates: Rec
       const parent = match?.parentId ? flat.find(item => item.id === match.parentId) : undefined;
       return (parent ?? match)?.name ?? (value || 'Other');
     };
-    const linked = transactions.filter(tx => tx.assetId === account.id && !tx.isSplitParent && !tx.isCombinedParent);
+    const linked = transactions.filter(tx => tx.assetId === account.id && !tx.isSplitParent && !tx.isCombinedParent && !tx.isPending && !isCorrection(tx));
     const toOwn = (tx: Transaction) => convertCurrency(tx.amount, tx.currency || account.currency, account.currency, rates);
     const income = linked.filter(tx => toOwn(tx) > 0).map(tx => ({ date: tx.date, amount: toOwn(tx) }));
     const costs = linked.filter(tx => toOwn(tx) < 0).map(tx => ({ date: tx.date, amount: toOwn(tx), label: label(tx.category), tx }));
@@ -103,21 +105,33 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
   // A stored cost that also has payments marked for this property counts once, at what was paid.
   const paidLabels = new Set(assetMoney.costsByCategory.map(item => item.label.toLowerCase()));
   const storedCosts = yearlyOwnershipCosts(account).filter(item => !paidLabels.has(item.label.toLowerCase()));
-  const storedYearly = storedCosts.reduce((sum, item) => sum + item.yearly, 0);
+  const storedYearly = storedCosts.reduce((sum, item) => safeAdd(sum, item.yearly), 0);
   // D-AT-09 / A91: details alone never reach the forecast; each one is added by you, in the usual form.
   const { recurringTransactions, saveRecurringTransaction } = useScheduleContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
   const [forecastDraft, setForecastDraft] = useState<Omit<RecurringTransaction, 'id'> | null>(null);
   const notPlanned = useMemo(() => (isClosed ? [] : propertyForecastDrafts(account, recurringTransactions)), [account, recurringTransactions, isClosed]);
   const value = metrics.currentMarketValue;
-  const monthlyRent = account.rentalIncomeAmount ? roll.expected / Math.max(1, roll.months.length - roll.vacantCount) : 0;
-  const grossYield = value > 0 && account.isRental ? ((monthlyRent * 12) / value) * 100 : 0;
+  const contractedMonthlyRent = account.rentalIncomeAmount
+    ? account.rentalIncomeFrequency === 'yearly'
+      ? safeDivide(account.rentalIncomeAmount, 12)
+      : account.rentalIncomeFrequency === 'weekly'
+        ? safeDivide(account.rentalIncomeAmount * 52, 12)
+        : account.rentalIncomeFrequency === 'biweekly'
+          ? safeDivide(account.rentalIncomeAmount * 26, 12)
+          : account.rentalIncomeAmount
+    : 0;
+  const grossYield = value > 0 && account.isRental ? safeDivide(contractedMonthlyRent * 12, value) * 100 : 0;
   const yearAgo = isoDay(new Date(new Date().getFullYear() - 1, new Date().getMonth(), new Date().getDate()));
-  const rent12 = assetMoney.income.filter(item => item.date > yearAgo).reduce((sum, item) => sum + item.amount, 0);
-  const netYield = value > 0 && account.isRental ? ((rent12 - storedYearly - assetMoney.costs12Total) / value) * 100 : 0;
+  const rent12 = assetMoney.income.filter(item => item.date > yearAgo).reduce((sum, item) => safeAdd(sum, item.amount), 0);
+  const totalYearlyCosts = safeAdd(storedYearly, assetMoney.costs12Total);
+  const netYield = value > 0 && account.isRental ? safeDivide(safeSubtract(rent12, totalYearlyCosts), value) * 100 : 0;
+  const monthlyMortgageTotal = loans.reduce((sum, item) => safeAdd(sum, convertCurrency(item.monthlyPayment || 0, item.currency, account.currency, page.conversionRates)), 0);
+  const cashFlowMonthly = account.isRental ? propertyMonthlyCashFlow({ monthlyRent: contractedMonthlyRent, monthlyMortgage: monthlyMortgageTotal, yearlyCosts: totalYearlyCosts }) : 0;
+  const closingCosts = account.purchaseClosingCosts || 0;
 
   const loanSchedule = useMemo(() => (loan ? generateAmortizationSchedule(loan, props.transactions, props.loanOverrides[loan.id] || {}) : []), [loan, props.transactions, props.loanOverrides]);
-  const interestPaid = loanSchedule.reduce((sum, item) => sum + (item.status === 'Paid' ? item.interest : item.status === 'Partial' ? (item.actualInterest ?? 0) : 0), 0);
+  const interestPaid = loanSchedule.reduce((sum, item) => safeAdd(sum, item.status === 'Paid' ? item.interest : item.status === 'Partial' ? (item.actualInterest ?? 0) : 0), 0);
 
   const valueChart = useMemo(() => {
     const known = [
@@ -134,17 +148,17 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
         const start = loan.loanStartDate || loanSchedule[0].date;
         if (iso >= start) {
           const before = loanSchedule.filter(item => item.date <= iso).at(-1);
-          debt = convertCurrency(before ? before.outstandingBalance : loan.principalAmount || 0, loan.currency, account.currency, page.conversionRates);
+          debt = convertCurrency(before ? before.outstandingBalance : loan.principalAmount || loan.totalAmount || 0, loan.currency, account.currency, page.conversionRates);
         }
       }
-      return { date: step.date, value: step.value, debt, equity: debt !== undefined ? safeRound(step.value - debt, 2) : step.value };
+      return { date: step.date, value: step.value, debt, equity: debt !== undefined ? safeRound(safeSubtract(step.value, debt), 2) : step.value };
     });
     return rows;
   }, [account.purchaseDate, account.purchasePrice, account.priceHistory, metrics.purchasePrice, value, loan, loanSchedule, account.currency, page.conversionRates]);
 
   const returnFigures = {
-    gains: value + assetMoney.incomeTotal,
-    costs: metrics.purchasePrice + assetMoney.costsTotal + convertCurrency(interestPaid, loan?.currency ?? account.currency, account.currency, page.conversionRates),
+    gains: safeAdd(value, assetMoney.incomeTotal),
+    costs: safeAdd(safeAdd(safeAdd(metrics.purchasePrice, closingCosts), assetMoney.costsTotal), convertCurrency(interestPaid, loan?.currency ?? account.currency, account.currency, page.conversionRates)),
   };
   const features = [
     account.hasBasement && 'Basement',
@@ -155,7 +169,8 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
     account.outdoorParkingSpaces && `Outdoor parking, ${account.outdoorParkingSpaces}`,
   ].filter(Boolean);
   const toggleMonth = props.onSaveAccount && !isClosed ? (month: string) => props.onSaveAccount!({ ...account, vacantMonths: toggleVacantMonth(account.vacantMonths, month) }) : undefined;
-  const ltv = metrics.ltv || (value > 0 ? (metrics.outstandingLoanBalance / value) * 100 : 0);
+  const ltv = metrics.ltv || (value > 0 ? safeDivide(metrics.outstandingLoanBalance, value) * 100 : 0);
+  const activity = activityTab(props);
 
   return (
     <>
@@ -170,7 +185,7 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
         { label: 'Equity', value: money(metrics.marketEquity, account) },
         { label: 'Mortgage', value: loan ? money(metrics.outstandingLoanBalance, account) : 'None' },
         { label: 'Loan to value', value: loan ? pct(ltv, 1) : '—', visual: loan ? <ShareBar value={ltv} label="Loan to value" onHero /> : undefined },
-        account.isRental ? { label: 'Occupancy', value: pct(roll.occupancy), context: `Gross yield ${pct(grossYield, 1)}` } : { label: 'Price per m²', value: metrics.pricePerSqMeter ? money(metrics.pricePerSqMeter, account) : '—' },
+        account.isRental ? { label: 'Cash flow / mo', value: money(cashFlowMonthly, account, 'flow'), context: `Occupancy ${pct(roll.occupancy)} · Gross ${pct(grossYield, 1)}` } : { label: 'Price per m²', value: metrics.pricePerSqMeter ? money(metrics.pricePerSqMeter, account) : '—' },
       ]}
       links={page.links}
       siblings={page.siblings}
@@ -197,18 +212,34 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
                   height="fill"
                 />
               </Section>
-                <Section span="side" title="Mortgage" subtitle={loan ? undefined : 'Link a loan to this property in its Edit form'}>
+                <Section span="side" title={loans.length > 1 ? `Mortgages & loans (${loans.length})` : 'Mortgage'} subtitle={loan ? undefined : 'Link a loan to this property in its Edit form'}>
                   {loan ? (
-                    <div className="flex flex-wrap items-center gap-5">
-                      <StatGauge fill={ltv} tone={ltv > 90 ? 'loss' : ltv > 75 ? 'amber' : 'pine'} display={pct(ltv)} caption="loan to value" label="Loan to value" size={120} />
-                      <div className="min-w-0 flex-1 space-y-3">
-                        <Figures className="@4xl:grid-cols-1 @4xl:gap-2" items={[
-                          { label: 'Owed', value: money(metrics.outstandingLoanBalance, account) },
-                          { label: 'Rate', value: loan.interestRate != null ? `${loan.interestRate}%` : '—' },
-                          { label: 'Each month', value: loan.monthlyPayment ? money(loan.monthlyPayment, loan) : '—' },
-                        ]} />
-                        <Button variant="secondary" size="sm" icon="arrow-right-01" onPress={() => props.onOpenAccount(loan.id)}>Open {loan.name}</Button>
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center gap-5">
+                        <StatGauge fill={ltv} tone={ltv > 90 ? 'loss' : ltv > 75 ? 'amber' : 'pine'} display={pct(ltv)} caption="loan to value" label="Loan to value" size={120} />
+                        <div className="min-w-0 flex-1 space-y-3">
+                          <Figures className="@4xl:grid-cols-1 @4xl:gap-2" items={[
+                            { label: 'Total owed', value: money(metrics.outstandingLoanBalance, account) },
+                            { label: 'Rate', value: loan.interestRate != null ? `${loan.interestRate}%` : '—' },
+                            { label: 'Each month', value: monthlyMortgageTotal ? money(monthlyMortgageTotal, account) : '—' },
+                          ]} />
+                          <Button variant="secondary" size="sm" icon="arrow-right-01" onPress={() => props.onOpenAccount(loan.id)}>Open {loan.name}</Button>
+                        </div>
                       </div>
+                      {loans.length > 1 && (
+                        <ul className="divide-y divide-line border-t border-line pt-2">
+                          {loans.slice(1).map(extraLoan => (
+                            <li key={extraLoan.id}>
+                              <Row
+                                title={extraLoan.name}
+                                context={extraLoan.interestRate != null ? `${extraLoan.interestRate}%` : extraLoan.type}
+                                trailing={money(Math.abs(extraLoan.balance), extraLoan)}
+                                onPress={() => props.onOpenAccount(extraLoan.id)}
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   ) : <p className="type-body text-muted">No mortgage linked. Owned outright, or not linked yet.</p>}
                 </Section>
@@ -247,8 +278,8 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
               <Section span="side" title="Return" subtitle="What it's worth plus rent received, against what it has cost">
                 <Figures className="@4xl:grid-cols-1 @4xl:gap-2" items={[
                   { label: 'Value and rent', value: money(returnFigures.gains, account) },
-                  { label: 'Price, costs, interest', value: money(returnFigures.costs, account) },
-                  { label: 'Net', value: money(returnFigures.gains - returnFigures.costs, account, 'flow') },
+                  { label: closingCosts > 0 ? 'Price, fees, costs, interest' : 'Price, costs, interest', value: money(returnFigures.costs, account) },
+                  { label: 'Net', value: money(safeSubtract(returnFigures.gains, returnFigures.costs), account, 'flow') },
                 ]} />
               </Section>
               {loan && loanSchedule.length > 0 && (
@@ -301,7 +332,7 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
             </Section>
           ) : <EmptyState icon="chart-line-data-01" title="No valuations yet" description="Add one to start the value line." actionLabel={isClosed ? undefined : 'Update value'} onAction={props.onUpdateValuation} />,
         },
-        { ...activityTab(props), content: <>{activityTab(props).content}{assetMoney.linked.length > 0 && <p className="type-caption text-muted">{assetMoney.linked.length} payments elsewhere are marked for this property and count in its costs and rent.</p>}</> },
+        { ...activity, content: <>{activity.content}{assetMoney.linked.length > 0 && <p className="type-caption text-muted">{assetMoney.linked.length} payments elsewhere are marked for this property and count in its costs and rent.</p>}</> },
         detailsTab([
           { label: 'Address', value: account.address, copy: account.address },
           { label: 'Type', value: account.propertyType },
@@ -312,6 +343,7 @@ export const PropertyLayout: React.FC<AccountPanelProps> = props => {
           { label: 'Features', value: features.join(', ') },
           { label: 'Bought', value: day(account.purchaseDate) },
           { label: 'Price paid', value: metrics.purchasePrice ? money(metrics.purchasePrice, account) : undefined },
+          { label: 'Closing / notary fees', value: closingCosts ? money(closingCosts, account) : undefined },
           { label: 'Rent', value: account.isRental && account.rentalIncomeAmount ? <>{money(account.rentalIncomeAmount, account)} {account.rentalIncomeFrequency || 'monthly'}</> : undefined },
           { label: 'Insurer', value: account.insuranceProvider },
           { label: 'Policy', value: account.insurancePolicyNumber, copy: account.insurancePolicyNumber },
@@ -351,14 +383,19 @@ export const VehicleLayout: React.FC<AccountPanelProps> = props => {
     ...(account.priceHistory || []),
   ]);
   const ownedFor = account.purchaseDate ? Math.max(1, monthsBetween(parseLocalDate(account.purchaseDate), new Date())) : 0;
-  const depreciation = purchasePrice ? purchasePrice - account.balance : 0;
-  const perYearPct = purchasePrice && ownedFor ? (depreciation / purchasePrice / (ownedFor / 12)) * 100 : 0;
+  const isCompanyCar = account.ownership === 'Company';
+  const valueChange = vehicleChangeSummary(purchasePrice, account.balance, ownedFor);
+  const depreciation = purchasePrice ? safeSubtract(purchasePrice, account.balance) : 0;
   const logs = metrics.sortedMileageLogs;
   const firstLog = logs[0];
   const kmDriven = firstLog ? metrics.currentMileage - firstLog.reading : 0;
-  const costTotal = assetMoney.costsTotal + (purchasePrice ? Math.max(0, depreciation) : 0);
-  const costPerKm = kmDriven > 0 ? costTotal / kmDriven : null;
+  const costBreakdown = vehicleCostPerKmBreakdown(assetMoney.costsTotal, isLeased || isCompanyCar ? 0 : depreciation, kmDriven);
+  const costPerKm = costBreakdown.totalPerKm;
   const kmPerMonth = firstLog && logs.length > 1 ? kmDriven / Math.max(1, monthsBetween(parseLocalDate(firstLog.date), parseLocalDate(logs[logs.length - 1].date))) : null;
+  const inspectionDays = account.nextInspectionDate ? daysUntil(parseLocalDate(account.nextInspectionDate)) : null;
+  const serviceDays = account.nextServiceDate ? daysUntil(parseLocalDate(account.nextServiceDate)) : null;
+  const serviceKmLeft = account.nextServiceMileage != null ? account.nextServiceMileage - metrics.currentMileage : null;
+  const mileageStartedLate = Boolean(firstLog && account.purchaseDate && firstLog.date > account.purchaseDate && monthsBetween(parseLocalDate(account.purchaseDate), parseLocalDate(firstLog.date)) > 2);
 
   const valueChart = useMemo(() => {
     const known = [
@@ -394,14 +431,14 @@ export const VehicleLayout: React.FC<AccountPanelProps> = props => {
       context={[account.make, account.model, account.year].filter(Boolean).join(' ') || `${account.ownership || 'Owned'} vehicle`}
       value={isLeased && account.residualValue ? account.residualValue : account.balance}
       valueLabel={isLeased ? 'Residual value' : 'Estimated value'}
-      heroNote={purchasePrice ? <>Lost <Amount value={Math.max(0, depreciation)} currency={account.currency} /> since you bought it, about {perYearPct.toFixed(1)}% a year</> : `${account.ownership || 'Owned'}, ${account.fuelType || 'vehicle'}`}
+      heroNote={!isCompanyCar && !isLeased && purchasePrice ? <>{valueChange.isGain ? 'Gained' : 'Lost'} <Amount value={Math.abs(valueChange.delta)} currency={account.currency} /> since you bought it, about {valueChange.annualPct.toFixed(1)}% a year</> : `${account.ownership || 'Owned'}, ${account.fuelType || 'vehicle'}`}
       heroAside={account.imageUrl ? <img src={account.imageUrl} alt={account.name} referrerPolicy="no-referrer" className="max-h-44 w-full rounded-[var(--radius-lg)] object-cover" /> : undefined}
       banner={closureBanner(account, 'Retired:', page.accounts, props.onOpenAccount)}
       kpis={[
         { label: 'Odometer', value: `${metrics.currentMileage.toLocaleString()} km`, context: kmPerMonth ? `${Math.round(kmPerMonth).toLocaleString()} km a month` : undefined },
-        { label: 'Cost per km', value: costPerKm !== null ? money(costPerKm, account) : '—', context: costPerKm !== null ? 'Value lost plus running costs' : 'Needs readings and costs' },
-        isLeased && lease ? { label: 'Lease', value: `${lease.daysRemaining} days left`, visual: <ShareBar value={lease.progress} label="Lease elapsed" onHero /> } : { label: 'Equity', value: money(metrics.netEquity, account), context: loan ? 'After the car loan' : undefined },
-        { label: 'Running costs', value: money(assetMoney.costs12Total, account), context: 'Last 12 months' },
+        { label: 'Cost per km', value: costPerKm !== null ? money(costPerKm, account) : '—', context: costPerKm !== null ? `${costBreakdown.runningPerKm !== null ? `Run ${costBreakdown.runningPerKm.toFixed(2)}` : ''}${costBreakdown.depreciationPerKm ? ` · Dep ${costBreakdown.depreciationPerKm.toFixed(2)}` : ''}${mileageStartedLate ? ' *' : ''}` : 'Needs readings and costs' },
+        isLeased && lease ? { label: 'Lease', value: `${lease.daysRemaining} days left`, visual: <ShareBar value={lease.progress} label="Lease elapsed" onHero /> } : isCompanyCar ? { label: 'Ownership', value: 'Company' } : { label: 'Equity', value: money(metrics.netEquity, account), context: loan ? 'After the car loan' : undefined },
+        { label: 'Running costs', value: money(assetMoney.costs12Total, account), context: inspectionDays !== null && inspectionDays <= 30 ? `Inspection ${inspectionDays < 0 ? 'overdue' : `in ${inspectionDays}d`}` : serviceKmLeft !== null && serviceKmLeft <= 1000 ? `Service ${serviceKmLeft <= 0 ? 'due' : `in ${serviceKmLeft.toLocaleString()} km`}` : 'Last 12 months' },
       ]}
       links={page.links}
       siblings={page.siblings}
@@ -491,6 +528,8 @@ export const VehicleLayout: React.FC<AccountPanelProps> = props => {
           { label: 'Bought', value: day(account.purchaseDate) },
           { label: 'Price paid', value: purchasePrice ? money(purchasePrice, account) : undefined },
           { label: 'Lease provider', value: account.leaseProvider },
+          { label: 'Next inspection', value: account.nextInspectionDate ? `${day(account.nextInspectionDate)}${inspectionDays !== null ? (inspectionDays < 0 ? ' (overdue)' : ` (in ${inspectionDays}d)`) : ''}` : undefined },
+          { label: 'Next service', value: account.nextServiceDate || account.nextServiceMileage != null ? [account.nextServiceDate ? `${day(account.nextServiceDate)}${serviceDays !== null ? ` (${serviceDays < 0 ? 'overdue' : `in ${serviceDays}d`})` : ''}` : '', account.nextServiceMileage != null ? `${account.nextServiceMileage.toLocaleString()} km` : ''].filter(Boolean).join(' · ') : undefined },
           { label: 'Currency', value: account.currency },
         ]),
       ]}
@@ -507,6 +546,8 @@ export const OtherAssetLayout: React.FC<AccountPanelProps> = props => {
   const value = account.balance;
   const heldMonths = account.purchaseDate ? monthsBetween(parseLocalDate(account.purchaseDate), new Date()) : account.openingDate ? monthsBetween(parseLocalDate(account.openingDate), new Date()) : 0;
   const depreciates = account.otherSubType === 'Electronics' || account.otherSubType === 'Furniture';
+  const depreciationYears = Math.max(1, account.depreciationYears || 5);
+  const warrantyDays = account.warrantyEndDate ? daysUntil(parseLocalDate(account.warrantyEndDate)) : null;
   const chart = useMemo(() => {
     const known = [
       ...(account.purchaseDate && bought ? [{ date: account.purchaseDate, price: bought }] : []),
@@ -515,16 +556,21 @@ export const OtherAssetLayout: React.FC<AccountPanelProps> = props => {
     const rows: Record<string, unknown>[] = known.map(item => ({ date: parseLocalDate(item.date), value: item.price }));
     if (rows.length === 0 || isoDay(rows[rows.length - 1].date as Date) < isoDay(new Date())) rows.push({ date: new Date(), value });
     if (depreciates && bought && account.purchaseDate) {
-      // Five years to nothing, a common straight-line life for electronics and furniture.
       const start = parseLocalDate(account.purchaseDate);
-      for (let year = 1; year <= 5; year++) rows.push({ date: new Date(start.getFullYear() + year, start.getMonth(), start.getDate()), schedule: Math.max(0, safeRound(bought * (1 - year / 5), 2)) });
-      rows[0].schedule = bought;
-      rows.sort((a, b) => (a.date as Date).getTime() - (b.date as Date).getTime());
+      const startIso = isoDay(start);
+      rows.push({ date: start, schedule: bought });
+      for (let year = 1; year <= depreciationYears; year++) {
+        rows.push({ date: new Date(start.getFullYear() + year, start.getMonth(), start.getDate()), schedule: Math.max(0, safeRound(bought * (1 - year / depreciationYears), 2)) });
+      }
+      rows.sort((a, b) => isoDay(a.date as Date).localeCompare(isoDay(b.date as Date)));
+      if (!rows.some(r => isoDay(r.date as Date) === startIso && r.schedule !== undefined)) {
+        rows.unshift({ date: start, schedule: bought });
+      }
     }
     return rows;
-  }, [account.purchaseDate, bought, account.priceHistory, value, depreciates]);
-  const valued = (account.priceHistory?.length ?? 0) > 0 || account.subType === undefined;
-  const isMarketValued = valued && account.otherSubType !== 'Private Loan';
+  }, [account.purchaseDate, bought, account.priceHistory, value, depreciates, depreciationYears]);
+  const isMarketValued = account.otherSubType !== 'Private Loan';
+  const gainLoss = bought ? safeSubtract(value, bought) : 0;
 
   return (
     <AccountShell
@@ -532,13 +578,15 @@ export const OtherAssetLayout: React.FC<AccountPanelProps> = props => {
       context={`${account.otherSubType || 'Other asset'}${account.location ? `, ${account.location}` : ''}`}
       value={value}
       valueLabel="Value"
-      heroNote={bought ? <><Amount value={value - bought} currency={account.currency} /> against what you paid</> : undefined}
+      heroNote={bought ? <><Amount value={gainLoss} currency={account.currency} /> against what you paid</> : undefined}
       banner={closureBanner(account, 'Sold or closed:', page.accounts, props.onOpenAccount)}
       kpis={[
         { label: 'Bought for', value: bought ? money(bought, account) : '—' },
-        { label: 'Gain or loss', value: bought ? pct(((value - bought) / bought) * 100, 1) : '—' },
+        { label: 'Gain or loss', value: bought ? pct(safeDivide(gainLoss, bought) * 100, 1) : '—' },
         { label: 'Held for', value: heldMonths ? `${Math.floor(heldMonths / 12) ? `${Math.floor(heldMonths / 12)}y ` : ''}${heldMonths % 12}m` : '—' },
-        { label: account.otherSubType === 'Private Loan' ? 'Owed by' : 'Condition', value: (account.otherSubType === 'Private Loan' ? account.counterparty : account.assetCondition) || '—' },
+        warrantyDays !== null
+          ? { label: 'Warranty', value: warrantyDays < 0 ? 'Expired' : `${warrantyDays}d left`, context: shortDay(account.warrantyEndDate) }
+          : { label: account.otherSubType === 'Private Loan' ? 'Owed by' : 'Condition', value: (account.otherSubType === 'Private Loan' ? account.counterparty : account.assetCondition) || '—' },
       ]}
       links={page.links}
       siblings={page.siblings}
@@ -552,16 +600,30 @@ export const OtherAssetLayout: React.FC<AccountPanelProps> = props => {
           id: 'overview',
           label: 'Overview',
           content: (
-            <Section title="Value over time" subtitle={depreciates ? 'Valuations, and a five-year straight-line schedule from the price paid' : 'From the price paid and your valuations'}>
+            <Section title="Value over time" subtitle={depreciates ? `Valuations, and a ${depreciationYears}-year straight-line schedule from the price paid` : 'From the price paid and your valuations'}>
               <TimeSeries data={chart} series={[{ key: 'value', label: 'Value', color: 'var(--chart-1)' }, ...(depreciates ? [{ key: 'schedule', label: 'Straight line', color: 'var(--chart-3)', dashed: true }] : [])]} currency={account.currency} />
             </Section>
           ),
+        },
+        {
+          id: 'valuations',
+          label: 'Valuations',
+          content: (account.priceHistory?.length ?? 0) > 0 ? (
+            <Section title="Valuations">
+              <ul className="divide-y divide-line">
+                {[...(account.priceHistory || [])].reverse().map(item => <li key={item.date}><Row title={day(item.date)} trailing={money(item.price, account)} /></li>)}
+              </ul>
+            </Section>
+          ) : <EmptyState icon="chart-line-data-01" title="No valuations yet" description="Add one to track value changes over time." actionLabel={!isClosed && isMarketValued ? 'Update value' : undefined} onAction={props.onUpdateValuation} />,
         },
         activityTab(props),
         detailsTab([
           { label: 'Kind', value: account.otherSubType },
           { label: 'Condition', value: account.assetCondition },
           { label: 'Location', value: account.location },
+          { label: 'Serial number', value: account.serialNumber, copy: account.serialNumber },
+          { label: 'Warranty ends', value: day(account.warrantyEndDate) },
+          ...(depreciates ? [{ label: 'Depreciation life', value: `${depreciationYears} years` }] : []),
           { label: 'Counterparty', value: account.counterparty },
           { label: 'Bought', value: day(account.purchaseDate) },
           { label: 'Currency', value: account.currency },

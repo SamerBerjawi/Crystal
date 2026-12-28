@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { Account, SpareChangeSettings } from '../../types';
-import { formatCurrency, safeAdd, safeRound } from '../../utils';
+import { formatCurrency, safeAdd, safeDivide, safeRound, safeSubtract } from '../../utils';
+import { collectSplitParentIds, isCorrection, isRestatedForBalance } from '../../utils/balanceEngine';
+import { equivalentUnitLabel, realPurchasingPower, warrantAfterTaxSummary } from '../../utils/assetAccountHelpers';
+import { parseAmountInput } from '../../utils/scheduleModel';
 import {
   buildSpareChangeGamification,
   computePensionAccountMetrics,
@@ -44,7 +47,9 @@ const useInvestmentFlows = (account: Account, props: AccountPanelProps) => {
     let incomeYear = 0;
     let marketAll = 0;
     const yearStart = `${new Date().getFullYear()}-01-01`;
+    const splitParents = collectSplitParentIds(page.own);
     page.own.forEach(tx => {
+      if (isRestatedForBalance(tx, splitParents)) return;
       const amount = page.convert(tx);
       const row = rows.get(tx.date.slice(0, 7));
       if (tx.isMarketAdjustment || (tx.isBalanceAdjustment && !tx.transferId)) {
@@ -67,7 +72,7 @@ const useInvestmentFlows = (account: Account, props: AccountPanelProps) => {
     const cumulative = new Map<string, number>();
     [...months].reverse().forEach(row => {
       cumulative.set(row.month, safeRound(running, 2));
-      running = safeRound(running - (row.contributed - row.withdrawn), 2);
+      running = safeRound(safeSubtract(running, safeSubtract(row.contributed, row.withdrawn)), 2);
     });
     const history = monthlyBalanceHistory(page.todayBalance, page.amounts, 24).map(item => ({ date: item.date, value: item.value, contributed: cumulative.get(item.month) }));
     return { page, months, history, contributedAll: safeRound(contributedAll, 2), incomeYear: safeRound(incomeYear, 2), marketAll: safeRound(marketAll, 2) };
@@ -80,10 +85,34 @@ export const InvestmentLayout: React.FC<AccountPanelProps & { onOpenInvestments?
   const balanceOf = useLiveBalance();
   const { page, months, history, contributedAll, incomeYear } = useInvestmentFlows(account, props);
   const value = account.symbol ? balanceOf(account) : page.todayBalance;
-  const totalReturn = value - contributedAll;
-  const returnPct = contributedAll > 0 ? (totalReturn / contributedAll) * 100 : 0;
-  const sources = useMemo(() => transferPartners(account, page.transactions, page.accounts, { since: `${lastMonths(24)[0]}-01` }), [account, page.transactions, page.accounts]);
+  const totalReturn = safeSubtract(value, contributedAll);
+  const returnPct = contributedAll > 0 ? safeDivide(totalReturn, contributedAll) * 100 : null;
+  const since24 = `${lastMonths(24)[0]}-01`;
+  const sources = useMemo(() => {
+    const partners = transferPartners(account, page.transactions, page.accounts, { since: since24 });
+    const splitParents = collectSplitParentIds(page.transactions);
+    const byTransfer = new Map<string, Set<string>>();
+    for (const tx of page.transactions) {
+      if (!tx.transferId || isRestatedForBalance(tx, splitParents)) continue;
+      let set = byTransfer.get(tx.transferId);
+      if (!set) { set = new Set(); byTransfer.set(tx.transferId, set); }
+      set.add(tx.accountId);
+    }
+    const totals = new Map<string, number>();
+    for (const tx of page.transactions) {
+      if (tx.accountId !== account.id || !tx.transferId || tx.date < since24 || isRestatedForBalance(tx, splitParents)) continue;
+      const amt = page.convert(tx);
+      if (amt <= 0) continue;
+      const others = byTransfer.get(tx.transferId);
+      if (!others) continue;
+      for (const otherId of others) {
+        if (otherId !== account.id) totals.set(otherId, safeAdd(totals.get(otherId) ?? 0, amt));
+      }
+    }
+    return partners.map(p => ({ ...p, total: totals.get(p.account.id) ?? 0 }));
+  }, [account, page.transactions, page.accounts, page.convert, since24]);
   const year = months.slice(-12);
+  const added12 = year.reduce((sum, row) => safeAdd(sum, safeSubtract(row.contributed, row.withdrawn)), 0);
 
   return (
     <AccountShell
@@ -91,12 +120,12 @@ export const InvestmentLayout: React.FC<AccountPanelProps & { onOpenInvestments?
       context={`${account.subType || 'Investment'}${account.symbol ? ` · ${account.symbol}` : ''}${account.financialInstitution ? `, ${account.financialInstitution}` : ''}`}
       value={value}
       valueLabel="Value"
-      heroNote={contributedAll > 0 ? <><Amount value={totalReturn} currency={account.currency} /> ({returnPct >= 0 ? '+' : '−'}{Math.abs(returnPct).toFixed(1)}%) on what you put in</> : undefined}
+      heroNote={returnPct !== null ? <><Amount value={totalReturn} currency={account.currency} /> ({returnPct >= 0 ? '+' : '−'}{Math.abs(returnPct).toFixed(1)}%) on what you put in</> : totalReturn > 0 ? <>Net profit <Amount value={totalReturn} currency={account.currency} /> (principal withdrawn)</> : undefined}
       kpis={[
         { label: 'Put in', value: money(contributedAll, account), context: 'Net of withdrawals' },
-        { label: 'Total return', value: money(totalReturn, account), context: contributedAll > 0 ? pct(returnPct, 1) : undefined },
+        { label: 'Total return', value: money(totalReturn, account), context: returnPct !== null ? pct(returnPct, 1) : undefined },
         { label: 'Income this year', value: money(incomeYear, account), context: 'Dividends and interest' },
-        { label: 'Added, 12 months', value: money(year.reduce((sum, row) => sum + row.contributed - row.withdrawn, 0), account) },
+        { label: 'Added, 12 months', value: money(added12, account) },
       ]}
       links={page.links}
       siblings={page.siblings}
@@ -117,7 +146,7 @@ export const InvestmentLayout: React.FC<AccountPanelProps & { onOpenInvestments?
               <Section span="side" title="Funded from" subtitle="Accounts that moved money here in the last two years">
                 {sources.length === 0 ? <p className="type-body text-muted">No transfers from your other accounts yet.</p> : (
                   <ul className="divide-y divide-line">
-                    {sources.map(source => <li key={source.account.id}><Row title={source.account.name} context={`${source.count} transfers`} trailing={<span className="type-caption text-muted">{source.account.type}</span>} onPress={() => props.onOpenAccount(source.account.id)} /></li>)}
+                    {sources.map(source => <li key={source.account.id}><Row title={source.account.name} context={`${source.count} ${source.count === 1 ? 'transfer' : 'transfers'} · ${source.account.type}`} trailing={source.total > 0 ? money(source.total, account) : undefined} onPress={() => props.onOpenAccount(source.account.id)} /></li>)}
                   </ul>
                 )}
               </Section>
@@ -151,24 +180,27 @@ export const WarrantLayout: React.FC<AccountPanelProps & { onOpenInvestments?: (
   const balanceOf = useLiveBalance();
   const { warrants, prices } = useWarrantsContext();
   const grants = warrants.filter(item => item.isin === account.symbol);
-  const units = grants.reduce((sum, item) => sum + item.quantity, 0);
-  const granted = grants.reduce((sum, item) => sum + item.quantity * item.grantPrice, 0);
   const price = account.symbol ? prices[account.symbol] ?? null : null;
+  const summary = useMemo(() => warrantAfterTaxSummary(grants, price), [grants, price]);
   const value = balanceOf(account);
-  const tax = grants.reduce((sum, item) => sum + (item.taxAmount || 0), 0);
-  const history = (account.priceHistory || []).map(item => ({ date: parseLocalDate(item.date), price: item.price }));
+  const afterTaxNet = safeSubtract(safeSubtract(value, summary.grantBasis), summary.taxTotal);
+  const afterTaxPct = summary.grantBasis > 0 ? safeDivide(afterTaxNet, summary.grantBasis) * 100 : 0;
+  const history = useMemo(
+    () => [...(account.priceHistory || [])].sort((a, b) => a.date.localeCompare(b.date)).map(item => ({ date: parseLocalDate(item.date), price: item.price })),
+    [account.priceHistory]
+  );
   return (
     <AccountShell
       account={account}
       context={`Warrants${account.symbol ? ` · ${account.symbol}` : ''}`}
       value={value}
       valueLabel="Value"
-      heroNote={granted > 0 ? <><Amount value={value - granted} currency={account.currency} /> against the grant price</> : undefined}
+      heroNote={summary.grantBasis > 0 ? <><Amount value={afterTaxNet} currency={account.currency} /> net after tax ({afterTaxPct >= 0 ? '+' : '−'}{Math.abs(afterTaxPct).toFixed(1)}%)</> : undefined}
       kpis={[
-        { label: 'Units', value: units.toLocaleString() },
+        { label: 'Units', value: summary.units.toLocaleString() },
         { label: 'Price', value: price !== null ? money(price, account) : '—', context: 'Manual or bound price' },
-        { label: 'Granted at', value: money(granted, account) },
-        { label: 'Tax on grants', value: money(tax, account) },
+        { label: 'Granted at', value: money(summary.grantBasis, account) },
+        { label: 'Tax on grants', value: money(summary.taxTotal, account), context: summary.grantBasis > 0 ? <>Pre-tax <Amount value={safeSubtract(value, summary.grantBasis)} currency={account.currency} /></> : undefined },
       ]}
       links={page.links}
       siblings={page.siblings}
@@ -190,7 +222,20 @@ export const WarrantLayout: React.FC<AccountPanelProps & { onOpenInvestments?: (
               <Section span={history.length > 1 ? 'side' : 'full'} title="Grants">
                 {grants.length === 0 ? <EmptyState icon="certificate-01" title="No grants" description="Add grants in the Investments hub." /> : (
                   <ul className="divide-y divide-line">
-                    {grants.map(grant => <li key={grant.id}><Row title={`${grant.quantity.toLocaleString()} units`} context={`Granted ${day(grant.grantDate)} at ${grant.grantPrice}`} trailing={money(price !== null ? grant.quantity * price : grant.quantity * grant.grantPrice, account)} /></li>)}
+                    {grants.map(grant => {
+                      const grantDate = grant.grantDate ? parseLocalDate(grant.grantDate) : null;
+                      const oneYearHold = grantDate ? new Date(grantDate.getFullYear() + 1, grantDate.getMonth(), grantDate.getDate()) : null;
+                      const holdLabel = oneYearHold && oneYearHold > new Date() ? ` · 1yr hold ends ${oneYearHold.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}` : '';
+                      return (
+                        <li key={grant.id}>
+                          <Row
+                            title={`${grant.quantity.toLocaleString()} units`}
+                            context={<>Granted {day(grant.grantDate)} at <Amount value={grant.grantPrice} currency={account.currency} />{holdLabel}</>}
+                            trailing={money(price !== null ? grant.quantity * price : grant.quantity * grant.grantPrice, account)}
+                          />
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </Section>
@@ -222,7 +267,9 @@ export const PensionLayout: React.FC<AccountPanelProps> = props => {
   const [returnRate, setReturnRate] = useState(savedRate);
   const [targetYear, setTargetYear] = useState(savedRetireYear);
   const [showBand, setShowBand] = useState(true);
+  const [adjustInflation, setAdjustInflation] = useState(false);
   const [viewMode, setViewMode] = useState<'trajectory' | 'yearly'>('trajectory');
+  const inflationPct = account.inflationRate ?? 2;
 
   useEffect(() => {
     setMonthlyContrib(Math.round(metrics.monthlyContributionAvg));
@@ -250,16 +297,23 @@ export const PensionLayout: React.FC<AccountPanelProps> = props => {
 
   const byYear = useMemo(() => {
     const years = new Map<string, number>();
+    const splitParents = collectSplitParentIds(page.own);
     page.own.forEach(tx => {
-      if (tx.isMarketAdjustment || tx.isBalanceAdjustment) return;
+      if (isCorrection(tx) || isRestatedForBalance(tx, splitParents)) return;
       const amount = page.convert(tx);
       if (amount > 0) years.set(tx.date.slice(0, 4), safeAdd(years.get(tx.date.slice(0, 4)) || 0, amount));
     });
     return Array.from(years.entries()).sort(([a], [b]) => a.localeCompare(b)).slice(-10).map(([year, value]) => ({ year, value }));
   }, [page.own, page.convert]);
 
+  const currentYearTotal = byYear.find(item => item.year === String(currentYear))?.value ?? 0;
+  const yearsAhead = Math.max(0, targetYear - currentYear);
+  const displayedProjected = adjustInflation ? realPurchasingPower(scenario.projectedAtRetirement, inflationPct, yearsAhead) : scenario.projectedAtRetirement;
+  const displayedDrawdown = adjustInflation ? realPurchasingPower(scenario.sustainableMonthlyDrawdown, inflationPct, yearsAhead) : scenario.sustainableMonthlyDrawdown;
+
   const isScenarioModified = monthlyContrib !== savedContrib || returnRate !== savedRate || targetYear !== savedRetireYear;
-  const accountSettingsChanged = returnRate !== (account.apy ?? 0) || targetYear !== (account.expectedRetirementYear ?? 0);
+  const hasSavedSettings = account.apy !== undefined || account.expectedRetirementYear !== undefined;
+  const accountSettingsChanged = (hasSavedSettings ? (returnRate !== (account.apy ?? 6) || targetYear !== (account.expectedRetirementYear ?? currentYear + 20)) : isScenarioModified);
   const safeCurrency = account.currency === 'BTC' ? 'EUR' : account.currency;
   const maxSliderContrib = Math.max(2500, Math.ceil(Math.max(500, savedContrib * 3) / 100) * 100);
 
@@ -305,9 +359,9 @@ export const PensionLayout: React.FC<AccountPanelProps> = props => {
                   <Figures
                     items={[
                       {
-                        label: `Projected (${targetYear})`,
-                        value: money(scenario.projectedAtRetirement, account),
-                        note: `${returnRate}% return · ${formatCurrency(monthlyContrib, account.currency)}/mo`,
+                        label: adjustInflation ? `Projected (${targetYear}, today's money)` : `Projected (${targetYear})`,
+                        value: money(displayedProjected, account),
+                        note: `${returnRate}% return${adjustInflation ? ` · ${inflationPct}% inflation` : ''} · ${formatCurrency(monthlyContrib, account.currency)}/mo`,
                       },
                       {
                         label: 'Compounded growth',
@@ -315,8 +369,8 @@ export const PensionLayout: React.FC<AccountPanelProps> = props => {
                         note: `${pct(scenario.growthSharePct)} of final pot`,
                       },
                       {
-                        label: 'Est. 4% drawdown',
-                        value: <><Amount value={scenario.sustainableMonthlyDrawdown} currency={account.currency} /><span className="type-caption text-muted">/mo</span></>,
+                        label: adjustInflation ? "Est. 4% drawdown (real)" : 'Est. 4% drawdown',
+                        value: <><Amount value={displayedDrawdown} currency={account.currency} /><span className="type-caption text-muted">/mo</span></>,
                         note: scenario.crossoverYear ? `Growth exceeds paid-in by ${scenario.crossoverYear}` : undefined,
                       },
                     ]}
@@ -385,6 +439,16 @@ export const PensionLayout: React.FC<AccountPanelProps> = props => {
                     formatOptions={{ useGrouping: false }}
                   />
                   <Switch isSelected={showBand} onChange={setShowBand}>Show ±2% return sensitivity band</Switch>
+                  <Switch isSelected={adjustInflation} onChange={setAdjustInflation}>Adjust projection for {inflationPct}% inflation</Switch>
+                  {account.annualContributionLimit && account.annualContributionLimit > 0 && (
+                    <div className="rounded-[var(--radius-md)] border border-line bg-inset p-3 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-muted">Annual tax-advantaged limit ({currentYear})</span>
+                        <span className="font-semibold text-ink"><Amount value={currentYearTotal} currency={account.currency} /> / <Amount value={account.annualContributionLimit} currency={account.currency} /></span>
+                      </div>
+                      <ShareBar value={Math.min(100, (currentYearTotal / account.annualContributionLimit) * 100)} label="Annual contribution limit" />
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {isScenarioModified && (
                       <Button
@@ -463,12 +527,12 @@ export const SpareChangeLayout: React.FC<AccountPanelProps> = props => {
   const saveCustomSettings = () => {
     const customPrices: Record<string, number> = {};
     SPARE_CHANGE_DEFAULT_EQUIVALENTS.forEach(item => {
-      const parsed = parseFloat((priceDrafts[item.id] ?? '').replace(',', '.'));
+      const parsed = parseAmountInput(priceDrafts[item.id] ?? '');
       if (Number.isFinite(parsed) && parsed > 0 && Math.abs(parsed - item.defaultPrice) > 0.001) {
         customPrices[item.id] = safeRound(parsed, 2);
       }
     });
-    const parsedCustom = parseFloat(customPrice.replace(',', '.'));
+    const parsedCustom = parseAmountInput(customPrice);
     const nextSettings: SpareChangeSettings = {
       customPrices: Object.keys(customPrices).length ? customPrices : undefined,
       customItem: customLabel.trim() && Number.isFinite(parsedCustom) && parsedCustom > 0
@@ -482,8 +546,10 @@ export const SpareChangeLayout: React.FC<AccountPanelProps> = props => {
 
   const leadEq = gamification.equivalents[0];
   const heroEquivalentText = leadEq && leadEq.count > 0
-    ? `enough for ${leadEq.count} ${leadEq.pluralLabel}`
+    ? `enough for ${leadEq.count} ${equivalentUnitLabel(leadEq.count, leadEq.label, leadEq.pluralLabel)}`
     : `${gamification.unlockedCount}/${gamification.milestones.length} milestones unlocked`;
+  const sweepTarget = account.autoSweepTargetAccountId ? page.accounts.find(a => a.id === account.autoSweepTargetAccountId) : undefined;
+  const canSweep = Boolean(sweepTarget && account.autoSweepThreshold && metrics.realTodayBalance >= account.autoSweepThreshold && props.onAddTransfer);
 
   return (
     <>
@@ -503,7 +569,10 @@ export const SpareChangeLayout: React.FC<AccountPanelProps> = props => {
         onOpenAccount={props.onOpenAccount}
         onOpenGoals={props.onOpenGoals}
         mainAction={addAction(props)}
-        actions={commonActions(props)}
+        actions={[
+          ...(canSweep ? [{ id: 'sweep', label: `Sweep to ${sweepTarget!.name}`, icon: 'arrow-data-transfer-horizontal', onPress: () => props.onAddTransfer!({ from: account.id, to: sweepTarget!.id, amount: metrics.realTodayBalance, date: new Date().toISOString().slice(0, 10) }) }] : []),
+          ...commonActions(props),
+        ]}
         onBack={props.onBack}
         tabs={[
           {
@@ -537,7 +606,7 @@ export const SpareChangeLayout: React.FC<AccountPanelProps> = props => {
                         </div>
                         <div>
                           <p className="type-figure-row text-ink tabular-nums">
-                            {eq.count} <span className="type-body text-muted">{eq.pluralLabel}</span>
+                            {eq.count} <span className="type-body text-muted">{equivalentUnitLabel(eq.count, eq.label, eq.pluralLabel)}</span>
                           </p>
                           <p className="type-caption text-muted">
                             At <Amount value={eq.unitPrice} currency={account.currency} /> each
@@ -618,6 +687,15 @@ export const SpareChangeLayout: React.FC<AccountPanelProps> = props => {
                   {metrics.sourceAccount ? (
                     <div className="space-y-3">
                       <Figures items={[{ label: 'Source', value: metrics.sourceAccount.name }, { label: 'Saved in all', value: money(metrics.totalRoundUpSaved, account) }, { label: 'Added by hand', value: money(metrics.manualDeposits, account) }]} />
+                      {account.monthlyTarget && account.monthlyTarget > 0 && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-xs text-muted">
+                            <span>Monthly target</span>
+                            <span><Amount value={metrics.thisMonthSaved} currency={account.currency} /> / <Amount value={account.monthlyTarget} currency={account.currency} /></span>
+                          </div>
+                          <ShareBar value={Math.min(100, (metrics.thisMonthSaved / account.monthlyTarget) * 100)} label="Monthly target" />
+                        </div>
+                      )}
                       <Button variant="secondary" size="sm" icon="arrow-right-01" onPress={() => props.onOpenAccount(metrics.sourceAccount!.id)}>Open {metrics.sourceAccount.name}</Button>
                     </div>
                   ) : <p className="type-body text-muted">No source account linked. Set one in Edit.</p>}
