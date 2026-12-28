@@ -50,7 +50,7 @@ test('a broken local value is cleared and ignored', () => {
 
 test('matcher values below the minimums are lifted', () => {
   const config = normalizeMatcherConfig({ lookbackDays: 3, dateVarianceDays: 1, amountVariancePercent: 5 });
-  assert.equal(config.lookbackDays, 30);
+  assert.equal(config.lookbackDays, 90);
   assert.equal(config.dateVarianceDays, 4);
   assert.equal(config.amountVariancePercent, 5);
 });
