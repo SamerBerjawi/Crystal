@@ -238,7 +238,20 @@ const ReviewQueue: React.FC = () => {
     return Date.now() - Number(at) < 5000 ? name.join('|') : '';
   });
   const [sortBy, setSortBy] = useState<SortOption>('date-desc');
-  const [skipped, setSkipped] = useState<string[]>([]);
+  const [skipped, setSkipped] = useState<string[]>(() => {
+    try {
+      const raw = sessionStorage.getItem('crystal_queue_skipped');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('crystal_queue_skipped', JSON.stringify(skipped.slice(-500)));
+    } catch { /* ignore storage quota */ }
+  }, [skipped]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [alwaysFile, setAlwaysFile] = useState(false);
@@ -334,19 +347,32 @@ const ReviewQueue: React.FC = () => {
     return suggestCategories(active.tx, transactions, filing?.actions.find(action => action.field === 'category')?.value);
   }, [active, preferences.transactionRules, transactions]);
 
-  // Default picked to top suggestion for fast 1-click filing
+  // Prune stale selection IDs whenever items leave the queue.
+  useEffect(() => {
+    const validIds = new Set(allItems.map(item => item.id));
+    setSelected(prev => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [allItems]);
+
+  // Default picked to top suggestion for fast 1-click filing (reuses activeSuggestions instead of recomputing).
   useEffect(() => {
     if (active?.kind === 'categorise') {
-      const filing = filingFor(active.tx.merchant, preferences.transactionRules);
-      const suggestions = suggestCategories(active.tx, transactions, filing?.actions.find(action => action.field === 'category')?.value);
-      setPicked(suggestions[0] ?? null);
+      setPicked(activeSuggestions[0] ?? null);
     } else if (active?.kind === 'synced') {
-      setPicked(active.tx.category && active.tx.category !== 'Uncategorized' ? active.tx.category : null);
+      setPicked(active.tx.category && !/^uncategori[sz]ed$/i.test(active.tx.category) ? active.tx.category : null);
     } else {
       setPicked(null);
     }
     setAlwaysFile(false);
-  }, [active?.id, active?.kind, preferences.transactionRules, transactions]);
+  }, [active?.id, active?.kind, activeSuggestions]);
 
   const categories = useMemo(() => {
     if ((active?.kind === 'categorise' || active?.kind === 'synced') && active.tx.type === 'income') {
@@ -355,20 +381,12 @@ const ReviewQueue: React.FC = () => {
     return [...expenseCategories, ...incomeCategories];
   }, [active, expenseCategories, incomeCategories]);
 
-  const applyCategoryToTx = (tx: Transaction, categoryName: string): Transaction => {
-    const findCat = (cats: Category[]): Category | undefined => {
-      for (const c of cats) {
-        if (c.name === categoryName) return c;
-        const sub = c.subCategories ? findCat(c.subCategories) : undefined;
-        if (sub) return sub;
-      }
-      return undefined;
-    };
-    const matched = findCat(allCategories);
-    const nextType = matched?.classification || tx.type;
-    const nextAmount = nextType === 'income' ? Math.abs(tx.amount) : -Math.abs(tx.amount);
-    return { ...tx, category: categoryName, type: nextType, amount: nextAmount, needsReview: false };
-  };
+  // Preserve the transaction's signed amount when filing under a category (e.g. a +€20 refund filed under Groceries stays +€20).
+  const applyCategoryToTx = (tx: Transaction, categoryName: string): Transaction => ({
+    ...tx,
+    category: categoryName,
+    needsReview: false,
+  });
 
   /** Smooth next selection without skipping items when one is removed from the queue */
   const selectNextAfterRemoval = (removedId: string) => {
@@ -416,16 +434,17 @@ const ReviewQueue: React.FC = () => {
     if ((active?.kind !== 'categorise' && active?.kind !== 'synced') || !chosen) return;
 
     const originalTx = { ...active.tx };
-    const originalRules = preferences.transactionRules ?? [];
     const updatedTx = applyCategoryToTx(active.tx, chosen);
 
     saveTransaction([updatedTx], [], { skipRules: true });
 
     let ruleKeyAdded: string | undefined = undefined;
+    let previousRule: ReturnType<typeof filingFor> = undefined;
     const key = normalizeMerchantKey(active.tx.merchant);
     if (alwaysFile && key) {
       ruleKeyAdded = key;
-      const description = filingFor(active.tx.merchant, preferences.transactionRules)?.actions.find(action => action.field === 'description')?.value;
+      previousRule = filingFor(active.tx.merchant, preferences.transactionRules);
+      const description = previousRule?.actions.find(action => action.field === 'description')?.value;
       setPreferences(prev => ({
         ...prev,
         transactionRules: setFiling(prev.transactionRules ?? [], key, active.tx.merchant ?? key, { category: chosen, description }),
@@ -440,10 +459,14 @@ const ReviewQueue: React.FC = () => {
         onClick: () => {
           saveTransaction([originalTx], [], { skipRules: true });
           if (ruleKeyAdded) {
-            setPreferences(prev => ({
-              ...prev,
-              transactionRules: originalRules,
-            }));
+            setPreferences(prev => {
+              const current = prev.transactionRules ?? [];
+              const targetId = `always:${ruleKeyAdded}`;
+              const nextRules = previousRule
+                ? current.map(rule => (rule.id === targetId ? previousRule! : rule))
+                : current.filter(rule => rule.id !== targetId);
+              return { ...prev, transactionRules: nextRules };
+            });
           }
           setActiveId(originalTx.id);
           toast.info('Filing undone');
