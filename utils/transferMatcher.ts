@@ -1,5 +1,5 @@
-import type { Account, Transaction } from '../types';
-import { convertToMain, parseLocalDate } from '../utils';
+import type { Account, Currency, Transaction } from '../types';
+import { convertToMain, parseLocalDate, round2, safeSubtract } from '../utils';
 import { DEFAULT_MATCHER_CONFIG, type MatcherConfig } from './matcherConfig';
 
 export type TransferSuggestion = {
@@ -7,9 +7,11 @@ export type TransferSuggestion = {
   incomeTx: Transaction;
   id: string; // [tx1.id, tx2.id].sort().join('|')
   matchScore: number; // 0 to 100
-  daysDiff: number; // difference in days between expense and income
-  amountDiff: number;
+  daysDiff: number; // whole calendar day difference between expense and income
+  amountDiff: number; // absolute difference in comparison currency
   amountDiffPercent: number;
+  hasAccountMatch?: boolean;
+  isExactSameDay?: boolean;
 };
 
 // Transfer-related keywords in common banking languages
@@ -25,11 +27,20 @@ const TRANSFER_KEYWORDS = [
   'naar eigen', 'to own',
 ];
 
-const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const utcDayIndex = (dateStr: string): number => {
+  const d = parseLocalDate(dateStr.slice(0, 10));
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
+};
 
-/** Returns 0–20 based on how many transfer keywords appear in either description. */
-export function descriptionTransferScore(desc1: string, desc2: string): number {
-  const combined = `${desc1} ${desc2}`.toLowerCase();
+const combinedTxText = (tx: Transaction): string =>
+  [tx.merchant, tx.description, tx.notes, tx.structuredReference]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ')
+    .toLowerCase();
+
+/** Returns 0–20 based on how many transfer keywords appear across either leg's text fields. */
+export function descriptionTransferScore(text1: string, text2: string): number {
+  const combined = `${text1} ${text2}`.toLowerCase();
   let hits = 0;
   for (const kw of TRANSFER_KEYWORDS) {
     if (combined.includes(kw)) {
@@ -40,15 +51,48 @@ export function descriptionTransferScore(desc1: string, desc2: string): number {
   return Math.min(20, hits * 12);
 }
 
+const normalizeAlphaNum = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const mentionsAccount = (text: string, account?: Account): boolean => {
+  if (!account || !text) return false;
+  const lower = text.toLowerCase();
+  const compact = normalizeAlphaNum(text);
+  const name = account.name.trim().toLowerCase();
+  if (name.length >= 4 && lower.includes(name)) return true;
+  if (account.accountNumber) {
+    const iban = normalizeAlphaNum(account.accountNumber);
+    if (iban.length >= 8 && compact.includes(iban)) return true;
+    const ibanTail = iban.slice(-4);
+    if (ibanTail.length === 4 && /\d{4}/.test(ibanTail) && lower.includes(ibanTail)) return true;
+  }
+  if (account.last4 && account.last4.length === 4 && lower.includes(account.last4.toLowerCase())) {
+    return true;
+  }
+  return false;
+};
+
 const isTransferCandidate = (tx: Transaction): boolean =>
-  !tx.transferId &&
-  !tx.isSplitParent &&
-  !tx.isCombinedParent &&
-  !tx.isBalanceAdjustment &&
-  !tx.isMarketAdjustment;
+  !tx.transferId
+  && !tx.isPending
+  && !tx.isReversed
+  && !tx.reversesTransactionId
+  && !tx.parentTransactionId
+  && !tx.isSplitParent
+  && !tx.isCombinedParent
+  && !tx.isBalanceAdjustment
+  && !tx.isMarketAdjustment;
+
+const isOutgoingLeg = (tx: Transaction): boolean => tx.type === 'expense';
+
+const isIncomingLeg = (tx: Transaction): boolean => tx.type === 'income';
+
+export interface FindTransferOptions {
+  accounts?: Account[];
+  convert?: (amount: number, currency: Currency) => number;
+}
 
 /**
- * Finds best 1-to-1 internal transfer pairs (an expense on one account and an income on another)
+ * Finds best 1-to-1 internal transfer pairs (an outgoing leg on one account and an incoming leg on another)
  * within the configured lookback window and tolerance thresholds.
  */
 export function findTransferSuggestions(
@@ -56,63 +100,73 @@ export function findTransferSuggestions(
   config: MatcherConfig = DEFAULT_MATCHER_CONFIG,
   ignoredSuggestionIds: string[] = [],
   now: Date = new Date(),
+  options: FindTransferOptions = {},
 ): TransferSuggestion[] {
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const refTime = today.getTime();
-
-  const lookbackLimit = config.lookbackDays || 30;
+  const refDay = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000);
+  const lookbackLimit = config.lookbackDays || 90;
   const maxDaysDiff = config.dateVarianceDays ?? 4;
-  const maxAmountPercent = config.amountVariancePercent ?? 10;
+  const crossCurrMaxPct = config.amountVariancePercent ?? 10;
+  const sameCurrMaxPct = config.sameCurrencyVariancePercent ?? 2;
   const minScore = config.minMatchScore ?? 45;
   const ignoredSet = new Set(ignoredSuggestionIds);
+  const convert = options.convert ?? ((amount: number, currency: Currency) => convertToMain(amount, currency));
+  const accountById = new Map((options.accounts ?? []).map(a => [a.id, a]));
 
   const candidates = transactions.filter(tx => {
     if (!isTransferCandidate(tx)) return false;
-    const txDate = parseLocalDate(tx.date);
-    const daysOld = (refTime - txDate.getTime()) / ONE_DAY_MS;
+    const daysOld = refDay - utcDayIndex(tx.date);
     return daysOld <= lookbackLimit && daysOld >= -7;
   });
 
-  const expenses = candidates.filter(tx => tx.type === 'expense');
-  const incomes = candidates.filter(tx => tx.type === 'income');
+  const expenses = candidates.filter(isOutgoingLeg);
+  const incomes = candidates.filter(isIncomingLeg);
   const scoredPairs: TransferSuggestion[] = [];
 
   for (const expense of expenses) {
-    const expenseDate = parseLocalDate(expense.date);
-    const expenseDesc = expense.merchant || expense.description || '';
+    const expenseDay = utcDayIndex(expense.date);
+    const expenseText = combinedTxText(expense);
     const expenseAbs = Math.abs(expense.amount);
-    const expenseMain = Math.abs(convertToMain(expense.amount, expense.currency));
+    const expenseAcc = accountById.get(expense.accountId);
 
     for (const income of incomes) {
       if (expense.accountId === income.accountId) continue;
 
-      const incomeDate = parseLocalDate(income.date);
-      const daysDiff = Math.abs((expenseDate.getTime() - incomeDate.getTime()) / ONE_DAY_MS);
-      if (daysDiff > maxDaysDiff + 0.5) continue;
+      const daysDiff = Math.abs(expenseDay - utcDayIndex(income.date));
+      if (daysDiff > maxDaysDiff) continue;
 
       const sameCurrency = expense.currency === income.currency;
       const incomeAbs = Math.abs(income.amount);
-      const incomeMain = sameCurrency ? incomeAbs : Math.abs(convertToMain(income.amount, income.currency));
-      const leftAmount = sameCurrency ? expenseAbs : expenseMain;
-      const rightAmount = sameCurrency ? incomeAbs : incomeMain;
+      const leftAmount = sameCurrency ? expenseAbs : Math.abs(convert(expense.amount, expense.currency));
+      const rightAmount = sameCurrency ? incomeAbs : Math.abs(convert(income.amount, income.currency));
 
       // Skip cross-currency pairs when one side cannot be converted to the main currency.
       if (!sameCurrency && ((expenseAbs > 0 && leftAmount === 0) || (incomeAbs > 0 && rightAmount === 0))) {
         continue;
       }
 
-      const amountDiff = Math.abs(leftAmount - rightAmount);
-      const amountDiffPct = rightAmount > 0 ? (amountDiff / rightAmount) * 100 : leftAmount === 0 ? 0 : 100;
-      if (amountDiffPct > maxAmountPercent + 0.5 && amountDiff > 2.0) continue;
+      const amountDiff = round2(Math.abs(safeSubtract(leftAmount, rightAmount)));
+      const denom = Math.max(leftAmount, rightAmount);
+      const amountDiffPct = denom > 0 ? (amountDiff / denom) * 100 : 0;
+      const allowedPct = sameCurrency ? sameCurrMaxPct : crossCurrMaxPct;
+      if (amountDiffPct > allowedPct + 0.001 && amountDiff > 2.0) continue;
 
       const suggestionId = [expense.id, income.id].sort().join('|');
       if (ignoredSet.has(suggestionId)) continue;
 
+      const incomeText = combinedTxText(income);
+      const incomeAcc = accountById.get(income.accountId);
+      const hasAccountMatch = mentionsAccount(expenseText, incomeAcc) || mentionsAccount(incomeText, expenseAcc);
+      const isExactSameDay = sameCurrency && daysDiff === 0 && amountDiff <= 0.01;
+
       const dateScore = Math.max(0, 40 * (1 - daysDiff / (maxDaysDiff + 1)));
-      const amountScore = Math.max(0, 40 * (1 - amountDiffPct / (maxAmountPercent + 1)));
-      const incomeDesc = income.merchant || income.description || '';
-      const descScore = descriptionTransferScore(expenseDesc, incomeDesc);
-      const score = Math.round(dateScore + amountScore + descScore);
+      const amountScore = Math.max(0, 40 * (1 - amountDiffPct / (allowedPct + 1)));
+      const descScore = descriptionTransferScore(expenseText, incomeText);
+      const accountBonus = hasAccountMatch ? 15 : 0;
+
+      // Exact same-day, same-currency, exact-amount pairs on distinct accounts are high-confidence transfers
+      // even when banks omit transfer keywords, preventing recurring/bill matchers from hiding them.
+      let score = Math.min(100, Math.round(dateScore + amountScore + descScore + accountBonus));
+      if (isExactSameDay && score < 92) score = 92;
 
       if (score >= minScore) {
         scoredPairs.push({
@@ -120,9 +174,11 @@ export function findTransferSuggestions(
           incomeTx: income,
           id: suggestionId,
           matchScore: score,
-          daysDiff: Math.round(daysDiff),
-          amountDiff: Math.round((leftAmount - rightAmount) * 100) / 100,
+          daysDiff,
+          amountDiff,
           amountDiffPercent: Math.round(amountDiffPct * 10) / 10,
+          hasAccountMatch,
+          isExactSameDay,
         });
       }
     }
@@ -131,10 +187,10 @@ export function findTransferSuggestions(
   // Assign highest-confidence pairs first so a weaker candidate never steals a leg from a better match.
   scoredPairs.sort(
     (a, b) =>
-      b.matchScore - a.matchScore ||
-      a.daysDiff - b.daysDiff ||
-      a.amountDiffPercent - b.amountDiffPercent ||
-      a.id.localeCompare(b.id),
+      b.matchScore - a.matchScore
+      || a.daysDiff - b.daysDiff
+      || a.amountDiffPercent - b.amountDiffPercent
+      || a.id.localeCompare(b.id),
   );
 
   const matchedExpenseIds = new Set<string>();
@@ -161,48 +217,45 @@ export function resolveManualTransferPair(
   if (selectedTransactions.length !== 2) return null;
   const [first, second] = selectedTransactions;
   if (first.accountId === second.accountId) return null;
+  if (!isTransferCandidate(first) || !isTransferCandidate(second)) return null;
 
-  const isEligible = (tx: Transaction) =>
-    !tx.transferId && !tx.isSplitParent && !tx.isCombinedParent && !tx.parentTransactionId;
-  if (!isEligible(first) || !isEligible(second)) return null;
-
-  const expenseTx = first.type === 'expense' ? first : second.type === 'expense' ? second : null;
-  const incomeTx = first.type === 'income' ? first : second.type === 'income' ? second : null;
-  if (!expenseTx || !incomeTx) return null;
+  const expenseTx = isOutgoingLeg(first) ? first : isOutgoingLeg(second) ? second : null;
+  const incomeTx = isIncomingLeg(first) ? first : isIncomingLeg(second) ? second : null;
+  if (!expenseTx || !incomeTx || expenseTx.id === incomeTx.id) return null;
 
   return { expenseTx, incomeTx };
 }
 
-/** Builds the paired transaction updates that link an expense leg and income leg into one internal transfer. */
+const preserveMemoNote = (tx: Transaction, nextDescription: string): string | undefined => {
+  const orig = (tx.description || '').trim();
+  const existing = (tx.notes || '').trim();
+  if (!orig || orig.toLowerCase() === nextDescription.toLowerCase()) return tx.notes;
+  if (!existing) return orig;
+  if (existing.toLowerCase().includes(orig.toLowerCase())) return tx.notes;
+  return `${existing}\n${orig}`;
+};
+
+/** Builds the paired transaction updates that link an outgoing leg and incoming leg into one internal transfer. */
 export function buildTransferPairUpdates(
   expenseTx: Transaction,
   incomeTx: Transaction,
   accounts: Account[],
   transferId: string,
 ): [Transaction, Transaction] {
-  const expenseAccount = accounts.find(a => a.id === expenseTx.accountId);
-  const incomeAccount = accounts.find(a => a.id === incomeTx.accountId);
+  const fromAccount = accounts.find(a => a.id === expenseTx.accountId);
+  const toAccount = accounts.find(a => a.id === incomeTx.accountId);
 
-  let fromAccount = expenseAccount;
-  let toAccount = incomeAccount;
-
-  if (expenseAccount && incomeAccount) {
-    const toKeywords = ['to ', 'transfer to ', 'naar '];
-    const expenseDescIndicatesItIsDestination = toKeywords.some(k =>
-      expenseTx.description.toLowerCase().includes(k + expenseAccount.name.toLowerCase()),
-    );
-
-    if (expenseDescIndicatesItIsDestination) {
-      fromAccount = incomeAccount;
-      toAccount = expenseAccount;
-    }
-  }
+  const expenseDesc = `Transfer to ${toAccount?.name || 'account'}`;
+  const incomeDesc = `Transfer from ${fromAccount?.name || 'account'}`;
+  const expenseNotes = preserveMemoNote(expenseTx, expenseDesc);
+  const incomeNotes = preserveMemoNote(incomeTx, incomeDesc);
 
   const expenseUpdate: Transaction = {
     ...expenseTx,
     category: 'Transfer',
     transferId,
-    description: `Transfer to ${toAccount?.name || 'account'}`,
+    description: expenseDesc,
+    ...(expenseNotes !== undefined ? { notes: expenseNotes } : {}),
     ...(expenseTx.needsReview ? { needsReview: false } : {}),
   };
 
@@ -210,7 +263,8 @@ export function buildTransferPairUpdates(
     ...incomeTx,
     category: 'Transfer',
     transferId,
-    description: `Transfer from ${fromAccount?.name || 'account'}`,
+    description: incomeDesc,
+    ...(incomeNotes !== undefined ? { notes: incomeNotes } : {}),
     ...(incomeTx.needsReview ? { needsReview: false } : {}),
   };
 

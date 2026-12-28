@@ -477,8 +477,8 @@ const ReviewQueue: React.FC = () => {
 
   const handleConfirmTransfer = (match: Suggestion) => {
     selectNextAfterRemoval(match.id);
-    review.confirmTransfer(match);
-    toast.success('Transfer matched and reconciled');
+    const undo = review.confirmTransfer(match);
+    toast.success('Transfer matched and reconciled', { action: { label: 'Undo', onClick: undo } });
   };
 
   const handleDismissTransfer = (match: Suggestion) => {
