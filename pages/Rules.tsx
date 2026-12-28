@@ -10,10 +10,12 @@ import { Badge, ShowMore } from '../components/ui/Display';
 import { controlStyles } from '../components/ui/Fields';
 import { ConfirmDialog } from '../components/ui/Overlays';
 import SegmentedControl from '../components/ui/SegmentedControl';
-import { EmptyState } from '../components/ui/States';
+import { Banner, EmptyState } from '../components/ui/States';
 import Icon from '../components/ui/Icon';
 import { cn } from '../lib/utils';
+import { v4 as uuidv4 } from 'uuid';
 import { isAlwaysFile, ordinaryRules, ruleMatches } from '../utils/rules';
+import { duplicateRule, findRuleConflicts, testRulePriority } from '../utils/rulesDiagnostics';
 import { useAccountsContext } from '../contexts/DomainProviders';
 import { accountNameOf, buildRevert, buildRun, moveRule, previewChanges, retainHistory, RuleChange, ruleSuggestions, sentenceText, shiftRule } from '../utils/rulesModel';
 
@@ -31,6 +33,7 @@ interface RulesProps {
 const keepRuns = <T extends { timestamp: string }>(runs: T[]) => retainHistory(runs, new Date().toISOString(), 10, 100);
 const keepLogs = <T extends { timestamp: string }>(logs: T[]) => retainHistory(logs, new Date().toISOString(), 500, 5000);
 const FILING_PAGE = 25;
+const CUSTOM_PAGE = 25;
 const SUGGESTION_PAGE = 5;
 const EMPTY_DISMISSED: string[] = [];
 const EMPTY_RULES: TransactionRule[] = [];
@@ -82,7 +85,9 @@ const Rules: React.FC<RulesProps> = ({
   const [editing, setEditing] = useState<{ rule: TransactionRule | null } | null>(null);
   const [deleting, setDeleting] = useState<TransactionRule | null>(null);
   const [visibleFilings, setVisibleFilings] = useState(FILING_PAGE);
+  const [visibleCustom, setVisibleCustom] = useState(CUSTOM_PAGE);
   const [visibleSuggestions, setVisibleSuggestions] = useState(SUGGESTION_PAGE);
+  const [testerQuery, setTesterQuery] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; edge: 'before' | 'after' } | null>(null);
 
@@ -115,14 +120,15 @@ const Rules: React.FC<RulesProps> = ({
     (rule: TransactionRule) => {
       if (!query) return true;
       if (rule.name.toLowerCase().includes(query)) return true;
-      const merchantCondition = rule.conditions.find(c => c.field === 'merchant')?.value;
-      if (merchantCondition && String(merchantCondition).toLowerCase().includes(query)) return true;
-      const categoryAction = rule.actions.find(a => a.field === 'category')?.value;
-      if (categoryAction && categoryAction.toLowerCase().includes(query)) return true;
+      if (rule.conditions.some(c => (c.field === 'merchant' || c.field === 'description') && String(c.value ?? '').toLowerCase().includes(query))) return true;
+      if (rule.actions.some(a => a.field === 'category' && String(a.value ?? '').toLowerCase().includes(query))) return true;
       return sentenceText(rule, nameOf).toLowerCase().includes(query);
     },
     [query, nameOf]
   );
+
+  const conflicts = useMemo(() => findRuleConflicts(rules), [rules]);
+  const testerResult = useMemo(() => testRulePriority(testerQuery, rules), [testerQuery, rules]);
 
   const allFilings = useMemo(() => rules.filter(isAlwaysFile).sort((a, b) => a.name.localeCompare(b.name)), [rules]);
   const allOrdered = useMemo(() => ordinaryRules(rules), [rules]);
@@ -154,12 +160,17 @@ const Rules: React.FC<RulesProps> = ({
     });
 
     const pending = rule.isActive ? previewChanges(transactions, [rule]) : [];
+    const targetCategory = rule.actions.find(a => a.field === 'category')?.value;
+    const lockedSkipped = rule.isActive && targetCategory
+      ? transactions.filter(tx => tx.lockedFields?.includes('category') && ruleMatches(tx, rule) && tx.category !== targetCategory).length
+      : 0;
     if (pending.length > 0) {
       toast.success(`Rule saved · matches ${pending.length} existing ${pending.length === 1 ? 'transaction' : 'transactions'}`, {
+        description: lockedSkipped > 0 ? `${lockedSkipped} locked ${lockedSkipped === 1 ? 'row' : 'rows'} will be skipped.` : undefined,
         action: { label: `Apply to ${pending.length}`, onClick: () => applyChanges(pending) },
       });
     } else {
-      toast.success('Rule saved');
+      toast.success('Rule saved', lockedSkipped > 0 ? { description: `${lockedSkipped} matching ${lockedSkipped === 1 ? 'row is' : 'rows are'} locked and skipped.` } : undefined);
     }
   };
 
@@ -208,6 +219,7 @@ const Rules: React.FC<RulesProps> = ({
 
   const commonItems = (rule: TransactionRule) => [
     { id: 'edit', label: 'Edit', icon: 'pencil-edit-02', onAction: () => setEditing({ rule }) },
+    { id: 'duplicate', label: 'Duplicate', icon: 'copy', onAction: () => setEditing({ rule: duplicateRule(rule, `rule-${uuidv4()}`) }) },
     { id: 'delete', label: 'Delete', icon: 'delete-02', isDestructive: true, startsGroup: true, onAction: () => setDeleting(rule) },
   ];
 
@@ -304,7 +316,22 @@ const Rules: React.FC<RulesProps> = ({
         isOpen={!!deleting}
         onClose={() => setDeleting(null)}
         onConfirm={() => {
-          if (deleting) setRules(current => current.filter(rule => rule.id !== deleting.id));
+          if (deleting) {
+            const removed = deleting;
+            const removedIndex = rules.findIndex(rule => rule.id === removed.id);
+            setRules(current => current.filter(rule => rule.id !== removed.id));
+            toast.success(`Deleted "${removed.name}"`, {
+              action: {
+                label: 'Undo',
+                onClick: () => setRules(current => {
+                  if (current.some(rule => rule.id === removed.id)) return current;
+                  const next = [...current];
+                  next.splice(Math.max(0, Math.min(removedIndex, next.length)), 0, removed);
+                  return next;
+                }),
+              },
+            });
+          }
           setDeleting(null);
         }}
         title="Delete this rule?"
@@ -338,7 +365,48 @@ const Rules: React.FC<RulesProps> = ({
         <div className="space-y-5">
           {/* Toolbar: Sub-filters and Search */}
           {!hasNoRules && (
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <>
+              {conflicts.length > 0 && (
+                <Banner tone="attention">
+                  {conflicts.length} rule {conflicts.length === 1 ? 'conflict' : 'conflicts'} detected: overlapping active rules match{' '}
+                  {conflicts.slice(0, 2).map(c => `“${c.term}” (${c.categories.join(' vs. ')})`).join(', ')}
+                  {conflicts.length > 2 ? ` and ${conflicts.length - 2} more` : ''}.
+                </Banner>
+              )}
+
+              <div className="surface-card flex flex-wrap items-center gap-3 rounded-[var(--radius-xl)] px-4 py-3">
+                <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                  <Icon name="flash" size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                  <input
+                    type="text"
+                    aria-label="Test which rule wins"
+                    placeholder="Which rule wins? Try a merchant..."
+                    value={testerQuery}
+                    onChange={e => setTesterQuery(e.target.value)}
+                    className={cn(controlStyles, 'h-9 pl-9 pr-3 text-sm')}
+                  />
+                </div>
+                {testerResult ? (
+                  <p className="type-caption min-w-0 flex-1 text-muted">
+                    {testerResult.filingRule || testerResult.ordinaryRule ? (
+                      <>
+                        Winner:{' '}
+                        <span className="font-semibold text-ink">
+                          {[testerResult.filingRule?.name, testerResult.ordinaryRule?.name].filter(Boolean).join(' + ')}
+                        </span>
+                        {' → '}
+                        <span className="font-semibold text-primary">{testerResult.result.category}</span>
+                      </>
+                    ) : (
+                      'No active rule matches this text.'
+                    )}
+                  </p>
+                ) : (
+                  <p className="type-caption text-muted">Type any merchant or description to preview priority order.</p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
               <SegmentedControl
                 scrollable
                 items={[
@@ -363,6 +431,7 @@ const Rules: React.FC<RulesProps> = ({
                 />
               </div>
             </div>
+            </>
           )}
 
           {hasNoRules ? (
@@ -415,7 +484,7 @@ const Rules: React.FC<RulesProps> = ({
                     description="Evaluated from top to bottom. The first matching rule fills any unset fields."
                     count={ordered.length}
                   >
-                    {ordered.map((rule, index) => (
+                    {ordered.slice(0, visibleCustom).map((rule, index) => (
                       <RuleRow
                         key={rule.id}
                         rule={rule}
@@ -444,6 +513,14 @@ const Rules: React.FC<RulesProps> = ({
                         }}
                       />
                     ))}
+                    {ordered.length > visibleCustom && (
+                      <li className="py-2.5">
+                        <ShowMore
+                          remaining={ordered.length - visibleCustom}
+                          onPress={() => setVisibleCustom(count => count + CUSTOM_PAGE)}
+                        />
+                      </li>
+                    )}
                   </RuleGroup>
                 )}
 

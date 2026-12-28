@@ -1,14 +1,15 @@
 
 import { withFiling } from '../utils/rules';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Page, MerchantRule, Category } from '../types';
+import { Page, MerchantRule, Category, Transaction } from '../types';
 import { useAccountsContext, usePreferencesContext, usePreferencesSelector, useTransactionsContext } from '../contexts/DomainProviders';
 import { getMerchantLogoUrl, normalizeMerchantKey, isBrandfetchLogoRefreshable } from '../utils/brandfetch';
-import { fuzzySearch, convertToMain, formatCurrency, parseLocalDate, getMainCurrency, toLocalISOString } from '../utils';
+import { fuzzySearch, convertToMain, formatCurrency, parseLocalDate, getMainCurrency, safeAdd, safeDivide, toLocalISOString } from '../utils';
 import { generateSmartRuleSuggestions, SmartRuleSuggestion, convertSuggestionToTransactionRule } from '../utils/ruleSuggestions';
 import MerchantDetailModal from '../components/MerchantDetailModal';
+import TransactionDetailModal from '../components/TransactionDetailModal';
 import PlaceMap from '../components/PlaceMap';
-import { useCategoryContext } from '../contexts/FinancialDataContext';
+import { useCategoryContext, useTagsContext } from '../contexts/FinancialDataContext';
 import { toast } from 'sonner';
 import Icon from '../components/ui/Icon';
 import PageHeader from '../components/PageHeader';
@@ -17,12 +18,13 @@ import { Badge, Row, Sparkline } from '../components/ui/Display';
 import { Switch, controlStyles } from '../components/ui/Fields';
 import { Menu } from '../components/ui/Menu';
 import { Amount } from '../components/ui/Money';
-import { Popover } from '../components/ui/Overlays';
+import { Dialog, Popover } from '../components/ui/Overlays';
 import { Select } from '../components/ui/Pickers';
 import { Banner, EmptyState, SyncStatus } from '../components/ui/States';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { cn } from '../lib/utils';
 import { branchesOf, branchName, googleMapsUrl, hasCoordinates, keywordOf, keywordRulesFor, saveMerchant } from '../utils/merchantModel';
+import { buildMerchantMergePayload, findInconsistentMerchants, merchantSpendRefundSplit } from '../utils/merchantDiagnostics';
 import { computeSpendTrends } from '../utils/merchantTrends';
 import { guessBrandDomain } from '../utils/enableBankingMapper';
 import { NO_BRANCH_MERCHANTS } from '../utils/transactionForm';
@@ -57,9 +59,10 @@ const MERCHANT_SORTS = [
 ];
 
 const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
-  const { transactions } = useTransactionsContext();
+  const { transactions, saveTransaction } = useTransactionsContext();
   const { accounts } = useAccountsContext();
   const { incomeCategories, expenseCategories } = useCategoryContext();
+  const { tags } = useTagsContext();
   const { preferences, setPreferences } = usePreferencesContext();
   const showBalanceAdjustments = usePreferencesSelector(p => p.showBalanceAdjustments ?? true);
   const brandfetchClientId = usePreferencesSelector(p => (p.brandfetchClientId || '').trim());
@@ -79,6 +82,9 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
   
   const [editingEntity, setEditingEntity] = useState<EntityItem | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [viewingTx, setViewingTx] = useState<Transaction | null>(null);
+  const [mergeTargetEntity, setMergeTargetEntity] = useState<EntityItem | null>(null);
+  const [mergeSourceKey, setMergeSourceKey] = useState<string>('');
   
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshProgress, setRefreshProgress] = useState({ current: 0, total: 0, currentName: '' });
@@ -131,6 +137,8 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
     });
   }, [hiddenMerchants, merchantRules, setPreferences]);
 
+  const inconsistentMerchants = useMemo(() => findInconsistentMerchants(transactions), [transactions]);
+
   const missingMerchantCount = useMemo(() => 
     transactions.filter(tx => !tx.isSplitParent && !tx.isCombinedParent && !tx.transferId && !isCorrection(tx) && (!tx.merchant || !tx.merchant.trim())).length,
   [transactions]);
@@ -155,8 +163,8 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
 
       if (existing) {
         existing.count += isBooked ? 1 : 0;
-        existing.totalValue += val;
-        if (tx.date > (existing.lastActivity || '')) {
+        existing.totalValue = safeAdd(existing.totalValue, val);
+        if (isBooked && tx.date > (existing.lastActivity || '')) {
             existing.lastActivity = tx.date;
         }
       } else {
@@ -191,7 +199,7 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
 
         if (existing) {
             existing.count += 1;
-            existing.totalValue += val;
+            existing.totalValue = safeAdd(existing.totalValue, val);
         } else {
             const effectiveRule = effectiveMerchantRules[key] || (legacyOverrides[key] ? { logo: legacyOverrides[key] } : undefined);
 
@@ -259,7 +267,7 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
   const handleRefreshLogos = async () => {
       const targetEntities = entities.filter(e => !e.rule?.logo);
       if (targetEntities.length === 0) {
-          toast.success("Branding telemetry fully resolved. All merchants have active custom logos or matching domains.");
+          toast.success('All merchants already have custom logos or matching domains.');
           return;
       }
       
@@ -267,20 +275,19 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
       setRefreshProgress({ current: 0, total: targetEntities.length, currentName: targetEntities[0].name });
       
       const updatedRules = { ...preferences.merchantRules };
+      let resolvedCount = 0;
       
       for (let i = 0; i < targetEntities.length; i++) {
           const entity = targetEntities[i];
           setRefreshProgress({ current: i + 1, total: targetEntities.length, currentName: entity.name });
-          
-          await new Promise(resolve => setTimeout(resolve, 150));
-          
           const guessedDomain = guessDomainName(entity.name);
           if (guessedDomain) {
+              resolvedCount += 1;
               const prevRule = updatedRules[entity.logoKey] || {};
               updatedRules[entity.logoKey] = {
                   ...prevRule,
                   logo: guessedDomain,
-                  website: `https://${guessedDomain}`
+                  website: prevRule.website || `https://${guessedDomain}`
               };
           }
       }
@@ -290,7 +297,11 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
           merchantRules: updatedRules
       }));
       setIsRefreshing(false);
-      toast.success(`Logo auto-enrichment complete! Successfully resolved ${targetEntities.length} missing merchant records.`);
+      toast.success(
+        resolvedCount > 0
+          ? `Resolved logos for ${resolvedCount} of ${targetEntities.length} merchants.`
+          : 'No additional logos could be matched automatically.',
+      );
   };
 
   const handleToggleHidden = (entity: EntityItem, e?: React.MouseEvent) => {
@@ -334,12 +345,14 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
   const handleLogoError = (url: string) => setLogoLoadErrors(prev => ({ ...prev, [url]: true }));
 
   const stats = useMemo(() => {
-      const totalVolume = entities.reduce((sum, e) => sum + Math.abs(e.totalValue), 0);
+      const totalVolume = entities.reduce((sum, e) => safeAdd(sum, Math.abs(e.totalValue)), 0);
+      const missingLogoCount = entities.filter(e => e.type === 'Merchant' && !e.rule?.logo).length;
       return {
           totalMerchants: entities.filter(e => e.type === 'Merchant').length,
           totalInstitutions: entities.filter(e => e.type === 'Institution').length,
           totalVolume,
-          missingCount: missingMerchantCount
+          missingLogoCount,
+          missingMerchantCount,
       };
   }, [entities, missingMerchantCount]);
 
@@ -360,11 +373,40 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
   };
 
   const entityTransactions = useMemo(() => {
-    if (!selected) return [];
+    if (!selected || selected.type === 'Institution') return [];
     return transactions
       .filter(tx => normalizeMerchantKey(tx.merchant) === selected.logoKey)
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [selected, transactions]);
+
+  const institutionAccounts = useMemo(() => {
+    if (!selected || selected.type !== 'Institution') return [];
+    return accounts.filter(acc => normalizeMerchantKey(acc.financialInstitution) === selected.logoKey);
+  }, [selected, accounts]);
+
+  const spendRefundSplit = useMemo(() => {
+    if (!selected || selected.type === 'Institution') return null;
+    return merchantSpendRefundSplit(transactions, selected.logoKey, convertToMain);
+  }, [selected, transactions]);
+
+  const selectedInconsistentCats = selected && selected.type === 'Merchant' ? inconsistentMerchants.get(selected.logoKey) : undefined;
+
+  const mergeOptions = useMemo(() => {
+    if (!mergeTargetEntity) return [];
+    return entities
+      .filter(e => e.type === 'Merchant' && e.logoKey !== mergeTargetEntity.logoKey)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(e => ({ id: e.logoKey, label: `${e.name} (${e.count})` }));
+  }, [entities, mergeTargetEntity]);
+
+  const handleConfirmMerge = () => {
+    if (!mergeTargetEntity || !mergeSourceKey) return;
+    const updates = buildMerchantMergePayload(transactions, mergeSourceKey, mergeTargetEntity.name);
+    if (updates.length > 0) saveTransaction(updates, [], { skipRules: true });
+    setMergeTargetEntity(null);
+    setMergeSourceKey('');
+    toast.success(`Merged ${updates.length} ${updates.length === 1 ? 'transaction' : 'transactions'} into ${mergeTargetEntity.name}`);
+  };
 
   const branches = useMemo(() => branchesOf(selected?.rule), [selected?.rule]);
   const mapPlaces = useMemo(() => branches.filter(hasCoordinates).map(branch => ({ latitude: branch.latitude!, longitude: branch.longitude! })), [branches]);
@@ -447,15 +489,25 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
             trigger={<IconButton icon="more-horizontal" label={`Actions for ${selected.name}`} tooltipPlacement="left" />}
             items={[
               { id: 'logo', label: 'Refresh logo', icon: 'refresh', onAction: () => handleRefreshSingleLogo(selected.name, selected.logoKey, selected.rule?.logo) },
+              ...(selected.type === 'Merchant' ? [{ id: 'merge', label: 'Merge another merchant…', icon: 'git-merge', onAction: () => { setMergeTargetEntity(selected); setMergeSourceKey(''); } }] : []),
               { id: 'hide', label: selected.rule?.isHidden ? 'Show in lists' : 'Hide from lists', icon: selected.rule?.isHidden ? 'view' : 'view-off', onAction: () => handleToggleHidden(selected) },
             ]}
           />
           <Button variant="secondary" icon="pencil-edit-02" onPress={() => { setEditingEntity(selected); setIsDetailModalOpen(true); }}>Edit</Button>
         </header>
+        {selectedInconsistentCats && (
+          <Banner tone="attention" actionLabel="Open Rules" onAction={() => setCurrentPage('Rules')}>
+            Transactions here use multiple categories ({selectedInconsistentCats.join(', ')}). Add an Always file rule to standardize.
+          </Banner>
+        )}
         <dl className="grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-4">
           <div><dt className="type-caption text-muted">{selected.type === 'Institution' ? 'Balance' : 'Total'}</dt><dd className="type-figure-row text-ink"><Amount value={selected.totalValue} currency={getMainCurrency()} /></dd></div>
           <div><dt className="type-caption text-muted">{selected.type === 'Institution' ? 'Accounts' : 'Transactions'}</dt><dd className="type-figure-row text-ink">{selected.count}</dd></div>
-          <div><dt className="type-caption text-muted">Average</dt><dd className="type-figure-row text-ink"><Amount value={selected.totalValue / Math.max(1, selected.count)} currency={getMainCurrency()} /></dd></div>
+          {spendRefundSplit && spendRefundSplit.spendCount > 0 && spendRefundSplit.refundCount > 0 ? (
+            <div><dt className="type-caption text-muted">Avg spend / refund</dt><dd className="type-figure-row text-ink"><Amount value={-spendRefundSplit.avgSpend} currency={getMainCurrency()} /> / <Amount value={spendRefundSplit.avgRefund} currency={getMainCurrency()} /></dd></div>
+          ) : (
+            <div><dt className="type-caption text-muted">Average</dt><dd className="type-figure-row text-ink"><Amount value={safeDivide(selected.totalValue, Math.max(1, selected.count))} currency={getMainCurrency()} /></dd></div>
+          )}
           <div><dt className="type-caption text-muted">Last activity</dt><dd className="type-figure-row text-ink">{selected.lastActivity ? parseLocalDate(selected.lastActivity).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}</dd></div>
         </dl>
       </div>
@@ -506,12 +558,36 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
           </ul>
         </section>
       )}
+      {selected.type === 'Institution' && institutionAccounts.length > 0 && (
+        <section className="rounded-[var(--radius-xl)] surface-card p-6 max-md:p-5">
+          <h3 className="type-card-title mb-1 text-ink">Linked accounts</h3>
+          <ul className="divide-y divide-line">
+            {institutionAccounts.map(acc => (
+              <li key={acc.id}>
+                <Row
+                  title={acc.name}
+                  context={`${acc.type}${acc.last4 ? ` · •••• ${acc.last4}` : ''}`}
+                  trailing={<Amount value={acc.balance} currency={acc.currency} />}
+                  onPress={() => setCurrentPage('Accounts')}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {entityTransactions.length > 0 && (
         <section className="rounded-[var(--radius-xl)] surface-card p-6 max-md:p-5">
           <h3 className="type-card-title mb-1 text-ink">Latest</h3>
           <ul className="divide-y divide-line">
             {entityTransactions.slice(0, 8).map(tx => (
-              <li key={tx.id}><Row title={tx.description || tx.merchant} context={`${tx.category || 'Uncategorised'}, ${parseLocalDate(tx.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`} trailing={<Amount value={tx.amount} currency={tx.currency} tone="flow" />} /></li>
+              <li key={tx.id}>
+                <Row
+                  title={tx.description || tx.merchant}
+                  context={`${tx.category || 'Uncategorised'}, ${parseLocalDate(tx.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`}
+                  trailing={<Amount value={tx.amount} currency={tx.currency} tone="flow" />}
+                  onPress={() => setViewingTx(tx)}
+                />
+              </li>
             ))}
           </ul>
         </section>
@@ -535,11 +611,43 @@ const Merchants: React.FC<MerchantsProps> = ({ setCurrentPage }) => {
           brandfetchClientId={brandfetchClientId}
         />
       )}
+      {viewingTx && (
+        <TransactionDetailModal
+          isOpen={!!viewingTx}
+          transactions={[viewingTx]}
+          accounts={accounts}
+          tags={tags}
+          title={viewingTx.merchant || viewingTx.description}
+          onClose={() => setViewingTx(null)}
+        />
+      )}
+      {mergeTargetEntity && (
+        <Dialog
+          isOpen={!!mergeTargetEntity}
+          onClose={() => setMergeTargetEntity(null)}
+          title={`Merge into ${mergeTargetEntity.name}`}
+          description="Rename all transactions from the selected merchant to this merchant."
+          footer={close => (
+            <div className="flex flex-col-reverse gap-2 md:flex-row md:justify-end">
+              <Button variant="ghost" onPress={close}>Cancel</Button>
+              <Button isDisabled={!mergeSourceKey} onPress={handleConfirmMerge}>Merge transactions</Button>
+            </div>
+          )}
+        >
+          <Select
+            label="Merchant to merge"
+            options={mergeOptions}
+            value={mergeSourceKey || null}
+            onChange={id => setMergeSourceKey(id ?? '')}
+            placeholder="Select a duplicate merchant"
+          />
+        </Dialog>
+      )}
       {!(isPhone && selected) && (
         <PageHeader
           title="Merchants"
           stats={[
-            { label: 'Merchants', icon: 'store-01', value: stats.totalMerchants, ...(stats.missingCount ? { badge: `${stats.missingCount} no logo`, badgeTone: 'butter' as const } : {}) },
+            { label: 'Merchants', icon: 'store-01', value: stats.totalMerchants, ...(stats.missingLogoCount ? { badge: `${stats.missingLogoCount} no logo`, badgeTone: 'butter' as const } : {}) },
             { label: 'Institutions', icon: 'bank', value: stats.totalInstitutions },
             { label: 'Total volume', icon: 'coins-01', value: stats.totalVolume, format: 'money' },
           ]}

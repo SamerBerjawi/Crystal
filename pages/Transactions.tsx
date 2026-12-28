@@ -275,22 +275,7 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     [merchantLogoOverrides, merchantRules],
   );
 
-  const merchantLogoUrls = useMemo(() => {
-    return transactions.reduce((acc, tx) => {
-      const rawName = (tx.merchant && tx.merchant.toLowerCase() !== 'internal transfer' ? tx.merchant : '')
-        || (tx as DisplayTransaction).toAccountName
-        || (tx as DisplayTransaction).fromAccountName
-        || tx.merchant
-        || tx.description
-        || '';
-      const cleanName = rawName.replace(/^Transfer\s+(to|from)\s+/i, '').trim();
-      const key = normalizeMerchantKey(cleanName);
-      if (!key || acc[key]) return acc;
-      const url = getMerchantLogoUrl(cleanName, brandfetchClientId, effectiveMerchantLogoOverrides, { fallback: 'lettermark', type: 'icon', width: 96, height: 96 });
-      if (url) acc[key] = url;
-      return acc;
-    }, {} as Record<string, string>);
-  }, [brandfetchClientId, effectiveMerchantLogoOverrides, transactions]);
+  // Compute logo URLs lazily for the currently paginated rows only (moved below paginatedItems).
 
   const displayTransactions = useMemo(
     () => buildDisplayTransactions(transactions, accountMap, accounts),
@@ -334,6 +319,21 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
     () => (brush ? scatterTransactions.filter(tx => tx.date.slice(0, 10) >= brush.from && tx.date.slice(0, 10) <= brush.to) : scatterTransactions),
     [scatterTransactions, brush],
   );
+
+  // Prune selections hidden by active filters so bulk actions only affect visible rows.
+  useEffect(() => {
+    setSelectedIds(prev => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(filteredTransactions.map(tx => tx.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visible.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [filteredTransactions]);
 
   const categoryColors = useMemo(() => buildCategoryColorMap(allCategories), [allCategories]);
 
@@ -485,6 +485,23 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
 
   const paginatedItems = useMemo(() => displayItemsWithSubs.slice(0, visibleCount), [displayItemsWithSubs, visibleCount]);
 
+  const merchantLogoUrls = useMemo(() => {
+    return paginatedItems.reduce((acc, tx) => {
+      const rawName = (tx.merchant && tx.merchant.toLowerCase() !== 'internal transfer' ? tx.merchant : '')
+        || tx.toAccountName
+        || tx.fromAccountName
+        || tx.merchant
+        || tx.description
+        || '';
+      const cleanName = rawName.replace(/^Transfer\s+(to|from)\s+/i, '').trim();
+      const key = normalizeMerchantKey(cleanName);
+      if (!key || acc[key]) return acc;
+      const url = getMerchantLogoUrl(cleanName, brandfetchClientId, effectiveMerchantLogoOverrides, { fallback: 'lettermark', type: 'icon', width: 96, height: 96 });
+      if (url) acc[key] = url;
+      return acc;
+    }, {} as Record<string, string>);
+  }, [brandfetchClientId, effectiveMerchantLogoOverrides, paginatedItems]);
+
   useEffect(() => {
     const sentinel = loadMoreSentinelRef.current;
     if (!sentinel || visibleCount >= displayItemsWithSubs.length || typeof IntersectionObserver === 'undefined') return;
@@ -573,20 +590,20 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
   const filtersFor = useCallback((tx: DisplayTransaction): TableCellFilter[] => {
     const filters: TableCellFilter[] = [];
     if (tx.isTransfer) {
-      if (tx.fromAccountName) {
-        const acc = accountMapByName[tx.fromAccountName];
-        const accId = acc?.id || tx.fromAccountName;
-        const isActive = acc ? selectedAccountIds.includes(acc.id) : false;
-        filters.push({ kind: 'account', value: accId, label: tx.fromAccountName, icon: 'bank', isActive });
+      const fromAcc = (tx.fromAccountId ? accountMap[tx.fromAccountId] : undefined) || (tx.fromAccountName ? accountMapByName[tx.fromAccountName] : undefined);
+      if (fromAcc || tx.fromAccountName) {
+        const accId = fromAcc?.id || tx.fromAccountName!;
+        const isActive = fromAcc ? selectedAccountIds.includes(fromAcc.id) : false;
+        filters.push({ kind: 'account', value: accId, label: fromAcc?.name || tx.fromAccountName!, icon: 'bank', isActive });
       }
-      if (tx.toAccountName && tx.toAccountName !== tx.fromAccountName) {
-        const acc = accountMapByName[tx.toAccountName];
-        const accId = acc?.id || tx.toAccountName;
-        const isActive = acc ? selectedAccountIds.includes(acc.id) : false;
-        filters.push({ kind: 'account', value: accId, label: tx.toAccountName, icon: 'bank', isActive });
+      const toAcc = (tx.toAccountId ? accountMap[tx.toAccountId] : undefined) || (tx.toAccountName ? accountMapByName[tx.toAccountName] : undefined);
+      if ((toAcc || tx.toAccountName) && toAcc?.id !== fromAcc?.id) {
+        const accId = toAcc?.id || tx.toAccountName!;
+        const isActive = toAcc ? selectedAccountIds.includes(toAcc.id) : false;
+        filters.push({ kind: 'account', value: accId, label: toAcc?.name || tx.toAccountName!, icon: 'bank', isActive });
       }
     } else {
-      const acc = accountMapByName[tx.accountName || ''] || accountMap[tx.accountId];
+      const acc = accountMap[tx.accountId] || accountMapByName[tx.accountName || ''];
       const accName = acc?.name || tx.accountName;
       if (accName) {
         const accId = acc?.id || accName;
@@ -595,7 +612,7 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
       }
     }
 
-    if (!tx.isTransfer && tx.category && tx.category !== 'Uncategorised') {
+    if (!tx.isTransfer && tx.category && !/^uncategori[sz]ed$/i.test(tx.category)) {
       const isActive = selectedCategoryNames.includes(tx.category);
       filters.push({ kind: 'category', value: tx.category, label: tx.category, icon: 'pie-chart-01', isActive });
     }
