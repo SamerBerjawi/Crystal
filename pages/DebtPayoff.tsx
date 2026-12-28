@@ -11,7 +11,7 @@ const DebtPayoff: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Debt payoff"
-        subtitle="Compare Snowball and Avalanche timelines across your loans, cards, and liabilities."
+        subtitle="Plan when you’ll be debt-free."
       />
       <DebtPayoffPlanner accounts={accounts} transactions={transactions} />
     </div>
