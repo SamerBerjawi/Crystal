@@ -753,7 +753,13 @@ export function resolveEnableBankingTransactionDate(providerTx: any, todayOverri
     .filter(Boolean)
     .join(' ');
 
-  if (combinedText) {
+  // Only scan remittance text for an embedded purchase date on card/POS/ATM transactions,
+  // and never pick the start date of a billing period range (e.g. bank fees "01/12/2026 - 31/12/2026").
+  const isCardOrPosText = /\b(bankkaart|debetkaart|kredietkaart|kaart|kartenzahlung|carte|card|pos|bancontact|maestro|mastercard|visa|apple pay|google pay|atm|geldausgabe|geldautomaat|retrait|opname|aankoop|betaling met|paiement par|achat par)\b/i.test(combinedText);
+  const dateToken = '(?:\\d{2}[/.-]\\d{2}[/.-](?:20\\d{2}|2[0-9])|20\\d{2}[-/.]\\d{2}[-/.]\\d{2})';
+  const hasDateRange = new RegExp(`${dateToken}\\s*(?:[-–—]|to|tot|t/m|au|jusqu['’]au|bis)\\s*${dateToken}`, 'i').test(combinedText);
+
+  if (combinedText && isCardOrPosText && !hasDateRange) {
     const checkExtracted = (extractedStr: string): string | undefined => {
       if (extractedStr <= maxAllowedDateStr) {
         try {

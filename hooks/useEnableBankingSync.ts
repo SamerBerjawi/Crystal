@@ -352,8 +352,9 @@ export function useEnableBankingSync({
           lastSyncedAt: existingLinkedAccount?.lastSyncedAt,
         });
 
-        // Every booked balance report is recorded; whether it changes the balance is decided per account (applyBankBalance).
-        if (linkedAccountId && ['CLBD', 'closingBooked', 'ITBD', 'interimBooked'].includes(resolvedBalance.balanceType ?? '')) {
+        // Record every valid balance report resolved by priority (CLBD/ITBD preferred, falling back to XPCD/ITAV/FWAV/OPBD so banks like Revolut stay in sync with the Connections page).
+        // Whether it updates the account's balance is decided per account (applyBankBalance).
+        if (linkedAccountId && !balanceError && resolvedBalance.balanceType) {
           linkedAccountBalanceUpdates.set(linkedAccountId, {
             amount: resolvedBalance.amount,
             currency,
