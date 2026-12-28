@@ -28,7 +28,9 @@ const PerformancePanel: React.FC<{
   twr?: TwrResult;
   risk?: FlowAdjustedRiskMetrics;
   attribution?: PortfolioAttributionBridge;
-}> = ({ performance, currency, apiKey, yourHistory, onOpenHolding, twr, risk, attribution }) => {
+  savedBenchmarkPicks?: string[];
+  onBenchmarkPicksChange?: (keys: string[]) => void;
+}> = ({ performance, currency, apiKey, yourHistory, onOpenHolding, twr, risk, attribution, savedBenchmarkPicks, onBenchmarkPicksChange }) => {
   const { portfolio, contributions, concentration, holdings } = performance;
   const xirrDiagnostics = evaluateRobustXirr(portfolio.flows);
   if (holdings.length === 0) return <EmptyState icon="chart-line-data-01" title="No trades to measure yet" description="Add buys and sales, and Crystal will work out what your investments earned each year." />;
@@ -153,7 +155,14 @@ const PerformancePanel: React.FC<{
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         <div className="min-w-0 lg:col-span-8">
-          <BenchmarkSection performance={performance} currency={currency} apiKey={apiKey} yourHistory={yourHistory} />
+          <BenchmarkSection
+            performance={performance}
+            currency={currency}
+            apiKey={apiKey}
+            yourHistory={yourHistory}
+            savedPicks={savedBenchmarkPicks}
+            onPicksChange={onBenchmarkPicksChange}
+          />
         </div>
         <section className={`${CARD} lg:col-span-4`} aria-label="Concentration">
           <h2 className="type-card-title mb-1 text-ink">How spread out it is</h2>

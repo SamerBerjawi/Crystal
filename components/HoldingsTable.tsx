@@ -1,4 +1,4 @@
-import { getMainCurrency, parseLocalDate } from '../utils';
+import { getMainCurrency, parseLocalDate, safeSubtract } from '../utils';
 import React, { useMemo, useState } from 'react';
 import type { SortDescriptor } from 'react-aria-components';
 import type { HoldingSummary } from '../types';
@@ -34,7 +34,10 @@ interface HoldingsTableProps {
 
 type TableRow = HoldingRow & { id: string; gain: number | null; pct: number | null; weight: number };
 
-const gainOf = (holding: HoldingSummary) => (holding.priceUnavailable ? null : holding.currentValue - holding.totalCost);
+const gainOf = (holding: HoldingSummary) => (holding.priceUnavailable ? null : safeSubtract(holding.currentValue, holding.totalCost));
+const daysSince = (dateStr: string | undefined, nowMs: number) => (
+  dateStr ? Math.max(0, Math.floor((nowMs - parseLocalDate(dateStr.slice(0, 10)).getTime()) / 86_400_000)) : null
+);
 
 const GainCell: React.FC<{ row: TableRow }> = ({ row }) => {
   if (row.pct === null || row.gain === null) return <span className="type-caption text-muted">{row.holding.priceUnavailable ? 'No price' : '—'}</span>;
@@ -86,6 +89,7 @@ const SORTERS: Record<string, (row: TableRow) => number | string> = {
 /** Every holding with its weight, recent price and return. Columns sort; phones keep name, value and return (`INV-16`). */
 const HoldingsTable: React.FC<HoldingsTableProps> = ({ rows, total, onOpen, empty }) => {
   const [sort, setSort] = useState<SortDescriptor>({ column: 'value', direction: 'descending' });
+  const nowMs = useMemo(() => Date.now(), [rows]);
 
   const tableRows = useMemo<TableRow[]>(() => {
     const prepared = rows.map(row => {
@@ -116,9 +120,7 @@ const HoldingsTable: React.FC<HoldingsTableProps> = ({ rows, total, onOpen, empt
     {
       id: 'price', label: 'Unit price', align: 'right', isSortable: true, render: row => {
         const isUnavailable = row.holding.priceUnavailable;
-        const daysAgo = row.lastPriceDate
-          ? Math.max(0, Math.floor((Date.now() - parseLocalDate(row.lastPriceDate.slice(0, 10)).getTime()) / 86_400_000))
-          : null;
+        const daysAgo = daysSince(row.lastPriceDate, nowMs);
         const isStale = daysAgo !== null && daysAgo > 7;
 
         return (
@@ -180,9 +182,7 @@ const HoldingsTable: React.FC<HoldingsTableProps> = ({ rows, total, onOpen, empt
       className="bg-transparent"
       renderPhoneRow={row => {
         const isUnavailable = row.holding.priceUnavailable;
-        const daysAgo = row.lastPriceDate
-          ? Math.max(0, Math.floor((Date.now() - parseLocalDate(row.lastPriceDate.slice(0, 10)).getTime()) / 86_400_000))
-          : null;
+        const daysAgo = daysSince(row.lastPriceDate, nowMs);
         const isStale = daysAgo !== null && daysAgo > 7;
 
         return (
@@ -202,6 +202,15 @@ const HoldingsTable: React.FC<HoldingsTableProps> = ({ rows, total, onOpen, empt
                 <GainCell row={row} />
               </span>
             </button>
+            {(isUnavailable || isStale) && row.onRefreshPrice && (
+              <IconButton
+                icon="refresh"
+                label={`Refresh quote for ${row.holding.symbol}`}
+                isBusy={row.isUpdatingPrice}
+                onPress={row.onRefreshPrice}
+                className="text-attention-text"
+              />
+            )}
             {menuFor(row)}
           </div>
         );

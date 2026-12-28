@@ -1149,9 +1149,17 @@ export type AppFont =
 export interface SmartPriceBinding {
   url: string;
   selector: string;
+  sourceKind?: 'selector' | 'json' | 'jsonld';
+  jsonPath?: string;
+  altSelectors?: string[];
+  detectedCurrency?: Currency;
+  multiplier?: number;
+  hasCookies?: boolean;
+  /** @deprecated Legacy plaintext cookies; migrated to encrypted server-side vault. */
   cookies?: string;
   lastFetchedPrice?: number;
   lastFetchedAt?: string;
+  lastError?: string;
 }
 
 export type InvestmentPriceSource = 'twelvedata' | 'web' | 'manual';
@@ -1247,6 +1255,7 @@ export interface AppPreferences {
   /** The debt payoff planner: the extra paid each month, and a rate and payment for debts that have none. */
   debtPlan?: DebtPlanSettings;
   smartPriceBindings?: Record<string, SmartPriceBinding>;
+  benchmarkPicks?: string[];
   investmentPriceConfigs?: Record<string, InvestmentPriceConfig>;
   conversionRates?: Record<string, number>;
   /** Rates you set yourself, as the value in EUR of one unit. They win over fetched rates. */

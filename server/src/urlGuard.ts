@@ -3,6 +3,7 @@ import http from 'http';
 import https from 'https';
 import net from 'net';
 import { Readable } from 'stream';
+import zlib from 'zlib';
 
 /** Raised when a URL targets something the server must never fetch on a user's behalf. */
 export class UrlBlockedError extends Error {}
@@ -203,7 +204,39 @@ export interface SafeFetchOptions {
     _lookupResolver?: LookupResolverFn;
 }
 
-export interface SafeFetchResult { status: number; body: string; finalUrl: string }
+export interface SafeFetchResult { status: number; body: string; finalUrl: string; contentType?: string }
+
+const decodeBody = (raw: Buffer, contentEncoding: string | undefined, contentType: string | undefined, maxOutputBytes: number): string => {
+    let decoded = raw;
+    const enc = (contentEncoding || '').toLowerCase().trim();
+    if (enc && enc !== 'identity') {
+        try {
+            const opts = { maxOutputLength: maxOutputBytes };
+            if (enc.includes('br')) decoded = zlib.brotliDecompressSync(raw, opts);
+            else if (enc.includes('gzip') || enc.includes('x-gzip')) decoded = zlib.gunzipSync(raw, opts);
+            else if (enc.includes('deflate')) {
+                try {
+                    decoded = zlib.inflateSync(raw, opts);
+                } catch {
+                    decoded = zlib.inflateRawSync(raw, opts);
+                }
+            }
+        } catch (err: any) {
+            if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
+                throw new FetchTooLargeError('Response too large.');
+            }
+            // Fall back to raw buffer if upstream mislabeled encoding.
+            decoded = raw;
+        }
+    }
+    const charsetMatch = (contentType || '').match(/charset\s*=\s*["']?([^;"'\s]+)/i);
+    const charset = charsetMatch?.[1]?.toLowerCase() || 'utf-8';
+    try {
+        return new TextDecoder(charset).decode(decoded);
+    } catch {
+        return decoded.toString('utf8');
+    }
+};
 
 const createAbortError = (signal?: AbortSignal): Error => {
     const reason = signal?.reason;
@@ -228,7 +261,7 @@ const requestOnce = (
         _lookupResolver?: LookupResolverFn;
     },
     deadlineMs: number,
-): Promise<{ status: number; location?: string; body: string }> =>
+): Promise<{ status: number; location?: string; body: string; contentType?: string }> =>
     new Promise((resolve, reject) => {
         if (opts.signal?.aborted) return reject(createAbortError(opts.signal));
         const remainingMs = deadlineMs - Date.now();
@@ -259,7 +292,7 @@ const requestOnce = (
             cleanup();
             reject(err);
         };
-        const succeed = (value: { status: number; location?: string; body: string }) => {
+        const succeed = (value: { status: number; location?: string; body: string; contentType?: string }) => {
             if (settled) return;
             settled = true;
             cleanup();
@@ -295,7 +328,16 @@ const requestOnce = (
                 }
                 chunks.push(chunk);
             });
-            res.on('end', () => succeed({ status, body: Buffer.concat(chunks).toString('utf8') }));
+            res.on('end', () => {
+                try {
+                    const contentType = res.headers['content-type'] ? String(res.headers['content-type']) : undefined;
+                    const contentEncoding = res.headers['content-encoding'] ? String(res.headers['content-encoding']) : undefined;
+                    const body = decodeBody(Buffer.concat(chunks), contentEncoding, contentType, Math.max(opts.maxBytes * 2, 1024));
+                    succeed({ status, body, contentType });
+                } catch (err) {
+                    fail(err);
+                }
+            });
             res.on('error', fail);
         });
 
@@ -351,7 +393,7 @@ export const safeFetchText = async (rawUrl: string, options: SafeFetchOptions = 
             body = undefined;
             continue;
         }
-        return { status: res.status, body: res.body, finalUrl: url.toString() };
+        return { status: res.status, body: res.body, finalUrl: url.toString(), contentType: res.contentType };
     }
     throw new UrlBlockedError('Too many redirects.');
 };

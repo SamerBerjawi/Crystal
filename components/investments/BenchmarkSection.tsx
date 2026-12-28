@@ -169,8 +169,21 @@ const GrowthChart: React.FC<{ lines: { key: string; label: string; color: string
   );
 };
 
-const BenchmarkSection: React.FC<{ performance: Performance; currency: string; apiKey?: string; yourHistory?: { date: string; price: number }[]; hideValues?: boolean }> = ({ performance, currency, apiKey, yourHistory, hideValues = false }) => {
-  const [picks, setPicks] = useState<BenchmarkChoice[]>(loadPicks);
+const BenchmarkSection: React.FC<{
+  performance: Performance;
+  currency: string;
+  apiKey?: string;
+  yourHistory?: { date: string; price: number }[];
+  hideValues?: boolean;
+  savedPicks?: string[];
+  onPicksChange?: (keys: string[]) => void;
+}> = ({ performance, currency, apiKey, yourHistory, hideValues = false, savedPicks, onPicksChange }) => {
+  const [picks, setPicks] = useState<BenchmarkChoice[]>(() => {
+    if (savedPicks && savedPicks.length > 0) {
+      return savedPicks.map(parseChoice).filter((c): c is BenchmarkChoice => !!c).slice(0, MAX_PICKS);
+    }
+    return loadPicks();
+  });
   const [custom, setCustom] = useState('');
   const [customError, setCustomError] = useState('');
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
@@ -196,7 +209,12 @@ const BenchmarkSection: React.FC<{ performance: Performance; currency: string; a
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keys, apiKey, from]);
 
-  const update = (next: BenchmarkChoice[]) => { setPicks(next); savePicks(next); };
+  const update = (next: BenchmarkChoice[]) => {
+    setPicks(next);
+    const serialized = next.map(choiceKey);
+    savePicks(next);
+    onPicksChange?.(serialized);
+  };
   const toggle = (choice: BenchmarkChoice) => update(picks.some(p => choiceKey(p) === choiceKey(choice)) ? picks.filter(p => choiceKey(p) !== choiceKey(choice)) : [...picks, choice].slice(-MAX_PICKS));
   const addCustom = () => {
     const choice = parseChoice(custom);
