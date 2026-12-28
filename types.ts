@@ -61,6 +61,14 @@ export interface AssetClosureDetails {
   valueBefore?: number;
 }
 
+export interface MealVoucherTopUpConfig {
+  merchant?: string;
+  voucherValue: number;
+  vouchersPerMonth: number;
+  category?: string;
+  notes?: string;
+}
+
 export interface MileageLog {
   id: string;
   date: string;
@@ -153,6 +161,8 @@ export interface Account {
   counterparty?: string; // Who owes you or who you owe
   assetCondition?: string; // Mint, Good, Fair
   location?: string; // Physical location of asset
+  /** Saved defaults for one-tap meal voucher top-ups (e.g. Pluxee, Edenred, Monizze). */
+  mealVoucherConfig?: MealVoucherTopUpConfig;
 
   // Credit Card specific fields
   statementStartDate?: number; // Day of the month (1-31)
