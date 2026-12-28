@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { parseLocalDate, getMainCurrency } from '../utils';
+import React, { useMemo, useState } from 'react';
+import { currencySign, parseLocalDate, getMainCurrency } from '../utils';
 import { addDays, iso, type CalendarDay, type Occurrence } from '../utils/scheduleModel';
 import { cn } from '../lib/utils';
 import { Button, IconButton } from './ui/Actions';
@@ -9,6 +9,21 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const VISIBLE_ITEMS = 2;
 
 const chipTone = (o: Occurrence) => (o.status === 'overdue' ? 'bg-amber-soft' : o.flow === 'in' ? 'bg-money-in-soft' : o.flow === 'out' ? 'bg-inset' : 'bg-blue-soft');
+const isMovable = (o: Occurrence) => (o.source === 'recurring' || o.source === 'bill') && !o.isReadOnly && o.status !== 'paid';
+const compactCash = (value: number) => {
+  const sign = currencySign(getMainCurrency());
+  const abs = Math.abs(value);
+  const body = abs >= 1000 ? `${Math.round(abs / 100) / 10}k` : `${Math.round(abs)}`;
+  return value < 0 ? `-${sign}${body}` : `${sign}${body}`;
+};
+
+const LEGEND = [
+  { label: 'In', cls: 'bg-money-in-soft border-money-in/30' },
+  { label: 'Out', cls: 'bg-inset border-line-strong' },
+  { label: 'Transfer', cls: 'bg-blue-soft border-blue/30' },
+  { label: 'Overdue', cls: 'bg-amber-soft border-amber/40' },
+  { label: 'Goal', cls: 'bg-primary-soft border-dashed border-primary/50' },
+];
 
 interface CalendarMonthProps {
   label: string;
@@ -16,6 +31,8 @@ interface CalendarMonthProps {
   today: string;
   selected: string;
   goals: Map<string, string[]>;
+  /** Projected closing balance per YYYY-MM-DD when accounts are scoped. */
+  dailyBalances?: Map<string, number>;
   /** Ledger rows per past day, for the actual layer (P2-01). */
   actuals?: Map<string, { booked: number; pending: number }>;
   /** Week view: one row, every item shown, and the arrows step a week. */
@@ -23,6 +40,7 @@ interface CalendarMonthProps {
   onSelect: (date: string) => void;
   onMonth: (offset: number) => void;
   onToday: () => void;
+  onMove?: (occurrence: Occurrence, toDate: string) => void;
 }
 
 const dayLabel = (day: CalendarDay, goals: string[], actual?: { booked: number; pending: number }) => {
@@ -33,8 +51,10 @@ const dayLabel = (day: CalendarDay, goals: string[], actual?: { booked: number; 
 };
 
 /** The month, with what lands on each day (D-007). Select a day to see it beside the grid. */
-export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today, selected, goals, actuals, unit = 'month', onSelect, onMonth, onToday }) => {
+export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today, selected, goals, dailyBalances, actuals, unit = 'month', onSelect, onMonth, onToday, onMove }) => {
   const visible = unit === 'week' ? Infinity : VISIBLE_ITEMS;
+  const [dragging, setDragging] = useState<Occurrence | null>(null);
+  const [dropDate, setDropDate] = useState<string | null>(null);
   const weeks = useMemo(() => {
     const rows: CalendarDay[][] = [];
     for (let i = 0; i < days.length; i += 7) rows.push(days.slice(i, i + 7));
@@ -60,9 +80,13 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today
             {week.map(day => {
               const dayGoals = goals.get(day.date) ?? [];
               const isSelected = day.date === selected;
+              const isDropTarget = dropDate === day.date && !!dragging && dragging.date !== day.date;
               const shown = day.items.slice(0, visible);
+              const remainingSlots = Math.max(0, visible === Infinity ? Infinity : visible - shown.length);
+              const shownGoals = dayGoals.slice(0, remainingSlots);
               const actual = actuals?.get(day.date);
-              const extra = day.items.length - shown.length + dayGoals.length;
+              const balance = dailyBalances?.get(day.date);
+              const extra = (day.items.length - shown.length) + (dayGoals.length - shownGoals.length);
               return (
                 <button
                   key={day.date}
@@ -71,17 +95,51 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today
                   aria-selected={isSelected}
                   aria-label={dayLabel(day, dayGoals, actual)}
                   onClick={() => onSelect(day.date)}
+                  onDragOver={onMove && dragging ? e => { e.preventDefault(); setDropDate(day.date); } : undefined}
+                  onDragLeave={onMove ? () => setDropDate(current => (current === day.date ? null : current)) : undefined}
+                  onDrop={onMove && dragging ? e => {
+                    e.preventDefault();
+                    const moved = dragging;
+                    setDragging(null);
+                    setDropDate(null);
+                    if (moved.date !== day.date) onMove(moved, day.date);
+                  } : undefined}
                   className={cn(
                     'flex min-h-24 min-w-0 cursor-pointer flex-col gap-1 rounded-[var(--radius-md)] border p-1.5 text-left transition-colors duration-[var(--duration-fast)] hover:border-line-strong',
                     day.inMonth || unit === 'week' ? 'bg-inset' : 'opacity-50',
                     unit === 'week' && 'min-h-40',
-                    isSelected ? 'border-pill' : 'border-transparent'
+                    isDropTarget ? 'border-primary ring-2 ring-primary/30' : isSelected ? 'border-pill' : 'border-transparent'
                   )}
                 >
-                  <span className={cn('type-caption flex size-6 items-center justify-center rounded-full', day.date === today ? 'bg-pill text-on-pill' : 'text-ink')}>{parseLocalDate(day.date).getDate()}</span>
-                  {shown.map(item => (
-                    <span key={item.key} className={cn('truncate rounded-[6px] px-1.5 py-0.5 text-[.6875rem] font-semibold text-ink', chipTone(item), item.status === 'skipped' && 'line-through opacity-60')}>
-                      {item.merchant || item.description}
+                  <div className="flex items-center justify-between gap-1">
+                    <span className={cn('type-caption flex size-6 shrink-0 items-center justify-center rounded-full', day.date === today ? 'bg-pill text-on-pill' : 'text-ink')}>{parseLocalDate(day.date).getDate()}</span>
+                    {balance !== undefined && (
+                      <span className={cn('truncate text-[10px] font-medium tabular-nums privacy-blur', balance < 0 ? 'text-money-out' : 'text-muted')}>
+                        {compactCash(balance)}
+                      </span>
+                    )}
+                  </div>
+                  {shown.map(item => {
+                    const canDrag = !!onMove && isMovable(item);
+                    return (
+                      <span
+                        key={item.key}
+                        draggable={canDrag}
+                        onDragStart={canDrag ? e => {
+                          e.stopPropagation();
+                          e.dataTransfer.effectAllowed = 'move';
+                          setDragging(item);
+                        } : undefined}
+                        onDragEnd={canDrag ? () => { setDragging(null); setDropDate(null); } : undefined}
+                        className={cn('truncate rounded-[6px] px-1.5 py-0.5 text-[.6875rem] font-semibold text-ink', chipTone(item), item.status === 'skipped' && 'line-through opacity-60', canDrag && 'cursor-grab active:cursor-grabbing')}
+                      >
+                        {item.merchant || item.description}
+                      </span>
+                    );
+                  })}
+                  {shownGoals.map((goalName, idx) => (
+                    <span key={`goal-${idx}-${goalName}`} className="truncate rounded-[6px] border border-dashed border-primary/45 bg-primary-soft px-1.5 py-0.5 text-[.6875rem] font-semibold text-primary">
+                      {goalName}
                     </span>
                   ))}
                   {extra > 0 && <span className="px-1 text-[.6875rem] font-semibold text-muted">+{extra} more</span>}
@@ -96,6 +154,18 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({ label, days, today
           </div>
         ))}
       </div>
+      <ul className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line pt-2.5" aria-label="Calendar legend">
+        {LEGEND.map(entry => (
+          <li key={entry.label} className="type-caption flex items-center gap-1.5 text-muted">
+            <span aria-hidden="true" className={cn('size-2.5 rounded-[3px] border', entry.cls)} />
+            <span>{entry.label}</span>
+          </li>
+        ))}
+        <li className="type-caption flex items-center gap-1.5 text-muted">
+          <span className="line-through opacity-60">Skipped</span>
+        </li>
+        {onMove && <li className="type-caption ml-auto text-muted">Drag a bill chip to move its date</li>}
+      </ul>
     </section>
   );
 };

@@ -1410,7 +1410,7 @@ const App: React.FC = () => {
       case 'Transactions': return <Transactions user={currentUser!} initialAccountFilter={transactionsViewFilters.current.accountId ?? transactionsViewFilters.current.accountName ?? null} initialTagFilter={transactionsViewFilters.current.tagId ?? null} onClearInitialFilters={clearPendingTransactionFilters} onSyncBanks={handleSyncAllEnableBankingConnections} isSyncingBanks={isSyncingBanks} />;
       case 'Reports': return <ReportsPage setCurrentPage={setCurrentPage} />;
       case 'Budget': return <Budgeting />;
-      case 'Forecasting': return <Forecasting />;
+      case 'Forecasting': return <Forecasting setCurrentPage={setCurrentPage} />;
       case 'Goals': return <GoalsPage />;
       case 'Wrapped': return <WrappedPage />;
       case 'Weekly Recap': return <WeeklyRecapPage />;

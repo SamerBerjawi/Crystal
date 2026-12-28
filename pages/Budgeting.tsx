@@ -2,10 +2,11 @@ import React, { useMemo, useState } from 'react';
 import { Button as AriaButton } from 'react-aria-components';
 import { toast } from 'sonner';
 import { useLocalDate } from '../hooks/useLocalDay';
+import { useLocalStorage } from '../hooks/useLocalStorage';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { Budget, Category, Transaction, Account, AppPreferences } from '../types';
 import { QUICK_CREATE_BUDGET_OPTIONS } from '../constants';
-import { formatCurrency, convertToMain, getMainCurrency, round2 } from '../utils';
+import { formatCurrency, getMainCurrency, round2, safeAdd } from '../utils';
 import BudgetModal from '../components/BudgetModal';
 import BudgetRow from '../components/BudgetRow';
 import QuickBudgetPreviewModal from '../components/QuickBudgetPreviewModal';
@@ -105,7 +106,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const [deletingBudget, setDeletingBudget] = useState<Budget | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<LineSort>('used');
-  const [rolloverEnabled, setRolloverEnabled] = useState(false);
+  const [rolloverEnabled, setRolloverEnabled] = useLocalStorage<boolean>('crystal-budget-rollover-enabled', false);
 
   const handleMonthChange = (offset: number) => {
     setCurrentDate(prev => {
@@ -153,18 +154,18 @@ const Budgeting: React.FC<BudgetingProps> = ({
       spendByCategory(transactions, currentBounds, {
         accountIds,
         categories: expenseCategories,
-        convert: convertToMain,
+        convert,
       }),
-    [transactions, currentBounds, accountIds, expenseCategories]
+    [transactions, currentBounds, accountIds, expenseCategories, convert]
   );
   const spendByAcctMap = useMemo(
     () =>
       spendByCategoryAndAccount(transactions, currentBounds, {
         accountIds,
         categories: expenseCategories,
-        convert: convertToMain,
+        convert,
       }),
-    [transactions, currentBounds, accountIds, expenseCategories]
+    [transactions, currentBounds, accountIds, expenseCategories, convert]
   );
 
   // What each category usually comes to in a month, over up to the six months before this one. It needs a month and a half of history to mean anything.
@@ -176,17 +177,17 @@ const Budgeting: React.FC<BudgetingProps> = ({
 
   const usualMap = useMemo(() => {
     if (!hasSufficientHistory) return new Map<string, number>();
-    return averageMonthlySpend(transactions, currentMonth, 6, { accountIds, categories: expenseCategories, convert: convertToMain });
-  }, [hasSufficientHistory, transactions, currentMonth, accountIds, expenseCategories]);
+    return averageMonthlySpend(transactions, currentMonth, 6, { accountIds, categories: expenseCategories, convert });
+  }, [hasSufficientHistory, transactions, currentMonth, accountIds, expenseCategories, convert]);
 
   const prevMonthSpendMap = useMemo(() => {
     const prevDate = new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1);
     return spendByCategory(transactions, monthBounds(monthOf(prevDate)), {
       accountIds,
       categories: expenseCategories,
-      convert: convertToMain,
+      convert,
     });
-  }, [transactions, currentDate, accountIds, expenseCategories]);
+  }, [transactions, currentDate, accountIds, expenseCategories, convert]);
 
   const historyByCategory = useMemo(() => {
     const result = new Map<string, { label: string; spent: number }[]>();
@@ -196,7 +197,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
       const map = spendByCategory(transactions, monthBounds(monthOf(d)), {
         accountIds,
         categories: expenseCategories,
-        convert: convertToMain,
+        convert,
       });
       return { label, map };
     });
@@ -207,7 +208,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
       );
     }
     return result;
-  }, [transactions, currentDate, accountIds, expenseCategories]);
+  }, [transactions, currentDate, accountIds, expenseCategories, convert]);
 
   const rolloverResults = useMemo(
     () =>
@@ -215,11 +216,11 @@ const Budgeting: React.FC<BudgetingProps> = ({
         budgets,
         prevMonthSpendMap,
         currentMonth,
-        (amount, currency) => convertToMain(amount, currency || mainCurrency),
+        (amount, currency) => convert(amount, currency || mainCurrency),
         rolloverEnabled,
         mainCurrency,
       ),
-    [budgets, prevMonthSpendMap, currentMonth, rolloverEnabled, mainCurrency],
+    [budgets, prevMonthSpendMap, currentMonth, rolloverEnabled, mainCurrency, convert],
   );
   const rolloverByBudgetId = useMemo(
     () => new Map(rolloverResults.map(r => [r.budget.id, r])),
@@ -228,15 +229,14 @@ const Budgeting: React.FC<BudgetingProps> = ({
   const effectiveBudgets = useMemo(() => rolloverResults.map(r => r.budget), [rolloverResults]);
 
   const monthName = currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
-  const pace = monthPace(currentMonth, today);
+  const pace = useMemo(() => monthPace(currentMonth, today), [currentMonth, today]);
 
   const lines = useMemo(
-    () => budgetLines(effectiveBudgets, spendMap, (amount, currency) => convertToMain(amount, currency || mainCurrency), pace),
-    [effectiveBudgets, spendMap, mainCurrency, pace.when, pace.elapsedPct]
+    () => budgetLines(effectiveBudgets, spendMap, (amount, currency) => convert(amount, currency || mainCurrency), pace),
+    [effectiveBudgets, spendMap, mainCurrency, convert, pace]
   );
   const budgetSummary = useMemo(() => summarize(lines, spendMap), [lines, spendMap]);
   const totalBudgeted = budgetSummary.budgeted;
-  const totalSpent = round2(budgetSummary.spent + budgetSummary.outside);
   const totalRemaining = budgetSummary.remaining;
   const overallProgress = budgetSummary.pct;
   const dailySafeSpend = dailyAllowance(totalRemaining, pace);
@@ -283,8 +283,8 @@ const Budgeting: React.FC<BudgetingProps> = ({
     let essential = 0;
     let discretionary = 0;
     for (const line of lines) {
-      if (line.budget.classification === 'essential') essential += line.limit;
-      else if (line.budget.classification === 'discretionary') discretionary += line.limit;
+      if (line.budget.classification === 'essential') essential = safeAdd(essential, line.limit);
+      else if (line.budget.classification === 'discretionary') discretionary = safeAdd(discretionary, line.limit);
     }
     return { essential: round2(essential), discretionary: round2(discretionary) };
   }, [lines]);
@@ -310,10 +310,10 @@ const Budgeting: React.FC<BudgetingProps> = ({
     const avg3m = averageMonthlySpend(transactions, monthOf(today), 3, {
       accountIds,
       categories: expenseCategories,
-      convert: convertToMain,
+      convert,
     });
-    return budgetSuggestions(avg3m, budgets, (amount, currency) => convertToMain(amount, currency || getMainCurrency())).slice(0, 4);
-  }, [transactions, accountIds, expenseCategories, budgets, today]);
+    return budgetSuggestions(avg3m, budgets, (amount, currency) => convert(amount, currency || mainCurrency)).slice(0, 4);
+  }, [transactions, accountIds, expenseCategories, budgets, today, convert, mainCurrency]);
   const categoryOf = (name: string) => expenseCategories.find(category => category.name === name);
 
   const dismissedSuggestionIds = preferences?.dismissedAllowanceSuggestions ?? [];
@@ -362,7 +362,7 @@ const Budgeting: React.FC<BudgetingProps> = ({
 
   const uncappedWithSpend = useMemo(() => unbudgeted(spendMap, budgets), [spendMap, budgets]);
   const totalUnbudgeted = useMemo(
-    () => uncappedWithSpend.reduce((sum, item) => sum + item.spent, 0),
+    () => round2(uncappedWithSpend.reduce((sum, item) => safeAdd(sum, item.spent), 0)),
     [uncappedWithSpend]
   );
 
@@ -997,7 +997,13 @@ const Budgeting: React.FC<BudgetingProps> = ({
         isOpen={!!deletingBudget}
         onClose={() => setDeletingBudget(null)}
         onConfirm={() => {
-          if (deletingBudget) deleteBudget(deletingBudget.id);
+          if (deletingBudget) {
+            const removed = deletingBudget;
+            deleteBudget(removed.id);
+            toast.success(`${removed.categoryName} budget deleted`, {
+              action: { label: 'Undo', onClick: () => saveBudget(removed) },
+            });
+          }
           setDeletingBudget(null);
           closeForm();
         }}

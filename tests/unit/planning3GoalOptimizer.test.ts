@@ -150,8 +150,11 @@ test('P4-05 / PLN-07 / A57: detects future projected account shortfall even when
 
   assert.equal(opt.feasible, false);
   assert.equal(opt.infeasibleCount, 1);
+  assert.equal(opt.items[0].fundingKind, 'lump-sum');
+  assert.equal(opt.totalFundingMonthly, 0); // 13-day lump sum must NOT become a fake monthly rate
+  assert.equal(opt.totalDueSoon, 3000);
   assert.equal(opt.items[0].projectedBalanceAtDeadline, 1500);
-  assert.ok(opt.items[0].tradeoffs.delayDate);
+  assert.equal(opt.items[0].tradeoffs.delayDate, undefined); // no future income makes it affordable in horizon
   assert.ok((opt.items[0].tradeoffs.reducedTarget ?? 0) <= 1000);
 });
 
@@ -199,4 +202,86 @@ test('P4-05: compares constant vs flexible vs priority strategies without mutati
   assert.equal(flexiblePlan.items.length, 2);
   assert.equal(constant.totalScheduledExpenditure, 800); // expenditure separated from total savings funding
   assert.equal(flexibleGoal.monthlyContribution, 600); // source untouched
+});
+
+test('goal optimizer: real delayDate, priority order, pausing frees cash, and transferHint', () => {
+  const payday: BillPayment = {
+    id: 'pay-jan',
+    description: 'Salary',
+    amount: 3000,
+    type: 'deposit',
+    currency: 'EUR',
+    dueDate: '2027-01-25',
+    status: 'unpaid',
+    accountId: 'chk',
+  };
+  const chkLow: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 1200, currency: 'EUR', isPrimary: true };
+  const savRich: Account = { id: 'sav', name: 'Savings', type: 'Savings', balance: 4000, currency: 'EUR' };
+
+  const urgentDiscretionary: FinancialGoal = {
+    id: 'g-flex', name: 'Weekend Trip', type: 'one-time', goalCategory: 'expense', priority: 'flexible',
+    transactionType: 'expense', amount: 800, currentAmount: 0, currency: 'EUR',
+    paymentAccountId: 'chk', date: '2026-12-22',
+  };
+  const criticalLater: FinancialGoal = {
+    id: 'g-mand', name: 'Insurance', type: 'one-time', goalCategory: 'expense', priority: 'mandatory',
+    transactionType: 'expense', amount: 900, currentAmount: 0, currency: 'EUR',
+    paymentAccountId: 'chk', date: '2026-12-29',
+  };
+
+  const projection = forecastFromData(
+    { accounts: [chkLow, savRich], transactions: [], recurring: [], overrides: [], bills: [payday] },
+    [chkLow, savRich],
+    [],
+    [],
+    TODAY,
+    END,
+    eur,
+  );
+
+  // Priority order puts Mandatory Insurance BEFORE Flexible Weekend Trip even though Trip is earlier
+  const byPriority = optimizeGoalFunding({
+    goals: [urgentDiscretionary, criticalLater],
+    accounts: [chkLow, savRich],
+    days: projection.days,
+    today: TODAY,
+    globalCushion: 200,
+    convert: eur,
+    sortOrder: 'priority',
+  });
+  assert.equal(byPriority.items[0].goalId, 'g-mand');
+  assert.equal(byPriority.items[0].feasible, true); // 1200 - 900 = 300 >= 200 cushion
+  assert.equal(byPriority.items[1].goalId, 'g-flex');
+  assert.equal(byPriority.items[1].feasible, false); // only 300 left, cannot cover 800 + 200
+  assert.equal(byPriority.items[1].tradeoffs.delayDate, '2027-01-25'); // exact real payday!
+  assert.equal(byPriority.items[1].transferHint?.fromAccountId, 'sav');
+  assert.equal(byPriority.items[1].transferHint?.coversFull, true);
+
+  // Pausing Mandatory frees cash immediately for Flexible
+  const afterPause = optimizeGoalFunding({
+    goals: [urgentDiscretionary, criticalLater],
+    accounts: [chkLow, savRich],
+    days: projection.days,
+    today: TODAY,
+    globalCushion: 200,
+    convert: eur,
+    sortOrder: 'priority',
+    excludedGoalIds: ['g-mand'],
+  });
+  assert.equal(afterPause.items.length, 1);
+  assert.equal(afterPause.items[0].goalId, 'g-flex');
+  assert.equal(afterPause.items[0].feasible, true);
+
+  // Zero-progress unaffordable goal must never suggest €0.00 reduced target
+  const zeroHeadroom: Account = { id: 'chk', name: 'Checking', type: 'Checking', balance: 100, currency: 'EUR', isPrimary: true };
+  const zeroOpt = optimizeGoalFunding({
+    goals: [urgentDiscretionary],
+    accounts: [zeroHeadroom],
+    days: [],
+    today: TODAY,
+    globalCushion: 500,
+    convert: eur,
+  });
+  assert.equal(zeroOpt.items[0].feasible, false);
+  assert.equal(zeroOpt.items[0].tradeoffs.reducedTarget, undefined);
 });

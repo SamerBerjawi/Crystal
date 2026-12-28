@@ -41,6 +41,7 @@ interface AnnualPlannerPanelProps {
   onChangeDraftIntentions: React.Dispatch<React.SetStateAction<AnnualDraftIntention[]>>;
   onPromoteDraftToPlanned: (draft: AnnualDraftIntention) => void;
   onPlanTripPayment: (tripId: string, tripName: string, defaultDate: string) => void;
+  onOpenBudget?: () => void;
 }
 
 const VIEW_MODE_OPTIONS = [
@@ -77,12 +78,21 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
   onChangeDraftIntentions,
   onPromoteDraftToPlanned,
   onPlanTripPayment,
+  onOpenBudget,
 }) => {
   const mainCurrency = getMainCurrency();
   const [monthsCount, setMonthsCount] = useState<AnnualHorizonMonths>(12);
   const [viewMode, setViewMode] = useState<'gross' | 'net'>('gross');
-  const [showBudgetBenchmark, setShowBudgetBenchmark] = useState(false);
-  const [compareBaseline, setCompareBaseline] = useState(false);
+  const hasScenarioAssumptions = (
+    assumptions.incomeChange !== 0
+    || !!assumptions.excludeConditionalIncome
+    || !!assumptions.excludeSpendingAllowances
+    || (assumptions.allowanceChange ?? 0) !== 0
+    || assumptions.marketReturn !== 0
+    || assumptions.inflation !== 0
+    || !!assumptions.creditedInterestOnly
+  );
+  const [compareBaseline, setCompareBaseline] = useState(hasScenarioAssumptions);
 
   const [draftName, setDraftName] = useState('');
   const [draftAmount, setDraftAmount] = useState('');
@@ -122,7 +132,7 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
   );
 
   const baselineProjection: Projection | undefined = useMemo(() => {
-    if (!compareBaseline) return undefined;
+    if (!compareBaseline || !hasScenarioAssumptions) return undefined;
     return forecastFromData(
       {
         recurring: recurringTransactions,
@@ -144,7 +154,7 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
       { goalOrder, globalCushion },
     );
   }, [
-    compareBaseline, recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices,
+    compareBaseline, hasScenarioAssumptions, recurringTransactions, recurringTransactionOverrides, billsAndPayments, invoices,
     expenseCategories, accounts, transactions, loanPaymentOverrides, selectedAccounts, financialGoals,
     activeGoalIds, today, endDate, convert, goalOrder, globalCushion,
   ]);
@@ -219,11 +229,10 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="type-card-title text-ink">Annual financial planner</h2>
-              <Badge tone="neutral">{modeLabel} mode</Badge>
-              <Badge tone="positive">Budgets excluded from cash</Badge>
+              {hasScenarioAssumptions && <Badge tone="attention">{modeLabel}</Badge>}
             </div>
             <p className="type-caption mt-1 text-muted">
-              Monthly inflows, contractual commitments, explicit spending allowances, major expenses, reserves, and intra-month cash lows across up to {monthsCount} months.
+              Monthly inflows, fixed commitments, everyday spending estimates, and month-end lows over the next {monthsCount} months.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -240,19 +249,32 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line pt-3">
-          <Switch isSelected={compareBaseline} onChange={setCompareBaseline}>
-            Compare vs Expected baseline
-          </Switch>
-          <Switch isSelected={showBudgetBenchmark} onChange={setShowBudgetBenchmark}>
-            Show Budget limits (analytics benchmark only)
-          </Switch>
-          {plan.truncatedAt && (
-            <span className="type-caption text-attention-text">
-              Walk capped at horizon safety limit ({plan.truncatedAt}).
-            </span>
-          )}
-        </div>
+        {(hasScenarioAssumptions || hasEnabledDrafts || onOpenBudget || plan.truncatedAt) && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              {hasScenarioAssumptions && (
+                <Switch isSelected={compareBaseline} onChange={setCompareBaseline}>
+                  Compare against baseline
+                </Switch>
+              )}
+              {hasEnabledDrafts && (
+                <span className="type-caption text-primary">
+                  Including {draftIntentions.filter(d => d.enabled).length} draft {draftIntentions.filter(d => d.enabled).length === 1 ? 'item' : 'items'} ({plan.draftEndDelta >= 0 ? '+' : ''}{formatCurrency(plan.draftEndDelta, mainCurrency)} over {monthsCount}m).
+                </span>
+              )}
+              {plan.truncatedAt && (
+                <span className="type-caption text-attention-text">
+                  Walk capped at {plan.truncatedAt}.
+                </span>
+              )}
+            </div>
+            {onOpenBudget && (
+              <Button size="sm" variant="ghost" icon="arrow-right-01" onPress={onOpenBudget}>
+                View category caps in Budget
+              </Button>
+            )}
+          </div>
+        )}
 
         {/* Summary KPI Strip */}
         <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -294,8 +316,8 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
             <h3 className="type-card-title text-ink">Monthly cash allocation ({monthsCount} months)</h3>
             <p className="type-caption text-muted">
               {viewMode === 'gross'
-                ? 'Green bar = gross inflows; stacked bar = contractual + everyday allowances + major/goal outlays. Red dots mark intra-month lows below buffer (A71).'
-                : 'Net monthly cash change, discretionary surplus after reserve/investment moves, and closing cash.'}
+                ? 'Green shows inflows; stacked bars show fixed commitments, allowances, and goals. Red dots mark months dipping below your buffer.'
+                : 'Net monthly cash change, surplus after reserve moves, and closing cash.'}
             </p>
           </div>
           <ul className="flex flex-wrap gap-x-4 gap-y-1">
@@ -381,7 +403,6 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
                 <th scope="col" className="px-2 py-2 text-right font-semibold">Month low</th>
                 <th scope="col" className="px-2 py-2 text-right font-semibold">Closing</th>
                 {hasEnabledDrafts && <th scope="col" className="px-2 py-2 text-right font-semibold">With drafts</th>}
-                {showBudgetBenchmark && <th scope="col" className="px-2 py-2 text-right font-semibold">Budget limit*</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -449,20 +470,10 @@ const AnnualPlannerPanel: React.FC<AnnualPlannerPanelProps> = ({
                       <Amount value={m.draftClosingCash} currency={mainCurrency} />
                     </td>
                   )}
-                  {showBudgetBenchmark && (
-                    <td className="type-figure-row px-2 py-2.5 text-right text-muted">
-                      <Amount value={m.budgetBenchmark} currency={mainCurrency} />
-                    </td>
-                  )}
                 </tr>
               ))}
             </tbody>
           </table>
-          {showBudgetBenchmark && (
-            <p className="type-caption mt-2 text-muted">
-              * Budget limits reflect analytics category caps across your budgets and NEVER reduce projected cash unless you confirm a spending allowance or payment.
-            </p>
-          )}
         </div>
       </section>
 

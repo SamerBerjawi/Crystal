@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { Account, FinancialGoal } from '../types';
 import { convertToMain, parseLocalDate, getMainCurrency } from '../utils';
+import type { Converter } from '../utils/scheduleModel';
 import { goalCategoryOf } from '../utils/forecastModel';
 import { goalCardView, isGoalDone } from '../utils/goalsModel';
 import { cn } from '../lib/utils';
@@ -22,6 +23,7 @@ interface GoalTableProps {
   onShowForecast?: (goal: FinancialGoal) => void;
   onDelete: (goal: FinancialGoal) => void;
   onToggleComplete: (goal: FinancialGoal) => void;
+  convert?: Converter;
 }
 
 type SortField = 'name' | 'amount' | 'currentAmount' | 'date' | 'progress' | 'status';
@@ -38,7 +40,7 @@ const CATEGORY_LABEL = { savings: 'Saving', expense: 'Spending', income: 'Income
 const shortDate = (date?: string) => (date ? parseLocalDate(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 
 /** Goals as a sortable list (GOL-05). */
-const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, onDelete, onToggleComplete, onShowForecast, onContribute }) => {
+const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, onDelete, onToggleComplete, onShowForecast, onContribute, convert = convertToMain }) => {
   const [sortField, setSortField] = useState<SortField>('date');
   const [isAscending, setAscending] = useState(true);
   const [grouping, setGrouping] = useState('all');
@@ -57,13 +59,13 @@ const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, o
     const direction = isAscending ? 1 : -1;
     return goals
       .filter(goal => !goal.isBucket)
-      .map(goal => ({ goal, view: goalCardView(goal, [], today, convertToMain) }))
+      .map(goal => ({ goal, view: goalCardView(goal, [], today, convert) }))
       .sort((a, b) => {
         const left = value(a.goal, a.view);
         const right = value(b.goal, b.view);
         return left < right ? -direction : left > right ? direction : 0;
       });
-  }, [goals, today, sortField, isAscending]);
+  }, [goals, today, sortField, isAscending, convert]);
 
   const sortBy = (field: SortField) => {
     if (field === sortField) setAscending(ascending => !ascending);
@@ -109,6 +111,9 @@ const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, o
               {group.rows.map(({ goal, view }) => {
                 const status = GOAL_STATUS[view.status];
                 const account = accounts.find(item => item.id === goal.paymentAccountId);
+                const destination = goal.destinationAccountId && goal.destinationAccountId !== goal.paymentAccountId
+                  ? accounts.find(item => item.id === goal.destinationAccountId)
+                  : undefined;
                 return (
                   <tr key={goal.id} className="border-b border-line last:border-0">
                     <td className="px-3 py-2">
@@ -118,12 +123,23 @@ const GoalTable: React.FC<GoalTableProps> = ({ goals, accounts, today, onEdit, o
                           <span className="type-body-strong block truncate text-ink">{goal.name}</span>
                           <span className="type-caption flex items-center gap-1.5 truncate text-muted">
                             <span>{CATEGORY_LABEL[goalCategoryOf(goal)]}</span>
-                            {account && (
+                            {(account || destination) && (
                               <>
                                 <span>·</span>
                                 <span className="inline-flex items-center gap-1">
-                                  <AccountLogo account={account} size={14} />
-                                  <span>{account.name}</span>
+                                  {account && (
+                                    <>
+                                      <AccountLogo account={account} size={14} />
+                                      <span>{account.name}</span>
+                                    </>
+                                  )}
+                                  {account && destination && <span>→</span>}
+                                  {destination && (
+                                    <>
+                                      <AccountLogo account={destination} size={14} />
+                                      <span>{destination.name}</span>
+                                    </>
+                                  )}
                                 </span>
                               </>
                             )}

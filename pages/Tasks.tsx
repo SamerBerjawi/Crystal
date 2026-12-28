@@ -196,6 +196,15 @@ const Tasks: React.FC<TasksProps> = ({
     ],
   );
 
+  const actionPrefs = useMemo(
+    () => ({
+      conversionRates: preferences.conversionRates,
+      safeToSpendCushion: preferences.safeToSpendCushion,
+      debtPlan: preferences.debtPlan,
+    }),
+    [preferences.conversionRates, preferences.safeToSpendCushion, preferences.debtPlan],
+  );
+
   const detectedIssues = useMemo(
     () => detectFinancialActionIssues({
       accounts,
@@ -212,7 +221,7 @@ const Tasks: React.FC<TasksProps> = ({
       enableBankingConnections,
       loanPaymentOverrides,
       projection,
-      preferences,
+      preferences: actionPrefs,
       today,
     }),
     [
@@ -230,7 +239,7 @@ const Tasks: React.FC<TasksProps> = ({
       enableBankingConnections,
       loanPaymentOverrides,
       projection,
-      preferences,
+      actionPrefs,
       today,
     ],
   );
@@ -288,7 +297,10 @@ const Tasks: React.FC<TasksProps> = ({
     if (task && task.status !== targetStatus) {
       saveTask({ ...task, status: targetStatus });
     }
-    setTaskOrder(newOrderedIds);
+    const movedIds = new Set(newOrderedIds);
+    const remaining = sorted.map(t => t.id).filter(id => !movedIds.has(id));
+    const extras = (taskOrder || []).filter(id => !movedIds.has(id) && !remaining.includes(id));
+    setTaskOrder([...newOrderedIds, ...remaining, ...extras]);
     if (sort !== 'manual') setSort('manual');
   };
 
@@ -301,18 +313,42 @@ const Tasks: React.FC<TasksProps> = ({
   };
 
   const dismissIssue = (issueKey: string) => {
+    const previous = preferences.actionIssueDismissals?.[issueKey];
     setPreferences(prev => ({
       ...prev,
       actionIssueDismissals: { ...(prev.actionIssueDismissals ?? {}), [issueKey]: new Date().toISOString() },
     }));
+    toast('Issue dismissed', {
+      action: {
+        label: 'Undo',
+        onClick: () => setPreferences(prev => {
+          const nextDismissals = { ...(prev.actionIssueDismissals ?? {}) };
+          if (previous !== undefined) nextDismissals[issueKey] = previous;
+          else delete nextDismissals[issueKey];
+          return { ...prev, actionIssueDismissals: nextDismissals };
+        }),
+      },
+    });
   };
 
   const snoozeIssue = (issueKey: string, days = 7) => {
+    const previous = preferences.actionIssueSnoozes?.[issueKey];
     const wake = iso(addDays(today, days));
     setPreferences(prev => ({
       ...prev,
       actionIssueSnoozes: { ...(prev.actionIssueSnoozes ?? {}), [issueKey]: wake },
     }));
+    toast(`Issue snoozed for ${days} days`, {
+      action: {
+        label: 'Undo',
+        onClick: () => setPreferences(prev => {
+          const nextSnoozes = { ...(prev.actionIssueSnoozes ?? {}) };
+          if (previous !== undefined) nextSnoozes[issueKey] = previous;
+          else delete nextSnoozes[issueKey];
+          return { ...prev, actionIssueSnoozes: nextSnoozes };
+        }),
+      },
+    });
   };
 
   const restoreIssue = (issueKey: string) => {
