@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import type { Account, Category, Transaction } from '../../types';
-import { flattenCategories, formatCurrency, getCreditCardStatementDetails, parseLocalDate, safeAdd, safeRound, toLocalISOString } from '../../utils';
+import { flattenCategories, formatCurrency, getCreditCardStatementDetails, parseLocalDate, safeAdd, safeRound, safeSubtract, toLocalISOString } from '../../utils';
 import { accountHasCard, computeAccountDisplayBalance, isMealVoucherAccount, topMerchantsThisMonth, transferSuggestion } from '../../utils/accountsModel';
-import { computeOperatingAccountMetrics, computeSavingsAccountMetrics, isSavingsInterestTransaction, plannedInterestDraft } from '../../utils/accountDetailModel';
-import { dailyBalanceHistory, isoMonth, lastMonths, monthLabel, monthlyBalanceHistory, monthlyFlows, splitByLabel, statementPeriodFor } from '../../utils/accountPagesModel';
+import { computeOperatingAccountMetrics, computeSavingsAccountMetrics, isSavingsInterestTransaction, monthlyRateFromApy, plannedInterestDraft } from '../../utils/accountDetailModel';
+import { dailyBalanceHistory, isoMonth, lastMonths, monthLabel, monthlyBalanceHistory, monthlyFlows, recentStatementPeriods, splitByLabel } from '../../utils/accountPagesModel';
 import { transferPartners } from '../../utils/accountLinks';
 import { liveSeries, type Occurrence } from '../../utils/scheduleModel';
 import { mergeWarrantTaxBills } from '../../utils/forecastModel';
@@ -18,14 +18,14 @@ import { MerchantLogo } from '../EntityIcon';
 import { Row } from '../ui/Display';
 import { Button } from '../ui/Actions';
 import { Amount } from '../ui/Money';
-import { EmptyState } from '../ui/States';
+import { Banner, EmptyState } from '../ui/States';
 import AccountShell from './AccountShell';
 import { Bars, Board, Donut, Figures, ProgressRings, Section, ShareBar, TimeSeries, type Rows, type Span } from './charts';
 import { addAction, bankDetails, commonActions, day, daysUntil, detailsTab, money, shortDay, type AccountPanelProps } from './pageKit';
 import { activityTab } from './ActivityView';
 import AccountMoneyFlow from './AccountMoneyFlow';
 import { useAccountPage, useAccountProjection, useBalanceChange } from './useAccountPage';
-import { isCorrection } from '../../utils/balanceEngine';
+import { collectSplitParentIds, isCorrection, isRestatedForBalance } from '../../utils/balanceEngine';
 
 const categoryLookup = (categories: Category[]) => {
   const flat = flattenCategories(categories);
@@ -45,7 +45,7 @@ const useCategorySplit = (own: Transaction[], convert: (tx: Transaction) => numb
     const month = thisMonth();
     const colours = new Map<string, string | undefined>();
     const items = own
-      .filter(tx => tx.date.startsWith(month) && convert(tx) < 0 && !tx.transferId && !isCorrection(tx))
+      .filter(tx => tx.date.startsWith(month) && convert(tx) < 0 && !tx.transferId && !tx.isPending && !isCorrection(tx))
       .map(tx => {
         const { label, color } = lookup(tx.category);
         colours.set(label, color);
@@ -153,13 +153,14 @@ const ComingUp: React.FC<{ account: Account; todayBalance: number; onOpenAccount
 const CardsOnAccount: React.FC<{ account: Account; accounts: Account[]; transactions: Transaction[]; onOpenAccount: (id: string) => void; tile?: Tile }> = ({ account, accounts, transactions, onOpenAccount, tile }) => {
   const cards = accounts.filter(item => item.type === 'Credit Card' && item.settlementAccountId === account.id && item.status !== 'closed');
   if (!accountHasCard(account) && cards.length === 0) return null;
+  const today = new Date();
   return (
     <Section {...tile} title="Cards on this account" subtitle={cards.length ? `${cards.length} ${cards.length === 1 ? 'card is' : 'cards are'} paid from here` : 'Its debit card'}>
       <div className="grid gap-4 sm:grid-cols-2">
         {accountHasCard(account) && <div className="aspect-[1.586] w-full max-w-[280px]"><CardFace account={account} /></div>}
         {cards.map(card => {
-          const period = card.statementStartDate && card.paymentDate ? statementPeriodFor(new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() - 30), card.statementStartDate, card.paymentDate) : null;
-          const statement = period ? getCreditCardStatementDetails(card, period.start, period.end, transactions) : null;
+          const period = card.statementStartDate && card.paymentDate ? recentStatementPeriods(card.statementStartDate, card.paymentDate, 2, today)[1] ?? null : null;
+          const statement = period ? getCreditCardStatementDetails(card, period.start, period.end, transactions, today) : null;
           return (
             <button key={card.id} type="button" onClick={() => onOpenAccount(card.id)} className="cursor-pointer space-y-2 rounded-[var(--radius-lg)] p-1 text-left hover:bg-inset">
               <div className="aspect-[1.586] w-full max-w-[280px]"><CardFace account={card} /></div>
@@ -214,6 +215,10 @@ export const CheckingLayout: React.FC<AccountPanelProps> = props => {
   const flows = useMemo(() => monthlyFlows(page.amounts, 12), [page.amounts]);
   const current = flows[flows.length - 1];
   const categories = useCategorySplit(page.own, page.convert, props.categories);
+  const pendingOutflow = useMemo(
+    () => page.own.filter(tx => tx.isPending && page.convert(tx) < 0).reduce((sum, tx) => safeAdd(sum, -page.convert(tx)), 0),
+    [page.own, page.convert]
+  );
   const isCash = account.type === 'Other Assets';
 
   return (
@@ -225,7 +230,11 @@ export const CheckingLayout: React.FC<AccountPanelProps> = props => {
       kpis={[
         { label: 'Safe to spend',
           value: operating.missingForecastRates.length ? 'Unavailable' : money(operating.safeToSpend, account),
-          context: operating.missingForecastRates.length ? `Missing rates for ${operating.missingForecastRates.join(', ')}` : 'After the next 14 days' },
+          context: operating.missingForecastRates.length
+            ? `Missing rates for ${operating.missingForecastRates.join(', ')}`
+            : pendingOutflow > 0
+              ? <>Plus <Amount value={pendingOutflow} currency={account.currency} /> pending</>
+              : 'After the next 14 days' },
         { label: 'In this month', value: money(current?.in ?? 0, account) },
         { label: 'Out this month', value: money(current?.out ?? 0, account) },
         { label: 'Monthly spending', value: money(operating.avgMonthlySpend, account), context: 'Average of 3 months' },
@@ -248,6 +257,9 @@ export const CheckingLayout: React.FC<AccountPanelProps> = props => {
                 <ComingUp account={account} todayBalance={page.todayBalance} onOpenAccount={props.onOpenAccount} accounts={page.accounts} tile={{ span: 'side' }} />
                 <Section title="In and out" subtitle="Money in, money out and the balance, period by period" span="wide" rows={2}>
                   <AccountMoneyFlow account={account} transactions={page.own} convert={page.convert} todayBalance={page.todayBalance} categories={props.categories} />
+                </Section>
+                <Section span="side" title="Categories this month">
+                  <Donut items={categories} currency={account.currency} centerLabel="Spent" />
                 </Section>
                 <TopMerchants account={account} own={page.own} tile={{ span: 'side' }} />
                 <CardsOnAccount account={account} accounts={page.accounts} transactions={page.transactions} onOpenAccount={props.onOpenAccount} tile={{ span: 'side' }} />
@@ -277,9 +289,10 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
   const growth = useMemo(() => {
     const keys = lastMonths(12);
     const rows = new Map(keys.map(month => [month, { deposits: 0, withdrawals: 0, interest: 0 }]));
+    const splitParents = collectSplitParentIds(page.own);
     page.own.forEach(tx => {
       const row = rows.get(tx.date.slice(0, 7));
-      if (!row || tx.isBalanceAdjustment) return;
+      if (!row || isCorrection(tx) || isRestatedForBalance(tx, splitParents)) return;
       const amount = page.convert(tx);
       if (isSavingsInterestTransaction(tx, props.categories)) row.interest = safeAdd(row.interest, amount);
       else if (amount >= 0) row.deposits = safeAdd(row.deposits, amount);
@@ -289,15 +302,15 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
   }, [page.own, page.convert, props.categories]);
 
   const yearStart = `${new Date().getFullYear()}-01`;
-  const savedThisYear = growth.filter(row => row.month >= yearStart).reduce((sum, row) => safeAdd(sum, row.deposits - row.withdrawals), 0);
-  const avgNetDeposit = growth.slice(-6).reduce((sum, row) => sum + row.deposits - row.withdrawals, 0) / 6;
+  const savedThisYear = growth.filter(row => row.month >= yearStart).reduce((sum, row) => safeAdd(sum, safeSubtract(row.deposits, row.withdrawals)), 0);
+  const avgNetDeposit = growth.slice(-6).reduce((sum, row) => safeAdd(sum, safeSubtract(row.deposits, row.withdrawals)), 0) / 6;
 
   const chart = useMemo(() => {
     const history = monthlyBalanceHistory(page.todayBalance, page.amounts, 24).map(item => ({ date: item.date, balance: item.value }));
-    const rate = (savings.apy || 0) / 100 / 12;
+    const rate = monthlyRateFromApy(savings.apy || 0);
     let running = page.todayBalance;
     const ahead = Array.from({ length: 12 }, (_, index) => {
-      running = running * (1 + rate) + avgNetDeposit;
+      running = safeAdd(running * (1 + rate), avgNetDeposit);
       const date = new Date(new Date().getFullYear(), new Date().getMonth() + index + 2, 0);
       return { date, balance: safeRound(running, 2) };
     });
@@ -308,12 +321,28 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
   const sources = useMemo(() => {
     const since = `${lastMonths(12)[0]}-01`;
     const partners = transferPartners(account, page.transactions, page.accounts, { since });
-    return partners.map(partner => {
-      const total = page.transactions
-        .filter(tx => tx.accountId === account.id && tx.transferId && tx.date >= since && tx.amount > 0 && page.transactions.some(other => other.transferId === tx.transferId && other.accountId === partner.account.id))
-        .reduce((sum, tx) => safeAdd(sum, page.convert(tx)), 0);
-      return { account: partner.account, total };
-    }).filter(item => item.total > 0);
+    const splitParents = collectSplitParentIds(page.transactions);
+    const byTransfer = new Map<string, Set<string>>();
+    for (const tx of page.transactions) {
+      if (!tx.transferId || isRestatedForBalance(tx, splitParents)) continue;
+      let set = byTransfer.get(tx.transferId);
+      if (!set) { set = new Set(); byTransfer.set(tx.transferId, set); }
+      set.add(tx.accountId);
+    }
+    const totals = new Map<string, number>();
+    for (const tx of page.transactions) {
+      if (tx.accountId !== account.id || !tx.transferId || tx.date < since || isRestatedForBalance(tx, splitParents)) continue;
+      const converted = page.convert(tx);
+      if (converted <= 0) continue;
+      const otherIds = byTransfer.get(tx.transferId);
+      if (!otherIds) continue;
+      for (const otherId of otherIds) {
+        if (otherId !== account.id) totals.set(otherId, safeAdd(totals.get(otherId) ?? 0, converted));
+      }
+    }
+    return partners
+      .map(partner => ({ account: partner.account, total: totals.get(partner.account.id) ?? 0 }))
+      .filter(item => item.total > 0);
   }, [account, page.transactions, page.accounts, page.convert]);
 
   // AT-405: an explicit interest income for the forecast, only when you confirm it in the usual form.
@@ -342,6 +371,15 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
       mainAction={addAction(props)}
       actions={[...commonActions(props), ...(planInterest ? [{ id: 'plan-interest', label: 'Plan interest', icon: 'calendar-add-01', onPress: () => setInterestDraft(planInterest) }] : [])]}
       onBack={props.onBack}
+      banner={maturity && maturityDays !== null && maturityDays < 0 ? (
+        <Banner
+          tone="attention"
+          actionLabel={props.onAddTransfer ? 'Transfer out' : undefined}
+          onAction={props.onAddTransfer ? () => props.onAddTransfer!() : undefined}
+        >
+          This fixed-term deposit matured on {day(account.maturityDate)}. {account.rollsOver ? 'Verify the renewed term date and rate.' : 'Move the funds or update the maturity date in Edit.'}
+        </Banner>
+      ) : undefined}
       tabs={[
         {
           id: 'overview',
@@ -390,7 +428,21 @@ export const SavingsLayout: React.FC<AccountPanelProps> = props => {
           ),
         },
         activityTab(props),
-        detailsTab([...bankDetails(account), { label: 'Interest', value: account.apy ? `${account.apy}% APY` : undefined }, { label: 'Matures', value: day(account.maturityDate) }]),
+        detailsTab([
+          ...bankDetails(account),
+          { label: 'Interest', value: account.apy ? `${account.apy}% APY` : undefined },
+          { label: 'Matures', value: day(account.maturityDate) },
+          ...(account.rateHistory?.length ? [{
+            label: 'Rate history',
+            value: (
+              <ul className="space-y-0.5 text-right">
+                {[...account.rateHistory].reverse().map(entry => (
+                  <li key={`${entry.from}-${entry.apy}`}>{entry.apy}% from {day(entry.from)}</li>
+                ))}
+              </ul>
+            ),
+          }] : []),
+        ]),
       ]}
     />
     {interestDraft && (

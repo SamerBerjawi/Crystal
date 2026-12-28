@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { useLocalDate } from '../../hooks/useLocalDay';
 import type { Account, Category, Transaction } from '../../types';
-import { convertCurrency, flattenCategories, getCreditCardStatementDetails, safeAdd, safeRound } from '../../utils';
+import { convertCurrency, flattenCategories, getCreditCardStatementDetails, safeAdd, safeRound, safeSubtract } from '../../utils';
 import { reconcileCreditCardStatements } from '../../utils/creditCardModel';
 import { computeCreditCardAccountMetrics } from '../../utils/accountDetailModel';
 import { cumulativeSpend, isoDay, monthLabel, recentStatementPeriods, splitByLabel, statementPeriodFor, toDatedAmounts, type StatementPeriod } from '../../utils/accountPagesModel';
 import { recurringForAccount } from '../../utils/accountLinks';
+import { usePreferencesSelector } from '../../contexts/DomainProviders';
 import { useScheduleContext } from '../../contexts/FinancialDataContext';
 import CardFace from '../CardFace';
 import EventDetailSheet from '../EventDetailSheet';
@@ -53,13 +54,15 @@ const statementRows = (card: Account, periods: StatementPeriod[], transactions: 
 /** The pay-from account on the due date: does it hold enough? */
 const PayFrom: React.FC<{ card: Account; settlement?: Account; due: Date; amount: number; onOpenAccount: (id: string) => void }> = ({ card, settlement, due, amount, onOpenAccount }) => {
   const balanceOf = useLiveBalance();
+  const conversionRates = usePreferencesSelector(p => p.conversionRates);
   const today = balanceOf(settlement ?? card);
   const projection = useAccountProjection(settlement ?? card, today, Math.max(1, daysUntil(due) + 1));
   if (!settlement) return <p className="type-body text-muted">No pay-from account set. Add one in Edit so the payment shows on its forecast.</p>;
+  const amountInSettlement = convertCurrency(amount, card.currency, settlement.currency, conversionRates);
   const onDue = projection.days.find(item => item.date >= isoDay(due))?.value ?? today;
   // The forecast already takes the card payment off on its day, so add it back to see what's there before it.
-  const before = onDue + amount;
-  const short = Math.max(0, amount - before);
+  const before = safeAdd(onDue, amountInSettlement);
+  const short = Math.max(0, safeSubtract(amountInSettlement, before));
   return (
     <button type="button" onClick={() => onOpenAccount(settlement.id)} className="w-full cursor-pointer rounded-[var(--radius-lg)] bg-inset p-4 text-left hover:bg-line">
       <p className="type-caption text-muted">Pays from</p>
@@ -91,6 +94,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
   const [detailItem, setDetailItem] = useState<Occurrence | null>(null);
   const [overrideItem, setOverrideItem] = useState<Occurrence | null>(null);
   const [adjusting, setAdjusting] = useState<Occurrence | null>(null);
+  const [expandedStatementKey, setExpandedStatementKey] = useState<string | null>(null);
   const cardProjection = useAccountProjection(account, page.todayBalance, 366);
   const nextRecurring = useMemo(() => nextCardRecurringEvents(cardProjection.events, account.id), [cardProjection.events, account.id]);
   const metrics = useMemo(
@@ -110,7 +114,8 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
   // The statement to pay next: the last closed one while its due date is ahead, else the open one.
   const toPay = lastClosed && lastClosed.due >= new Date(today.getFullYear(), today.getMonth(), today.getDate()) ? lastClosed : null;
   const nextDue = toPay ? toPay.due : current.due;
-  const nextAmount = toPay ? Math.max(0, toPay.charged - toPay.paid) : metrics.balanceOwed;
+  const nextAmount = toPay ? Math.max(0, safeSubtract(toPay.charged, toPay.paid)) : metrics.balanceOwed;
+  const closesIn = daysUntil(current.end, today);
 
   const spend = useMemo(() => toDatedAmounts(page.own.filter(tx => !tx.transferId && !isCorrection(tx)), page.convert), [page.own, page.convert]);
   const pace = useMemo(() => {
@@ -186,7 +191,7 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
       kpis={[
         { label: 'Available', value: account.creditLimit ? money(metrics.availableCredit, account) : '—', context: account.creditLimit ? <>of <Amount value={account.creditLimit} currency={account.currency} /></> : 'No limit set' },
         { label: 'Credit used', value: account.creditLimit ? pct(utilization, 1) : '—', context: utilization > 30 ? 'Above 30%' : 'Healthy' },
-        { label: 'This cycle', value: money(pace.at(-1)?.thisCycle ?? 0, account), context: pendingHolds > 0 ? <>Plus <Amount value={pendingHolds} currency={account.currency} /> pending, not booked</> : `Since ${shortDay(current.start)}` },
+        { label: 'This cycle', value: money(pace.at(-1)?.thisCycle ?? 0, account), context: pendingHolds > 0 ? <>Plus <Amount value={pendingHolds} currency={account.currency} /> pending, not booked</> : hasCycle && closesIn >= 0 && closesIn <= 7 ? `Closes in ${closesIn} ${closesIn === 1 ? 'day' : 'days'}` : `Since ${shortDay(current.start)}` },
         { label: 'Paid on time', value: judged ? `${onTimeCount} of ${judged}` : '—', context: 'Last 12 statements' },
       ]}
       links={page.links}
@@ -212,6 +217,13 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
                     ]} />
                   </div>
                   <div className="mt-4"><PayFrom card={account} settlement={settlement} due={nextDue} amount={nextAmount} onOpenAccount={props.onOpenAccount} /></div>
+                  {toPay && nextAmount > 0 && settlement && props.onAddTransfer && (
+                    <div className="mt-3">
+                      <Button size="sm" variant="primary" icon="arrow-data-transfer-horizontal" onPress={() => props.onAddTransfer!({ from: settlement.id, to: account.id, amount: nextAmount, date: isoDay(today) })}>
+                        Pay card now
+                      </Button>
+                    </div>
+                  )}
                   {planned && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                       <p className="type-caption min-w-0 text-muted">
@@ -259,7 +271,18 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
                           );
                         })}
                       </ul>
-                      <p className="type-caption mt-2 text-muted">About <Amount value={recurring.reduce((sum, item) => sum + (item.frequency === 'yearly' ? item.amount / 12 : item.frequency === 'weekly' ? (item.amount * 52) / 12 : item.amount), 0)} currency={account.currency} /> a month.</p>
+                      <p className="type-caption mt-2 text-muted">About <Amount value={recurring.reduce((sum, item) => {
+                        const monthly = item.frequency === 'yearly'
+                          ? item.amount / 12
+                          : item.frequency === 'biweekly'
+                            ? (item.amount * 26) / 12
+                            : item.frequency === 'weekly'
+                              ? (item.amount * 52) / 12
+                              : item.frequency === 'daily'
+                                ? (item.amount * 365) / 12
+                                : item.amount;
+                        return safeAdd(sum, monthly);
+                      }, 0)} currency={account.currency} /> a month.</p>
                     </>
                   )}
                   {detailItem && (
@@ -299,22 +322,52 @@ export const CreditCardLayout: React.FC<AccountPanelProps> = props => {
           content: (
             <Section title="Statements" subtitle="Charged in each period and paid by its due date">
               <ul className="divide-y divide-line">
-                {rows.map(row => (
-                  <li key={row.start.toISOString()}>
-                    <Row
-                      title={`${shortDay(row.start)} to ${shortDay(row.end)}`}
-                      context={`Due ${shortDay(row.due)}`}
-                      trailing={
-                        <span className="flex items-center gap-3">
-                          {row.onTime === true && <Badge tone="positive">On time</Badge>}
-                          {row.onTime === false && <Badge tone="negative">Short</Badge>}
-                          {row.onTime === null && <Badge>Open</Badge>}
-                          <span className="type-figure-row text-ink"><Amount value={row.charged} currency={account.currency} /></span>
-                        </span>
-                      }
-                    />
-                  </li>
-                ))}
+                {rows.map(row => {
+                  const key = row.start.toISOString();
+                  const isExpanded = expandedStatementKey === key;
+                  const startIso = isoDay(row.start);
+                  const endIso = isoDay(row.end);
+                  const periodTxs = isExpanded
+                    ? page.own.filter(tx => !tx.isPending && tx.date >= startIso && tx.date <= endIso).sort((a, b) => b.date.localeCompare(a.date))
+                    : [];
+                  return (
+                    <li key={key}>
+                      <Row
+                        title={`${shortDay(row.start)} to ${shortDay(row.end)}`}
+                        context={`Due ${shortDay(row.due)}${row.paid > 0 ? ` · Paid ${row.paid.toFixed(2)} ${account.currency}` : ''}`}
+                        onPress={() => setExpandedStatementKey(isExpanded ? null : key)}
+                        trailing={
+                          <span className="flex items-center gap-3">
+                            {row.onTime === true && <Badge tone="positive">On time</Badge>}
+                            {row.onTime === false && <Badge tone="negative">Short</Badge>}
+                            {row.onTime === null && <Badge>Open</Badge>}
+                            <span className="type-figure-row text-ink"><Amount value={row.charged} currency={account.currency} /></span>
+                          </span>
+                        }
+                      />
+                      {isExpanded && (
+                        <div className="mb-3 rounded-[var(--radius-md)] border border-line bg-surface-subtle p-3">
+                          {periodTxs.length === 0 ? (
+                            <p className="type-caption text-muted">No booked transactions in this statement period.</p>
+                          ) : (
+                            <ul className="divide-y divide-line">
+                              {periodTxs.map(tx => (
+                                <li key={tx.id}>
+                                  <Row
+                                    title={tx.merchant || tx.description}
+                                    context={`${shortDay(tx.date)} · ${tx.category || 'Uncategorised'}`}
+                                    trailing={<Amount value={page.convert(tx)} currency={account.currency} tone="flow" />}
+                                    onPress={() => props.onTransactionClick(tx)}
+                                  />
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </Section>
           ),
