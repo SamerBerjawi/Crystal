@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Account, AccountType, EnableBankingAccount, EnableBankingLinkPayload } from '../types';
 import { Button } from './ui/Actions';
-import { DateInput, TextInput } from './ui/Fields';
+import { Checkbox, DateInput, TextInput } from './ui/Fields';
 import { suggestAccountType } from '../utils/enableBankingMapper';
 import { Dialog } from './ui/Overlays';
 import { Combobox, Select } from './ui/Pickers';
@@ -42,6 +42,7 @@ const BankLinkDialog: React.FC<BankLinkDialogProps> = ({ account, accounts, take
   const [type, setType] = useState<AccountType>('Checking');
   const defaultStart = daysAgo(90) >= minDate ? daysAgo(90) : minDate;
   const [startDate, setStartDate] = useState(defaultStart);
+  const [syncPending, setSyncPending] = useState(false);
 
   useEffect(() => {
     if (!account) return;
@@ -51,6 +52,7 @@ const BankLinkDialog: React.FC<BankLinkDialogProps> = ({ account, accounts, take
     setType(suggestAccountType({ cashAccountType: account.cashAccountType, product: account.name }));
     const fallbackStart = daysAgo(90) >= minDate ? daysAgo(90) : minDate;
     setStartDate(account.syncStartDate && account.syncStartDate >= minDate ? account.syncStartDate : fallbackStart);
+    setSyncPending(Boolean(account.syncPending));
   }, [account, minDate]);
 
   const buildAccountOptions = useAccountPickerOptions(accounts);
@@ -68,12 +70,12 @@ const BankLinkDialog: React.FC<BankLinkDialogProps> = ({ account, accounts, take
     if (!account) return;
     if (mode === 'existing') {
       if (!accountId) return void toast.error('Choose an account to link.');
-      onSave({ linkedAccountId: accountId, syncStartDate: startDate });
+      onSave({ linkedAccountId: accountId, syncStartDate: startDate, syncPending });
       return;
     }
     const trimmed = name.trim();
     if (!trimmed) return void toast.error('Name the new account.');
-    onSave({ newAccount: { name: trimmed, type, balance: account.balance, currency: account.currency }, syncStartDate: startDate });
+    onSave({ newAccount: { name: trimmed, type, balance: account.balance, currency: account.currency }, syncStartDate: startDate, syncPending });
   };
 
   return (
@@ -112,6 +114,14 @@ const BankLinkDialog: React.FC<BankLinkDialogProps> = ({ account, accounts, take
               <Button key={days} variant="secondary" size="sm" onPress={() => pickDate(daysAgo(days))}>{days === 365 ? '1 year' : `${days} days`}</Button>
             ))}
           </div>
+        </div>
+        <div className="rounded-[var(--radius-md)] border border-line bg-surface-subtle p-3">
+          <Checkbox isSelected={syncPending} onChange={setSyncPending}>
+            Include pending authorizations
+          </Checkbox>
+          <p className="type-caption mt-1 text-muted">
+            Off by default. When enabled, pending card holds appear before they settle; edits you make (merchant, category, description, date, amount) are locked and kept when they book.
+          </p>
         </div>
       </div>
     </Dialog>

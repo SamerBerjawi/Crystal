@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Account, EnableBankingAccount, EnableBankingConnection } from '../types';
 import { BrandMark } from './ServiceCard';
 import { Button, IconButton } from './ui/Actions';
@@ -6,7 +6,7 @@ import { Badge } from './ui/Display';
 import { Menu } from './ui/Menu';
 import { Amount } from './ui/Money';
 import { Banner } from './ui/States';
-import { accountKindLabel, accountSyncLine, getBankCoverageNote } from '../utils/bankCoverage';
+import { accountKindLabel, accountSyncLine, balanceTypeLabel, getBankCoverageNote } from '../utils/bankCoverage';
 import { parseApiError } from '../utils/apiError';
 import { countDeleted } from '../utils/deletedSync';
 import { describeConsentExpiry, getConsentExpiry } from '../utils/consentExpiry';
@@ -31,6 +31,7 @@ interface BankConnectionCardProps {
 }
 
 const BankConnectionCard: React.FC<BankConnectionCardProps> = ({ connection, accounts, onSync, onReconnect, onDelete, onResetDeleted, onLink }) => {
+  const [expandedDiagnosticsId, setExpandedDiagnosticsId] = useState<string | null>(null);
   const heldBack = countDeleted(connection);
   const status = STATUS[connection.status] ?? STATUS.disconnected;
   const name = connection.selectedBank || 'Bank';
@@ -40,9 +41,11 @@ const BankConnectionCard: React.FC<BankConnectionCardProps> = ({ connection, acc
   const isExpiringSoon = !!expiry && !isExpired;
   const coverageNote = getBankCoverageNote(connection.selectedBank, connection.accounts);
   const needsReconnect = connection.status === 'requires_update' || !connection.sessionId || isExpired;
+  const maxConsentDays = connection.maximumConsentValidity ? Math.floor(connection.maximumConsentValidity / 86400) : null;
   const facts = [
     connection.lastSyncedAt ? `Synced ${shortDate(connection.lastSyncedAt)}` : 'Never synced',
     connection.sessionExpiresAt && (isExpired ? `Access expired ${shortDate(connection.sessionExpiresAt)}` : `Access ends ${shortDate(connection.sessionExpiresAt)}`),
+    maxConsentDays && `${maxConsentDays}d consent`,
     connection.psuType === 'business' && 'Business',
   ].filter(Boolean);
 
@@ -87,25 +90,52 @@ const BankConnectionCard: React.FC<BankConnectionCardProps> = ({ connection, acc
           {connection.accounts.map(account => {
             const linked = accounts.find(item => item.id === account.linkedAccountId);
             const lastFour = account.accountNumber?.slice(-4);
+            const isExpanded = expandedDiagnosticsId === account.id;
+            const showBookedAvailable = account.bookedBalance !== undefined && account.availableBalance !== undefined && account.bookedBalance !== account.availableBalance;
+            const typeLabel = balanceTypeLabel(account.balanceType);
             return (
-              <li key={account.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
-                <div className="min-w-0 flex-1 basis-44">
-                  <p className="type-body truncate text-ink">{account.name}{lastFour ? ` ·· ${lastFour}` : ''}</p>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {accountKindLabel(account.cashAccountType) && <Badge tone="neutral">{accountKindLabel(account.cashAccountType)}</Badge>}
-                    {linked
-                      ? <p className="type-caption truncate text-muted">Linked to {linked.name}</p>
-                      : <Badge tone="attention">Not linked</Badge>}
+              <li key={account.id} className="py-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <div className="min-w-0 flex-1 basis-44">
+                    <p className="type-body truncate text-ink">{account.name}{lastFour ? ` ·· ${lastFour}` : ''}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {accountKindLabel(account.cashAccountType) && <Badge tone="neutral">{accountKindLabel(account.cashAccountType)}</Badge>}
+                      {linked
+                        ? <p className="type-caption truncate text-muted">Linked to {linked.name}</p>
+                        : <Badge tone="attention">Not linked</Badge>}
+                      {account.syncPending && <Badge tone="neutral">Pending on</Badge>}
+                    </div>
+                    {linked && <p className={`type-caption mt-0.5 ${account.lastResult?.error || account.lastResult?.balanceError ? 'text-money-out' : 'text-muted'}`}>{accountSyncLine(account)}</p>}
+                    {showBookedAvailable && (
+                      <p className="type-caption mt-0.5 text-muted">
+                        Booked <Amount value={account.bookedBalance!} currency={account.currency} /> · Available <Amount value={account.availableBalance!} currency={account.currency} />
+                      </p>
+                    )}
                   </div>
-                  {linked && <p className={`type-caption mt-0.5 ${account.lastResult?.error || account.lastResult?.balanceError ? 'text-money-out' : 'text-muted'}`}>{accountSyncLine(account)}</p>}
+                  <div className="text-right">
+                    <Amount value={account.balance} currency={account.currency} className="type-figure-row text-ink" />
+                    {typeLabel && <p className="type-caption text-muted">{typeLabel}</p>}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button size="sm" variant="ghost" onPress={() => setExpandedDiagnosticsId(isExpanded ? null : account.id)}>
+                      {isExpanded ? 'Hide info' : 'Details'}
+                    </Button>
+                    <Button size="sm" variant={linked ? 'ghost' : 'primary'} onPress={() => onLink(account)}>{linked ? 'Edit link' : 'Link'}</Button>
+                    {account.lastResult?.error
+                      ? <Button size="sm" variant="secondary" icon="sync" onPress={() => onSync(account)}>Retry</Button>
+                      : <IconButton icon="sync" label={`Sync ${account.name}`} onPress={() => onSync(account)} />}
+                  </div>
                 </div>
-                <Amount value={account.balance} currency={account.currency} className="type-figure-row text-ink" />
-                <div className="flex items-center gap-1">
-                  <Button size="sm" variant={linked ? 'ghost' : 'primary'} onPress={() => onLink(account)}>{linked ? 'Edit link' : 'Link'}</Button>
-                  {account.lastResult?.error
-                    ? <Button size="sm" variant="secondary" icon="sync" onPress={() => onSync(account)}>Retry</Button>
-                    : <IconButton icon="sync" label={`Sync ${account.name}`} onPress={() => onSync(account)} />}
-                </div>
+                {isExpanded && (
+                  <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-[var(--radius-md)] border border-line bg-surface-subtle p-3 text-xs sm:grid-cols-2">
+                    <div><dt className="text-muted">Balance type</dt><dd className="text-ink">{account.balanceType ? `${typeLabel} (${account.balanceType})` : 'Not reported'}</dd></div>
+                    <div><dt className="text-muted">Bank updated</dt><dd className="text-ink">{account.balanceUpdatedAt ? account.balanceUpdatedAt.slice(0, 19).replace('T', ' ') : 'Not reported'}</dd></div>
+                    <div><dt className="text-muted">Booked / Available</dt><dd className="text-ink">{account.bookedBalance !== undefined ? `${account.bookedBalance.toFixed(2)} ${account.currency}` : '—'} / {account.availableBalance !== undefined ? `${account.availableBalance.toFixed(2)} ${account.currency}` : '—'}</dd></div>
+                    <div><dt className="text-muted">Pending authorizations</dt><dd className="text-ink">{account.syncPending ? 'Enabled (opt-in)' : 'Disabled'}</dd></div>
+                    <div><dt className="text-muted">Required PSU headers</dt><dd className="text-ink">{connection.requiredPsuHeaders?.length ? connection.requiredPsuHeaders.join(', ') : 'Default (IP + User-Agent)'}</dd></div>
+                    <div><dt className="text-muted">Session cached at</dt><dd className="text-ink">{connection.lastSessionFetchAt ? connection.lastSessionFetchAt.slice(0, 19).replace('T', ' ') : 'Not fetched yet'}</dd></div>
+                  </dl>
+                )}
               </li>
             );
           })}

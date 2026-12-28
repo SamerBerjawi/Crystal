@@ -83,3 +83,37 @@ test('AT-201 account sync line: counts, deletions kept out, or the error', async
   assert.match(accountSyncLine({ ...base, lastResult: { at: '2026-12-09T08:00:00Z', added: 3, updated: 1, skippedDeleted: 2 } }), /3 new, 1 updated, 2 you deleted kept out/);
   assert.match(accountSyncLine({ ...base, lastResult: { at: '2026-12-09T08:00:00Z', added: 0, updated: 0, skippedDeleted: 0, error: 'Bank timeout' } }), /Didn't sync .*Bank timeout/);
 });
+
+test('replacePendingWith carries over all locked fields plus notes and tags', async () => {
+  const { replacePendingWith } = await import('../../utils/syncMatcher');
+  const pending = bank('pend-1', {
+    isPending: true,
+    merchant: 'My Shop',
+    description: 'Edited note desc',
+    category: 'Dining',
+    date: '2026-12-01',
+    amount: -20,
+    lockedFields: ['merchant', 'description', 'category', 'date', 'amount'],
+    notes: 'Split with friend',
+    tagIds: ['tag-1'],
+  });
+  const booked = bank('book-1', {
+    isPending: false,
+    merchant: 'RAW MERCHANT',
+    description: 'RAW DESC',
+    category: 'Uncategorized',
+    date: '2026-12-03',
+    amount: -22,
+    settlesPendingId: pending.id,
+  });
+  const merged = replacePendingWith(booked, pending);
+  assert.equal(merged.merchant, 'My Shop');
+  assert.equal(merged.description, 'Edited note desc');
+  assert.equal(merged.category, 'Dining');
+  assert.equal(merged.date, '2026-12-01');
+  assert.equal(merged.amount, -20);
+  assert.deepEqual(merged.lockedFields, pending.lockedFields);
+  assert.equal(merged.notes, 'Split with friend');
+  assert.deepEqual(merged.tagIds, ['tag-1']);
+  assert.equal(merged.settlesPendingId, undefined);
+});

@@ -61,6 +61,14 @@ export interface AssetClosureDetails {
   valueBefore?: number;
 }
 
+export interface MealVoucherTopUpConfig {
+  merchant?: string;
+  voucherValue: number;
+  vouchersPerMonth: number;
+  category?: string;
+  notes?: string;
+}
+
 export interface MileageLog {
   id: string;
   date: string;
@@ -153,6 +161,8 @@ export interface Account {
   counterparty?: string; // Who owes you or who you owe
   assetCondition?: string; // Mint, Good, Fair
   location?: string; // Physical location of asset
+  /** Saved defaults for one-tap meal voucher top-ups (e.g. Pluxee, Edenred, Monizze). */
+  mealVoucherConfig?: MealVoucherTopUpConfig;
 
   // Credit Card specific fields
   statementStartDate?: number; // Day of the month (1-31)
@@ -276,11 +286,21 @@ export interface EnableBankingAccount {
   bankName: string;
   currency: Currency;
   balance: number;
+  /** ISO 20022 balance type for `balance` (e.g. CLBD, ITBD, ITAV, XPCD). */
+  balanceType?: string;
+  /** Booked balance (CLBD/ITBD) when reported alongside available/expected balance. */
+  bookedBalance?: number;
+  /** Available/expected balance (ITAV/XPCD/FWAV) when reported alongside booked balance. */
+  availableBalance?: number;
+  /** Bank-reported timestamp/date (`last_change_date_time` or `reference_date`) for the balance. */
+  balanceUpdatedAt?: string;
   accountNumber?: string;
   /** ISO 20022 account type reported by the bank: CACC (current), SVGS (savings), CARD, LOAN, ... */
   cashAccountType?: string;
   linkedAccountId?: string;
   syncStartDate?: string;
+  /** Opt-in: also fetch pending (`PDNG`) authorizations for this account. Defaults to false. */
+  syncPending?: boolean;
   lastSyncedAt?: string;
   /** The bank's ids of synced transactions you deleted; sync skips them (utils/deletedSync.ts). */
   deletedTransactionIds?: string[];
@@ -309,6 +329,8 @@ export interface EnableBankingConnection {
   authorizationId?: string;
   accounts: EnableBankingAccount[];
   lastSyncedAt?: string;
+  /** Last time `/sessions/{id}` was fetched, used to avoid redundant upstream calls on every sync. */
+  lastSessionFetchAt?: string;
   lastError?: string;
 }
 
@@ -317,13 +339,15 @@ export interface EnableBankingSyncOptions {
   updateBalance?: boolean;
   syncStartDate?: string;
   targetAccountIds?: string[];
+  /** Override per-account `syncPending` for this run. */
+  includePending?: boolean;
   /** Suppress the per-connection success toast (used by "sync all", which reports once). */
   silent?: boolean;
 }
 
 export type EnableBankingLinkPayload =
-  | { linkedAccountId: string; syncStartDate: string }
-  | { newAccount: Omit<Account, 'id'>; syncStartDate: string };
+  | { linkedAccountId: string; syncStartDate: string; syncPending?: boolean }
+  | { newAccount: Omit<Account, 'id'>; syncStartDate: string; syncPending?: boolean };
 
 export type SpendingAllowanceMode = 'manual' | 'auto';
 export type AllowanceCarryPolicy = 'none' | 'carry-unused';
@@ -527,6 +551,14 @@ export interface Transaction {
   bankSource?: { merchant: string; description: string; amount: number; date: string };
   /** TXN-13 / A70: 'inferred' when the location was filled in from a merchant branch, not recorded at purchase. */
   locationSource?: 'inferred';
+  /** Original foreign-currency amount reported by the bank (e.g. Revolut FX card payments). */
+  originalAmount?: number;
+  /** Original foreign currency code reported by the bank. */
+  originalCurrency?: Currency;
+  /** Exchange rate reported by the bank for foreign-currency transactions. */
+  exchangeRate?: number;
+  /** Verified structured payment reference (e.g. Belgian OGM/VCS `+++XXX/XXXX/XXXXX+++` or ISO 11649 RF reference). */
+  structuredReference?: string;
 }
 
 export interface DisplayTransaction extends Transaction {

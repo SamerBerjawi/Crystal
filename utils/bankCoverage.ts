@@ -17,9 +17,35 @@ const LIMITS: CoverageLimit[] = [
   {
     bank: /\b(kbc|cbc)\b/i,
     missing: 'Credit Card',
-    note: 'KBC, KBC Brussels and CBC don’t share credit card accounts through open banking, so cards can’t be synced. Add the card as a Crystal account and enter or import its transactions.',
+    note: 'KBC, KBC Brussels and CBC don’t share credit card accounts through open banking, so cards can’t be synced. Add the card as a Crystal account and enter or import its transactions. Tip: when connecting or renewing, choose personal or business on KBC’s page before switching to the app — KBC only allows one active consent per login at a time.',
+  },
+  {
+    bank: /\brevolut\b/i,
+    missing: 'Credit Card',
+    note: 'Revolut credit cards only appear when you complete the bank consent inside the Revolut mobile app (they are hidden in the web consent flow).',
   },
 ];
+
+const BALANCE_TYPE_LABELS: Record<string, string> = {
+  CLBD: 'Closing booked',
+  closingBooked: 'Closing booked',
+  ITBD: 'Interim booked',
+  interimBooked: 'Interim booked',
+  XPCD: 'Expected',
+  expected: 'Expected',
+  ITAV: 'Interim available',
+  interimAvailable: 'Interim available',
+  FWAV: 'Forward available',
+  forwardAvailable: 'Forward available',
+  OPBD: 'Opening booked',
+  openingBooked: 'Opening booked',
+};
+
+/** Human-readable label for an ISO 20022 balance type code. */
+export function balanceTypeLabel(type: string | undefined): string | undefined {
+  if (!type) return undefined;
+  return BALANCE_TYPE_LABELS[type] ?? type;
+}
 
 /** A note for the connection card when a product the bank is known not to share is absent from its accounts. */
 export function getBankCoverageNote(bankName: string | undefined, accounts: Pick<EnableBankingAccount, 'cashAccountType'>[]): string | null {

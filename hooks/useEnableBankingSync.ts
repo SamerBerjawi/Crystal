@@ -29,7 +29,7 @@ import {
   matchExistingProviderAccount,
   normalizeSessionAccounts,
   matchKnownBrand,
-  resolveEnableBankingBalance,
+  resolveEnableBankingBalances,
 } from '../utils/enableBankingMapper';
 import { normalizeMerchantKey } from '../utils/brandfetch';
 import { matchSyncedTransactions } from '../utils/syncMatcher';
@@ -221,6 +221,7 @@ export function useEnableBankingSync({
           authMethod: baseConnection.authMethod,
           credentials: baseConnection.authMethod ? payload.credentials : undefined,
           maximumConsentValidity: baseConnection.maximumConsentValidity,
+          language: (typeof navigator !== 'undefined' && navigator.language ? navigator.language.slice(0, 2).toLowerCase() : undefined),
           state: connectionId,
         }),
       });
@@ -249,8 +250,16 @@ export function useEnableBankingSync({
     const balanceFailedNames: string[] = [];
     try {
       setEnableBankingConnections(prev => prev.map(conn => conn.id === connectionId ? { ...conn, lastError: undefined } : conn));
-      const session = await fetchWithAuth('/api/enable-banking/session/fetch', { method: 'POST', body: JSON.stringify({ sessionId: connection.sessionId, applicationId: connection.applicationId, requiredPsuHeaders: connection.requiredPsuHeaders }), }).then(res => res.json());
-      const accountsFromSession: any[] = normalizeSessionAccounts(session);
+      // Reuse known session account UIDs when `/sessions/{id}` was fetched within the last 24h to save an upstream bank call.
+      const sessionAgeMs = connection.lastSessionFetchAt ? Date.now() - Date.parse(connection.lastSessionFetchAt) : Number.POSITIVE_INFINITY;
+      const shouldFetchSession = !connection.accounts?.length || !connection.sessionExpiresAt || !Number.isFinite(sessionAgeMs) || sessionAgeMs > 24 * 60 * 60 * 1000;
+      const session = shouldFetchSession
+        ? await fetchWithAuth('/api/enable-banking/session/fetch', { method: 'POST', body: JSON.stringify({ sessionId: connection.sessionId, applicationId: connection.applicationId, requiredPsuHeaders: connection.requiredPsuHeaders }), }).then(res => res.json())
+        : null;
+      const lastSessionFetchAt = shouldFetchSession ? syncTimestamp : connection.lastSessionFetchAt;
+      const accountsFromSession: any[] = shouldFetchSession
+        ? normalizeSessionAccounts(session)
+        : connection.accounts.map(a => ({ uid: a.id, currency: a.currency, name: a.name, cash_account_type: a.cashAccountType, identification_hash: a.identificationHash, account_id: a.accountNumber ? { iban: a.accountNumber } : undefined }));
       const updatedAccounts: EnableBankingAccount[] = [];
       const importedTransactions: Transaction[] = [];
       const shouldSyncTransactions = (syncOptions?.transactionMode || 'full') !== 'none';
@@ -318,7 +327,7 @@ export function useEnableBankingSync({
         const { account, providerAccountId, details, balances } = prefetched;
         const identifiers = extractProviderAccountIdentifiers(account, details);
         const balanceError: string | undefined = balances?.balanceError;
-        const resolvedBalance = balanceError ? { amount: 0, currency: undefined, balanceType: undefined } : resolveEnableBankingBalance(balances);
+        const resolvedBalance = balanceError ? { amount: 0, currency: undefined, balanceType: undefined, bookedBalance: undefined, availableBalance: undefined, balanceUpdatedAt: undefined } : resolveEnableBankingBalances(balances);
         const reportedCurrency = account?.currency || details?.currency || resolvedBalance.currency;
         const existingLinkedAccount = matchExistingProviderAccount(connection.accounts || [], identifiers, {
           exclude: claimedProviderAccountIds,
@@ -346,14 +355,20 @@ export function useEnableBankingSync({
           bankName: connection.selectedBank || 'Enable Banking',
           currency,
           balance: balanceError ? existingLinkedAccount?.balance ?? 0 : resolvedBalance.amount,
+          balanceType: balanceError ? existingLinkedAccount?.balanceType : resolvedBalance.balanceType,
+          bookedBalance: balanceError ? existingLinkedAccount?.bookedBalance : resolvedBalance.bookedBalance,
+          availableBalance: balanceError ? existingLinkedAccount?.availableBalance : resolvedBalance.availableBalance,
+          balanceUpdatedAt: balanceError ? existingLinkedAccount?.balanceUpdatedAt : resolvedBalance.balanceUpdatedAt,
           linkedAccountId,
           syncStartDate: existingLinkedAccount?.syncStartDate,
+          syncPending: existingLinkedAccount?.syncPending,
           deletedTransactionIds: existingLinkedAccount?.deletedTransactionIds,
           lastSyncedAt: existingLinkedAccount?.lastSyncedAt,
         });
 
-        // Every booked balance report is recorded; whether it changes the balance is decided per account (applyBankBalance).
-        if (linkedAccountId && ['CLBD', 'closingBooked', 'ITBD', 'interimBooked'].includes(resolvedBalance.balanceType ?? '')) {
+        // Record every valid balance report resolved by priority (CLBD/ITBD preferred, falling back to XPCD/ITAV/FWAV/OPBD so banks like Revolut stay in sync with the Connections page).
+        // Whether it updates the account's balance is decided per account (applyBankBalance).
+        if (linkedAccountId && !balanceError && resolvedBalance.balanceType) {
           linkedAccountBalanceUpdates.set(linkedAccountId, {
             amount: resolvedBalance.amount,
             currency,
@@ -375,7 +390,25 @@ export function useEnableBankingSync({
           accountSyncStartDate: existingLinkedAccount?.syncStartDate,
           accountLastSyncedAt: existingLinkedAccount?.lastSyncedAt,
         });
-        const strategy = syncOptions?.transactionMode === 'incremental' ? 'default' : 'longest';
+        // Only use `strategy=longest` when importing >90 days of history (it issues extra bank calls and ignores `date_to`).
+        // If `strategy=default` fails with WRONG_TRANSACTIONS_PERIOD, retry once with `strategy=longest`.
+        const daysBack = dateFrom ? (Date.now() - Date.parse(dateFrom)) / 86_400_000 : 0;
+        let strategy: 'default' | 'longest' = syncOptions?.transactionMode !== 'incremental' && daysBack > 90 ? 'longest' : 'default';
+        const includePending = Boolean(syncOptions?.includePending ?? existingLinkedAccount?.syncPending);
+
+        const fetchBookedPage = (pageContinuationKey?: string, activeStrategy: 'default' | 'longest' = strategy) =>
+          fetchWithAuth(`/api/enable-banking/accounts/${encodeURIComponent(providerAccountId)}/transactions`, {
+            method: 'POST',
+            body: JSON.stringify({
+              applicationId: connection.applicationId,
+              sessionId: connection.sessionId,
+              requiredPsuHeaders: connection.requiredPsuHeaders,
+              dateFrom,
+              continuationKey: pageContinuationKey,
+              strategy: activeStrategy,
+              transactionStatus: 'BOOK',
+            }),
+          }).then(res => res.json());
 
         let continuationKey: string | undefined;
         const seenPageKeys = new Set<string>();
@@ -383,17 +416,18 @@ export function useEnableBankingSync({
         let accountError: string | undefined;
         try {
         for (let page = 0; page < 100; page += 1) {
-          const txResponse = await fetchWithAuth(`/api/enable-banking/accounts/${encodeURIComponent(providerAccountId)}/transactions`, {
-            method: 'POST',
-            body: JSON.stringify({
-              applicationId: connection.applicationId,
-              sessionId: connection.sessionId,
-              requiredPsuHeaders: connection.requiredPsuHeaders,
-              dateFrom,
-              continuationKey,
-              strategy,
-            }),
-          }).then(res => res.json());
+          let txResponse: any;
+          try {
+            txResponse = await fetchBookedPage(continuationKey, strategy);
+          } catch (pageErr) {
+            const parsedPageErr = parseApiError(pageErr, '');
+            if (page === 0 && strategy === 'default' && parsedPageErr.errorCode === 'WRONG_TRANSACTIONS_PERIOD') {
+              strategy = 'longest';
+              txResponse = await fetchBookedPage(undefined, 'longest');
+            } else {
+              throw pageErr;
+            }
+          }
 
           const bookedTransactions = txResponse?.transactions?.booked ?? txResponse?.booked ?? (Array.isArray(txResponse?.transactions) ? txResponse.transactions : []);
           bookedTransactions.forEach((providerTx: any) => {
@@ -420,6 +454,44 @@ export function useEnableBankingSync({
           if (!nextContinuationKey || seenPageKeys.has(nextContinuationKey)) { pageCapReached = false; break; }
           seenPageKeys.add(nextContinuationKey);
           continuationKey = nextContinuationKey;
+        }
+
+        // Opt-in pending (`PDNG`) authorizations: best-effort so banks without PDNG support never fail the account sync.
+        if (includePending) {
+          try {
+            const pendingResponse = await fetchWithAuth(`/api/enable-banking/accounts/${encodeURIComponent(providerAccountId)}/transactions`, {
+              method: 'POST',
+              body: JSON.stringify({
+                applicationId: connection.applicationId,
+                sessionId: connection.sessionId,
+                requiredPsuHeaders: connection.requiredPsuHeaders,
+                transactionStatus: 'PDNG',
+                strategy: 'default',
+              }),
+            }).then(res => res.json());
+            const pendingTransactions = pendingResponse?.transactions?.pending ?? pendingResponse?.pending ?? (Array.isArray(pendingResponse?.transactions) ? pendingResponse.transactions : []);
+            pendingTransactions.forEach((providerTx: any) => {
+              const mappedTx = mapEnableBankingTransaction({ ...providerTx, status: providerTx?.status || 'PDNG' }, {
+                linkedAccountId,
+                providerAccountId,
+                currency,
+                connectionId,
+                accountDisplayName: accountName,
+                ownerName: details?.owner_name || details?.ownerName || account?.owner_name,
+                userIdentities,
+                existingMerchantNames,
+                linkedIbanToAccountName,
+                ownAccountNumbers: identifiers.accountNumber ? [identifiers.accountNumber] : [],
+              });
+              if (mappedTx) {
+                const legacyId = getLegacyEnableBankingTransactionId(providerTx, connectionId, providerAccountId);
+                const legacyExisting = legacyId ? existingTxById.get(legacyId) : undefined;
+                importedTransactions.push({ ...(legacyExisting ? { ...mappedTx, id: legacyExisting.id, sureId: legacyExisting.sureId ?? mappedTx.sureId } : mappedTx), isPending: true });
+              }
+            });
+          } catch (pendingErr) {
+            if (isConnectionWideError(pendingErr)) throw pendingErr;
+          }
         }
         } catch (error) {
           if (isConnectionWideError(error)) throw error;
@@ -517,6 +589,7 @@ export function useEnableBankingSync({
         ...conn,
         status: 'ready',
         sessionExpiresAt: session?.access?.valid_until || conn.sessionExpiresAt,
+        lastSessionFetchAt,
         accounts: updatedAccounts.map(account => ({
           ...account,
           deletedTransactionIds: matchExistingProviderAccount(conn.accounts || [], {
@@ -629,7 +702,7 @@ export function useEnableBankingSync({
     if (!finalLinkedAccountId) return;
     setEnableBankingConnections(prev => prev.map(conn => {
       if (conn.id !== connectionId) return conn;
-      return { ...conn, accounts: conn.accounts.map(a => a.id === providerAccountId ? { ...a, linkedAccountId: finalLinkedAccountId, syncStartDate: payload.syncStartDate } : a) };
+      return { ...conn, accounts: conn.accounts.map(a => a.id === providerAccountId ? { ...a, linkedAccountId: finalLinkedAccountId, syncStartDate: payload.syncStartDate, syncPending: payload.syncPending } : a) };
     }));
   }, [enableBankingConnections, handleSaveAccount, setEnableBankingConnections]);
 

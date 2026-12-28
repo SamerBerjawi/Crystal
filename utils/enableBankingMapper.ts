@@ -273,11 +273,44 @@ export function guessBrandDomain(name: string): string | null {
   return `${cleanName}.com`;
 }
 
+export interface ResolvedEnableBankingBalances {
+  amount: number;
+  currency: string | undefined;
+  balanceType: string | undefined;
+  bookedBalance?: number;
+  availableBalance?: number;
+  balanceUpdatedAt?: string;
+}
+
+const BOOKED_BALANCE_TYPES = new Set(['CLBD', 'closingBooked', 'ITBD', 'interimBooked']);
+const AVAILABLE_BALANCE_TYPES = new Set(['ITAV', 'interimAvailable', 'XPCD', 'expected', 'FWAV', 'forwardAvailable']);
+
+const parseBalanceEntry = (entry: any): { amount: number; currency?: string; balanceType?: string; updatedAt?: string } | undefined => {
+  const amountRaw = entry?.balance_amount?.amount
+    ?? entry?.balanceAmount?.amount
+    ?? entry?.amount?.amount
+    ?? entry?.amount;
+  const parsedAmount = Number(amountRaw);
+  const hasValidAmount = amountRaw != null && String(amountRaw).trim() !== '' && Number.isFinite(parsedAmount);
+  if (!hasValidAmount) return undefined;
+  const balanceType = String(entry?.balance_type || entry?.balanceType || '').trim() || undefined;
+  const currency = entry?.balance_amount?.currency
+    ?? entry?.balanceAmount?.currency
+    ?? entry?.amount?.currency;
+  const updatedAtRaw = entry?.last_change_date_time ?? entry?.lastChangeDateTime ?? entry?.reference_date ?? entry?.referenceDate;
+  const updatedAt = typeof updatedAtRaw === 'string' && updatedAtRaw.trim() ? updatedAtRaw.trim() : undefined;
+  return {
+    amount: parsedAmount,
+    currency: typeof currency === 'string' ? currency : undefined,
+    balanceType,
+    updatedAt,
+  };
+};
+
 /**
- * Resolves account balance from an Enable Banking `/accounts/{id}/balances` response.
- * Supports both ISO 20022 4-letter codes (`CLBD`, `XPCD`, `ITAV`, `ITBD`, `OPBD`) and camelCase equivalents.
+ * Resolves primary plus booked/available balances and bank timestamp from an Enable Banking `/accounts/{id}/balances` response.
  */
-export function resolveEnableBankingBalance(balances: any): { amount: number; currency: string | undefined; balanceType: string | undefined } {
+export function resolveEnableBankingBalances(balances: any): ResolvedEnableBankingBalances {
   const balanceEntries: any[] = Array.isArray(balances)
     ? balances
     : balances?.balances || balances?.account?.balances || [];
@@ -285,8 +318,15 @@ export function resolveEnableBankingBalance(balances: any): { amount: number; cu
     return { amount: 0, currency: undefined, balanceType: undefined };
   }
 
-  const getType = (entry: any): string => String(entry?.balance_type || entry?.balanceType || '').trim();
+  const parsedEntries = balanceEntries
+    .map(entry => ({ entry, parsed: parseBalanceEntry(entry) }))
+    .filter((item): item is { entry: any; parsed: NonNullable<ReturnType<typeof parseBalanceEntry>> } => Boolean(item.parsed));
 
+  if (parsedEntries.length === 0) {
+    return { amount: 0, currency: undefined, balanceType: undefined };
+  }
+
+  const getType = (entry: any): string => String(entry?.balance_type || entry?.balanceType || '').trim();
   const priorityOrder = [
     ['CLBD', 'closingBooked'],
     ['ITBD', 'interimBooked'],
@@ -296,28 +336,36 @@ export function resolveEnableBankingBalance(balances: any): { amount: number; cu
     ['OPBD', 'openingBooked'],
   ];
 
-  let prioritizedBalance: any = undefined;
+  let primary: NonNullable<ReturnType<typeof parseBalanceEntry>> | undefined;
   for (const group of priorityOrder) {
-    prioritizedBalance = balanceEntries.find(entry => group.includes(getType(entry)));
-    if (prioritizedBalance) break;
+    const match = parsedEntries.find(item => group.includes(getType(item.entry)));
+    if (match) { primary = match.parsed; break; }
   }
-  if (!prioritizedBalance) {
-    prioritizedBalance = balanceEntries[0];
-  }
+  if (!primary) primary = parsedEntries[0].parsed;
 
-  const amountRaw = prioritizedBalance?.balance_amount?.amount
-    ?? prioritizedBalance?.balanceAmount?.amount
-    ?? prioritizedBalance?.amount?.amount
-    ?? prioritizedBalance?.amount;
-  const parsedAmount = Number(amountRaw);
-  const currency = prioritizedBalance?.balance_amount?.currency
-    ?? prioritizedBalance?.balanceAmount?.currency
-    ?? prioritizedBalance?.amount?.currency;
+  const booked = parsedEntries.find(item => item.parsed.balanceType && BOOKED_BALANCE_TYPES.has(item.parsed.balanceType))?.parsed;
+  const available = parsedEntries.find(item => item.parsed.balanceType && AVAILABLE_BALANCE_TYPES.has(item.parsed.balanceType))?.parsed;
 
   return {
-    amount: Number.isFinite(parsedAmount) ? parsedAmount : 0,
-    currency: typeof currency === 'string' ? currency : undefined,
-    balanceType: amountRaw != null && String(amountRaw).trim() && Number.isFinite(parsedAmount) ? getType(prioritizedBalance) || undefined : undefined,
+    amount: primary.amount,
+    currency: primary.currency,
+    balanceType: primary.balanceType,
+    ...(booked ? { bookedBalance: booked.amount } : {}),
+    ...(available ? { availableBalance: available.amount } : {}),
+    ...(primary.updatedAt || booked?.updatedAt || available?.updatedAt ? { balanceUpdatedAt: primary.updatedAt || booked?.updatedAt || available?.updatedAt } : {}),
+  };
+}
+
+/**
+ * Resolves account balance from an Enable Banking `/accounts/{id}/balances` response.
+ * Supports both ISO 20022 4-letter codes (`CLBD`, `XPCD`, `ITAV`, `ITBD`, `OPBD`) and camelCase equivalents.
+ */
+export function resolveEnableBankingBalance(balances: any): { amount: number; currency: string | undefined; balanceType: string | undefined } {
+  const resolved = resolveEnableBankingBalances(balances);
+  return {
+    amount: resolved.amount,
+    currency: resolved.currency,
+    balanceType: resolved.balanceType,
   };
 }
 
@@ -498,6 +546,34 @@ export function formatMerchantCasing(text: string): string {
  * Extracts merchant name (and optional city) from European bank POS/SEPA structured sentence templates
  * (e.g., KBC/BNP/ING "Betaling met bankkaart bij BAKKERIJ JANSSENS te GENT", "Paiement par carte chez ...").
  */
+/**
+ * Extracts and verifies a Belgian structured payment communication (OGM/VCS: `+++123/4567/89012+++`
+ * or `***123/4567/89012***` with valid mod-97 check digits) or an ISO 11649 `RF` reference.
+ */
+export function extractStructuredReference(...candidates: (string | undefined)[]): string | undefined {
+  for (const raw of candidates) {
+    if (!raw || typeof raw !== 'string') continue;
+    const ogmMatch = raw.match(/(?:\+{3}|\*{3}|^|\s)(\d{3})\/(\d{4})\/(\d{5})(?:\+{3}|\*{3}|$|\s)/);
+    if (ogmMatch) {
+      const digits = `${ogmMatch[1]}${ogmMatch[2]}${ogmMatch[3]}`;
+      const base = Number(digits.slice(0, 10));
+      const check = Number(digits.slice(10, 12));
+      const expected = base % 97 || 97;
+      if (check === expected) return `+++${ogmMatch[1]}/${ogmMatch[2]}/${ogmMatch[3]}+++`;
+    }
+    const bareOgm = raw.trim().replace(/\s+/g, '');
+    if (/^\d{12}$/.test(bareOgm)) {
+      const base = Number(bareOgm.slice(0, 10));
+      const check = Number(bareOgm.slice(10, 12));
+      const expected = base % 97 || 97;
+      if (check === expected) return `+++${bareOgm.slice(0, 3)}/${bareOgm.slice(3, 7)}/${bareOgm.slice(7, 12)}+++`;
+    }
+    const rfMatch = raw.match(/\b(RF\d{2}[A-Z0-9]{1,21})\b/i);
+    if (rfMatch) return rfMatch[1].toUpperCase();
+  }
+  return undefined;
+}
+
 export function parseEuropeanBankRemittance(text?: string): { merchant?: string; city?: string } {
   if (!text || typeof text !== 'string') return {};
   const singleLine = text.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
@@ -753,7 +829,13 @@ export function resolveEnableBankingTransactionDate(providerTx: any, todayOverri
     .filter(Boolean)
     .join(' ');
 
-  if (combinedText) {
+  // Only scan remittance text for an embedded purchase date on card/POS/ATM transactions,
+  // and never pick the start date of a billing period range (e.g. bank fees "01/12/2026 - 31/12/2026").
+  const isCardOrPosText = /\b(bankkaart|debetkaart|kredietkaart|kaart|kartenzahlung|carte|card|pos|bancontact|maestro|mastercard|visa|apple pay|google pay|atm|geldausgabe|geldautomaat|retrait|opname|aankoop|betaling met|paiement par|achat par)\b/i.test(combinedText);
+  const dateToken = '(?:\\d{2}[/.-]\\d{2}[/.-](?:20\\d{2}|2[0-9])|20\\d{2}[-/.]\\d{2}[-/.]\\d{2})';
+  const hasDateRange = new RegExp(`${dateToken}\\s*(?:[-–—]|to|tot|t/m|au|jusqu['’]au|bis)\\s*${dateToken}`, 'i').test(combinedText);
+
+  if (combinedText && isCardOrPosText && !hasDateRange) {
     const checkExtracted = (extractedStr: string): string | undefined => {
       if (extractedStr <= maxAllowedDateStr) {
         try {
@@ -838,12 +920,10 @@ export function mapEnableBankingTransaction(
   if (amountRaw === undefined || amountRaw === null || !linkedAccountId) return null;
 
   const creditDebit = providerTx?.credit_debit_indicator || providerTx?.creditDebitIndicator;
-  const isCredit = creditDebit === 'CRDT' || (typeof amountRaw === 'string' && !amountRaw.startsWith('-') && creditDebit !== 'DBIT');
-  const signedAmount = Math.abs(Number(amountRaw)) * (isCredit ? 1 : -1);
-  const rawSignedAmount = (signedAmount === Math.abs(Number(amountRaw)) && typeof amountRaw === 'string' && amountRaw.startsWith('-'))
-    ? Number(amountRaw)
-    : signedAmount;
-  const finalAmount = safeRound(rawSignedAmount, currency === 'BTC' ? 8 : 2);
+  const numericAmount = Number(amountRaw);
+  const isCredit = creditDebit === 'CRDT' || (creditDebit !== 'DBIT' && Number.isFinite(numericAmount) && numericAmount >= 0);
+  const signedAmount = Math.abs(numericAmount) * (isCredit ? 1 : -1);
+  const finalAmount = safeRound(signedAmount, currency === 'BTC' ? 8 : 2);
 
   if (Number.isNaN(finalAmount)) return null;
 
@@ -1090,15 +1170,30 @@ export function mapEnableBankingTransaction(
     providerTx?.card_acceptor?.address?.country,
   );
 
-  // Extract foreign exchange details into notes if present
+  // Extract foreign exchange details into structured fields and notes if present
   const fx = Array.isArray(providerTx?.exchange_rate) ? providerTx.exchange_rate[0] : (providerTx?.exchange_rate || providerTx?.exchangeRate);
-  const instructedAmount = fx?.instructed_amount?.amount ?? fx?.instructedAmount?.amount ?? providerTx?.instructed_amount?.amount;
+  const instructedAmountRaw = fx?.instructed_amount?.amount ?? fx?.instructedAmount?.amount ?? providerTx?.instructed_amount?.amount;
+  const instructedAmount = instructedAmountRaw != null ? Number(instructedAmountRaw) : undefined;
   const instructedCurrency = fx?.instructed_amount?.currency ?? fx?.instructedAmount?.currency ?? fx?.unit_currency ?? providerTx?.instructed_amount?.currency;
-  const exchangeRateVal = fx?.exchange_rate ?? fx?.exchangeRate;
+  const exchangeRateRaw = fx?.exchange_rate ?? fx?.exchangeRate;
+  const exchangeRateVal = exchangeRateRaw != null ? Number(exchangeRateRaw) : undefined;
+  const hasStructuredFx = Boolean(
+    instructedCurrency &&
+    typeof instructedCurrency === 'string' &&
+    instructedCurrency.toUpperCase() !== currency.toUpperCase() &&
+    instructedAmount !== undefined &&
+    Number.isFinite(instructedAmount)
+  );
   let notes: string | undefined;
-  if (instructedAmount && instructedCurrency && instructedCurrency !== currency) {
-    notes = `Original amount: ${instructedAmount} ${instructedCurrency}${exchangeRateVal ? ` (rate: ${exchangeRateVal})` : ''}`;
+  if (hasStructuredFx) {
+    notes = `Original amount: ${instructedAmountRaw} ${instructedCurrency}${exchangeRateVal != null && Number.isFinite(exchangeRateVal) ? ` (rate: ${exchangeRateRaw})` : ''}`;
   }
+
+  // Verified Belgian structured communication (OGM/VCS: `+++123/4567/89012+++`) or ISO 11649 reference (`RF...`).
+  const structuredReference = extractStructuredReference(
+    pickFirstText(providerTx?.reference_number, providerTx?.referenceNumber),
+    desc,
+  );
 
   // The note the account holder wrote at their bank (`note` in the API) is kept alongside any FX details.
   const psuNote = pickFirstText(providerTx?.note);
@@ -1148,6 +1243,12 @@ export function mapEnableBankingTransaction(
     ...(city ? { city } : {}),
     ...(country ? { country } : {}),
     ...(notes ? { notes } : {}),
+    ...(hasStructuredFx ? {
+      originalAmount: safeRound(Math.abs(instructedAmount!), instructedCurrency!.toUpperCase() === 'BTC' ? 8 : 2),
+      originalCurrency: instructedCurrency!.toUpperCase() as Currency,
+      ...(exchangeRateVal != null && Number.isFinite(exchangeRateVal) ? { exchangeRate: exchangeRateVal } : {}),
+    } : {}),
+    ...(structuredReference ? { structuredReference } : {}),
   };
 }
 

@@ -128,12 +128,16 @@ export function matchSyncedTransactions(
   return { created, updates: [...updates.values()], suppressed, suggestions };
 }
 
-/** The booked row taking over its pending twin: what you set on the pending row (locked category/merchant, notes, tags) carries over. */
+/** The booked row taking over its pending twin: what you set on the pending row (locked merchant/description/category/date/amount, notes, tags) carries over. */
 export const replacePendingWith = (booked: Transaction, pending: Transaction): Transaction => ({
   ...booked,
   settlesPendingId: undefined,
   ...(pending.lockedFields?.includes('category') ? { category: pending.category } : {}),
   ...(pending.lockedFields?.includes('merchant') ? { merchant: pending.merchant } : {}),
+  ...(pending.lockedFields?.includes('description') ? { description: pending.description } : {}),
+  ...(pending.lockedFields?.includes('date') ? { date: pending.date } : {}),
+  ...(pending.lockedFields?.includes('amount') ? { amount: pending.amount } : {}),
+  ...(pending.lockedFields?.length ? { lockedFields: pending.lockedFields } : {}),
   ...(pending.notes && !booked.notes ? { notes: pending.notes } : {}),
   ...(pending.tagIds?.length && !booked.tagIds?.length ? { tagIds: pending.tagIds } : {}),
 });
