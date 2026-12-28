@@ -1,4 +1,5 @@
 import type { Account, Currency, Transaction } from '../types';
+import { safeAdd } from '../utils';
 import { collectSplitParentIds, effectiveBalanceEffect, isRestatedForBalance, roundForCurrency } from './balanceEngine';
 
 /*
@@ -33,10 +34,10 @@ export function applyBankBalance(
   let futureOffset = 0;
   for (const tx of transactions) {
     if (tx.accountId !== account.id || isRestatedForBalance(tx, splitParents)) continue;
-    if (tx.date.slice(0, 10) > options.todayIso) futureOffset += effectiveBalanceEffect(tx, account);
+    if (tx.date.slice(0, 10) > options.todayIso) futureOffset = safeAdd(futureOffset, effectiveBalanceEffect(tx, account));
   }
   return {
-    account: { ...observed, balance: roundForCurrency(report.amount + futureOffset, account.currency), balanceLastSyncedAt: report.observedAt },
+    account: { ...observed, balance: roundForCurrency(safeAdd(report.amount, futureOffset), account.currency), balanceLastSyncedAt: report.observedAt },
     outcome: 'updated',
   };
 }

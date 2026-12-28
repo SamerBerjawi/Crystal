@@ -15,6 +15,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { useAccountsContext, usePreferencesSelector, useTransactionsContext } from '../contexts/DomainProviders';
 import { useCategoryContext, useScheduleContext, useTagsContext } from '../contexts/FinancialDataContext';
 import EnableBankingSyncModal from '../components/EnableBankingSyncModal';
+import MealVoucherTopUpModal from '../components/MealVoucherTopUpModal';
+import { isMealVoucherAccount } from '../utils/accountsModel';
 import { toast } from 'sonner';
 import PageSkeleton from '../components/PageSkeleton';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
@@ -93,6 +95,7 @@ const AccountDetail: React.FC<{
     const [isAdjustModalOpen, setAdjustModalOpen] = useState(false);
     const [isValuationModalOpen, setValuationModalOpen] = useState(false);
     const [isCloseModalOpen, setCloseModalOpen] = useState(false);
+    const [isVoucherTopUpOpen, setVoucherTopUpOpen] = useState(false);
     const [isEditAccountModalOpen, setEditAccountModalOpen] = useState(false);
     const [isDeletingAccount, setIsDeletingAccount] = useState(false);
     const [syncPrompt, setSyncPrompt] = useState<{
@@ -481,6 +484,17 @@ const AccountDetail: React.FC<{
                 isDestructive
             />
 
+            <MealVoucherTopUpModal
+                isOpen={isVoucherTopUpOpen}
+                account={account}
+                incomeCategories={incomeCategories}
+                onClose={() => setVoucherTopUpOpen(false)}
+                onConfirm={(tx, savedConfig) => {
+                    saveTransaction([tx], [], { skipRules: true });
+                    if (savedConfig) saveAccount({ ...account, mealVoucherConfig: savedConfig });
+                }}
+            />
+
             <Suspense fallback={<PageSkeleton variant="detail" />}>
                 <AccountPanels
                     account={account}
@@ -492,6 +506,7 @@ const AccountDetail: React.FC<{
                     showBalanceAdjustments={showBalanceAdjustments}
                     onTransactionClick={handleTransactionClick}
                     onAddTransaction={() => handleOpenTransactionModal()}
+                    onTopUpMealVoucher={isMealVoucherAccount(account) && account.status !== 'closed' ? () => setVoucherTopUpOpen(true) : undefined}
                     onAddTransfer={account.status !== 'closed' ? prefill => { setEditingTransaction(null); setInitialModalState(prefill ? { type: 'transfer', from: prefill.from, to: prefill.to, details: { amount: String(prefill.amount), date: prefill.date } } : { type: 'transfer', from: account.id }); setTransactionModalOpen(true); } : undefined}
                     reviewCount={reviewCount}
                     onOpenLedger={onNavigateToTransactions ? () => { setViewingAccountId(null); onNavigateToTransactions({ accountId: account.id }); } : undefined}

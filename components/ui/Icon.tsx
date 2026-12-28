@@ -1,5 +1,11 @@
-import React from 'react';
+import React, { useEffect, useSyncExternalStore } from 'react';
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react';
+import {
+  loadHugeiconShard,
+  lookupDynamicHugeicon,
+  shardForIconName,
+  subscribeToHugeiconShard,
+} from '../../utils/hugeiconsCatalog';
 import { FireIcon, FlameIcon } from '@hugeicons/core-free-icons';
 import {
   Add01Icon,
@@ -1473,6 +1479,110 @@ export interface IconProps extends Omit<React.SVGProps<SVGSVGElement>, 'color' |
   style?: React.CSSProperties;
 }
 
+const toPascalCase = (value: string): string =>
+  value.replace(/Icon$/i, '').replace(/(^[a-z]|[_\-\s]+([a-z0-9]))/gi, (_, p1, p2) => (p2 || p1).toUpperCase());
+
+const resolveStaticIcon = (name: string): { icon?: IconSvgElement; lookupName: string } => {
+  const cleanName = name.trim();
+  const normalizedName = cleanName.replace(/Icon$/i, '');
+  const pascalName = toPascalCase(normalizedName);
+
+  const resolvedKey =
+    ICON_NAME_MAP[cleanName] ||
+    ICON_NAME_MAP[cleanName.toLowerCase()] ||
+    ICON_NAME_MAP[normalizedName] ||
+    ICON_NAME_MAP[normalizedName.toLowerCase()] ||
+    ICON_NAME_MAP[pascalName] ||
+    cleanName;
+
+  const resolvedPascalKey = toPascalCase(resolvedKey);
+
+  const icon =
+    ICONS[resolvedPascalKey] ||
+    ICONS[resolvedKey] ||
+    ICONS[pascalName] ||
+    ICONS[normalizedName] ||
+    ICONS[cleanName];
+
+  return { icon, lookupName: resolvedPascalKey || pascalName || cleanName };
+};
+
+/** Returns the bundled static Hugeicon element if available, without triggering a dynamic load. */
+export const getStaticIconElement = (name: string): IconSvgElement | undefined => resolveStaticIcon(name).icon;
+
+const iconLayoutClass = (className: string, size?: number | string): string => {
+  const hasWidthClass = /\b(w-\d+|w-\[.*\]|w-full|w-screen|w-auto|size-\d+|size-\[.*\])\b/.test(className);
+  const hasHeightClass = /\b(h-\d+|h-\[.*\]|h-full|h-screen|h-auto|size-\d+|size-\[.*\])\b/.test(className);
+  const defaultSizeClass = !hasWidthClass && !hasHeightClass && !size ? 'w-[1em] h-[1em]' : '';
+  return `shrink-0 block ${defaultSizeClass} ${className}`.trim();
+};
+
+interface DynamicHugeiconProps extends Omit<IconProps, 'name'> {
+  lookupName: string;
+}
+
+const DynamicHugeicon: React.FC<DynamicHugeiconProps> = ({
+  lookupName,
+  className = '',
+  size,
+  color = 'currentColor',
+  weight,
+  strokeWidth,
+  style,
+  ...props
+}) => {
+  const shard = shardForIconName(lookupName);
+  const subscribe = React.useCallback(
+    (onStoreChange: () => void) => subscribeToHugeiconShard(shard, onStoreChange),
+    [shard]
+  );
+  const getSnapshot = React.useCallback(() => {
+    const result = lookupDynamicHugeicon(lookupName);
+    return result.icon ?? result.status;
+  }, [lookupName]);
+
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  useEffect(() => {
+    if (snapshot === 'loading') {
+      void loadHugeiconShard(shard);
+    }
+  }, [shard, snapshot]);
+
+  const computedClass = iconLayoutClass(className, size);
+  const computedSize = size ?? '1em';
+
+  if (snapshot === 'loading') {
+    return (
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        width={computedSize}
+        height={computedSize}
+        fill="none"
+        className={computedClass}
+        style={style}
+        aria-hidden="true"
+        {...props}
+      />
+    );
+  }
+
+  const icon = Array.isArray(snapshot) ? (snapshot as IconSvgElement) : ICONS.SquaresFour;
+
+  return (
+    <HugeiconsIcon
+      icon={icon}
+      className={computedClass}
+      size={computedSize}
+      color={color}
+      strokeWidth={Number(strokeWidth ?? (weight === 'bold' || weight === 'fill' ? 2 : 1.5))}
+      style={style}
+      {...(props as Record<string, unknown>)}
+    />
+  );
+};
+
 export const Icon: React.FC<IconProps> = ({
   name,
   className = '',
@@ -1485,39 +1595,27 @@ export const Icon: React.FC<IconProps> = ({
 }) => {
   if (!name) return null;
 
-  // Resolve the key from the legacy map or a direct match
-  const cleanName = name.trim();
-  const normalizedName = cleanName.replace(/Icon$/i, '');
-  const pascalName = normalizedName.replace(/(^[a-z]|[_\-\s]+([a-z0-9]))/gi, (_, p1, p2) => (p2 || p1).toUpperCase());
+  const { icon, lookupName } = resolveStaticIcon(name);
 
-  const resolvedKey =
-    ICON_NAME_MAP[cleanName] ||
-    ICON_NAME_MAP[cleanName.toLowerCase()] ||
-    ICON_NAME_MAP[normalizedName] ||
-    ICON_NAME_MAP[normalizedName.toLowerCase()] ||
-    ICON_NAME_MAP[pascalName] ||
-    cleanName;
-
-  const resolvedPascalKey = resolvedKey.replace(/Icon$/i, '').replace(/(^[a-z]|[_\-\s]+([a-z0-9]))/gi, (_, p1, p2) => (p2 || p1).toUpperCase());
-
-  const icon =
-    ICONS[resolvedPascalKey] ||
-    ICONS[resolvedKey] ||
-    ICONS[pascalName] ||
-    ICONS[normalizedName] ||
-    ICONS[cleanName] ||
-    ICONS.SquaresFour;
-
-  // Standardize sizing: If no explicit width/height in className or size prop, default to inline text scaling (1em x 1em)
-  const hasWidthClass = /\b(w-\d+|w-\[.*\]|w-full|w-screen|w-auto|size-\d+|size-\[.*\])\b/.test(className);
-  const hasHeightClass = /\b(h-\d+|h-\[.*\]|h-full|h-screen|h-auto|size-\d+|size-\[.*\])\b/.test(className);
-
-  const defaultSizeClass = !hasWidthClass && !hasHeightClass && !size ? 'w-[1em] h-[1em]' : '';
+  if (!icon) {
+    return (
+      <DynamicHugeicon
+        lookupName={lookupName}
+        className={className}
+        size={size}
+        color={color}
+        weight={weight}
+        strokeWidth={strokeWidth}
+        style={style}
+        {...props}
+      />
+    );
+  }
 
   return (
     <HugeiconsIcon
       icon={icon}
-      className={`shrink-0 block ${defaultSizeClass} ${className}`.trim()}
+      className={iconLayoutClass(className, size)}
       size={size ?? '1em'}
       color={color}
       strokeWidth={Number(strokeWidth ?? (weight === 'bold' || weight === 'fill' ? 2 : 1.5))}

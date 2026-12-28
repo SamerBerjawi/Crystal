@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type { Account, Category, Transaction } from '../../types';
 import { flattenCategories, formatCurrency, getCreditCardStatementDetails, parseLocalDate, safeAdd, safeRound, toLocalISOString } from '../../utils';
 import { accountHasCard, computeAccountDisplayBalance, isMealVoucherAccount, topMerchantsThisMonth, transferSuggestion } from '../../utils/accountsModel';
+import { formatVoucherTopUpDescription } from '../../utils/mealVoucher';
 import { computeOperatingAccountMetrics, computeSavingsAccountMetrics, isSavingsInterestTransaction, plannedInterestDraft } from '../../utils/accountDetailModel';
 import { dailyBalanceHistory, isoMonth, lastMonths, monthLabel, monthlyBalanceHistory, monthlyFlows, splitByLabel, statementPeriodFor } from '../../utils/accountPagesModel';
 import { transferPartners } from '../../utils/accountLinks';
@@ -440,7 +441,10 @@ export const MealVoucherLayout: React.FC<AccountPanelProps> = props => {
       onOpenAccount={props.onOpenAccount}
       onOpenGoals={props.onOpenGoals}
       mainAction={addAction(props)}
-      actions={commonActions(props)}
+      actions={[
+        ...(props.onTopUpMealVoucher ? [{ id: 'top-up', label: 'Top up', icon: 'add-circle', onPress: props.onTopUpMealVoucher }] : []),
+        ...commonActions(props),
+      ]}
       onBack={props.onBack}
       tabs={[
         {
@@ -456,7 +460,10 @@ export const MealVoucherLayout: React.FC<AccountPanelProps> = props => {
           ),
         },
         activityTab(props),
-        detailsTab(bankDetails(account)),
+        detailsTab([
+          ...bankDetails(account),
+          ...(account.mealVoucherConfig ? [{ label: 'Top-up default', value: formatVoucherTopUpDescription(account.mealVoucherConfig.voucherValue, account.mealVoucherConfig.vouchersPerMonth, account.currency) }] : []),
+        ]),
       ]}
     />
   );

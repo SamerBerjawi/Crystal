@@ -10,6 +10,7 @@ import { redirectNotAllowedMessage, resolveRedirectUrl, sanitizeCallbackUrl } fr
 import { deleteCredentials, loadCredentials, loadSavedRedirectUrl, saveCredentials, saveRedirectUrl, stripKeyFromConnection } from './ebCredentials';
 import { createRateLimiter } from './rateLimit';
 import { redactSecrets } from './logRedaction';
+import { isConsentRevokedEvent, verifyEnableBankingWebhookJwt } from './ebWebhook';
 
 const ENABLE_BANKING_API = process.env.ENABLE_BANKING_API || 'https://api.enablebanking.com';
 const MAX_EB_RESPONSE_BYTES = 5 * 1024 * 1024;
@@ -732,6 +733,52 @@ router.delete('/pending/:connectionId', authenticateToken, async (req: AuthReque
   } catch (error: any) {
     console.error('Failed to remove pending Enable Banking connection', error);
     res.status(500).json({ message: 'Unable to remove pending connection' });
+  }
+});
+
+router.post('/webhook', async (req, res) => {
+  try {
+    const { payload: tokenPayload } = await verifyEnableBankingWebhookJwt(req.headers.authorization);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+    const sessionId = typeof body.session_id === 'string' ? body.session_id : (typeof tokenPayload.session_id === 'string' ? tokenPayload.session_id : undefined);
+    if (sessionId && isConsentRevokedEvent(body)) {
+      // Mark matching connections as requiring reconnection without overwriting unrelated user data slices.
+      await db.query(
+        `UPDATE financial_data
+         SET data = jsonb_set(
+           data,
+           '{enableBankingConnections}',
+           COALESCE(
+             (SELECT jsonb_agg(
+                CASE
+                  WHEN conn->>'sessionId' = $1
+                  THEN jsonb_set(
+                    jsonb_set(conn, '{status}', '"requires_update"'::jsonb, true),
+                    '{lastError}',
+                    '"The bank reported that this connection expired or was revoked. Reconnect to continue."'::jsonb,
+                    true
+                  )
+                  ELSE conn
+                END
+              )
+              FROM jsonb_array_elements(COALESCE(data->'enableBankingConnections', '[]'::jsonb)) AS conn),
+             '[]'::jsonb
+           ),
+           true
+         )
+         WHERE jsonb_typeof(data->'enableBankingConnections') = 'array'
+           AND EXISTS (
+             SELECT 1
+             FROM jsonb_array_elements(data->'enableBankingConnections') AS conn
+             WHERE conn->>'sessionId' = $1
+           )`,
+        [sessionId],
+      );
+    }
+    res.status(204).end();
+  } catch (error: any) {
+    console.warn('Rejected Enable Banking webhook:', redactSecrets(String(error?.message || 'invalid webhook')));
+    res.status(401).json({ message: 'Invalid webhook signature' });
   }
 });
 
