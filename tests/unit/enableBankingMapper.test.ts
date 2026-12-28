@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeSyncDateFrom,
   extractProviderAccountIdentifiers,
+  extractStructuredReference,
   getLegacyEnableBankingTransactionId,
   guessBrandDomain,
   mapEnableBankingTransaction,
@@ -12,6 +13,7 @@ import {
   normalizeSessionAccounts,
   parseEuropeanBankRemittance,
   resolveEnableBankingBalance,
+  resolveEnableBankingBalances,
   stripPaymentWallet,
   suggestAccountType,
   sanitizeBankMerchant,
@@ -401,4 +403,62 @@ test('bank fees with billing periods use booking_date while card purchases keep 
     remittance_information: ['Supermarket'],
   }, mapCtx);
   assert.equal(explicitTxDate?.date, '2026-11-28');
+});
+
+test('resolveEnableBankingBalances exposes booked, available, balanceType, and bank timestamp', () => {
+  const res = resolveEnableBankingBalances({
+    balances: [
+      { balance_type: 'ITAV', balance_amount: { amount: '45.20', currency: 'EUR' }, last_change_date_time: '2026-12-28T09:15:00Z' },
+      { balance_type: 'CLBD', balance_amount: { amount: '60.00', currency: 'EUR' }, reference_date: '2026-12-27' },
+    ],
+  });
+  assert.equal(res.amount, 60);
+  assert.equal(res.balanceType, 'CLBD');
+  assert.equal(res.bookedBalance, 60);
+  assert.equal(res.availableBalance, 45.2);
+  assert.equal(res.balanceUpdatedAt, '2026-12-27');
+});
+
+test('numeric amounts without credit_debit_indicator keep their sign', () => {
+  const mapCtx = { linkedAccountId: 'acc-1', providerAccountId: 'prov-1', currency: 'EUR' as const, connectionId: 'conn-1' };
+  const credit = mapEnableBankingTransaction({
+    entry_reference: 'num-1',
+    booking_date: '2026-11-20',
+    transaction_amount: { amount: 25.5, currency: 'EUR' },
+    remittance_information: ['Refund'],
+  }, mapCtx);
+  assert.equal(credit?.amount, 25.5);
+  assert.equal(credit?.type, 'income');
+
+  const debit = mapEnableBankingTransaction({
+    entry_reference: 'num-2',
+    booking_date: '2026-11-20',
+    transaction_amount: { amount: -12.34, currency: 'EUR' },
+    remittance_information: ['Coffee'],
+  }, mapCtx);
+  assert.equal(debit?.amount, -12.34);
+  assert.equal(debit?.type, 'expense');
+});
+
+test('extractStructuredReference verifies Belgian OGM/VCS mod-97 and ISO 11649 references, and maps FX fields', () => {
+  // 1234567890 % 97 = 2 -> valid Belgian OGM is +++123/4567/89002+++
+  assert.equal(extractStructuredReference('Factuur +++123/4567/89002+++ bedankt'), '+++123/4567/89002+++');
+  assert.equal(extractStructuredReference('123456789002'), '+++123/4567/89002+++');
+  assert.equal(extractStructuredReference('Bad +++123/4567/89099+++'), undefined);
+  assert.equal(extractStructuredReference('Ref RF18539007547034'), 'RF18539007547034');
+
+  const mapCtx = { linkedAccountId: 'acc-1', providerAccountId: 'prov-1', currency: 'EUR' as const, connectionId: 'conn-1' };
+  const fxTx = mapEnableBankingTransaction({
+    entry_reference: 'fx-1',
+    booking_date: '2026-11-20',
+    transaction_amount: { amount: '9.20', currency: 'EUR' },
+    credit_debit_indicator: 'DBIT',
+    reference_number: '+++123/4567/89002+++',
+    exchange_rate: [{ instructed_amount: { amount: '10.00', currency: 'USD' }, exchange_rate: '0.92' }],
+    remittance_information: ['Cloud service'],
+  }, mapCtx);
+  assert.equal(fxTx?.structuredReference, '+++123/4567/89002+++');
+  assert.equal(fxTx?.originalAmount, 10);
+  assert.equal(fxTx?.originalCurrency, 'USD');
+  assert.equal(fxTx?.exchangeRate, 0.92);
 });

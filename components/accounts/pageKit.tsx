@@ -18,6 +18,8 @@ export interface AccountPanelProps {
   showBalanceAdjustments: boolean;
   onTransactionClick: (tx: DisplayTransaction) => void;
   onAddTransaction: () => void;
+  /** Meal voucher accounts: open the prefilled voucher top-up dialog. */
+  onTopUpMealVoucher?: () => void;
   /** AT-404: record a transfer out of this account. */
   onAddTransfer?: (prefill?: { from: string; to: string; amount: number; date: string }) => void;
   /** AT-404: this account's rows waiting in the Queue, and the way there. */
