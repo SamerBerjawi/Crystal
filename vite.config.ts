@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 import process from 'process';
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from 'vite-plugin-pwa';
+import { emitHugeiconsCatalog, getHugeiconsCatalogVersion } from './scripts/hugeiconsCatalogPlugin';
 
 /**
  * MapLibre starts its worker from a file next to its own chunk (`new URL('./maplibre-gl-worker.mjs', import.meta.url)`).
@@ -48,8 +49,12 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   const backendTarget = env.VITE_BACKEND_URL || 'http://localhost:3001';
   const shouldAnalyze = env.ANALYZE === 'true' || process.env.ANALYZE === 'true';
+  const hugeiconsCatalogVersion = getHugeiconsCatalogVersion();
 
   return {
+    define: {
+      __HUGEICONS_CATALOG_VERSION__: JSON.stringify(hugeiconsCatalogVersion),
+    },
     server: {
       port: 3000,
       host: '0.0.0.0',
@@ -78,6 +83,7 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       react(),
       emitMaplibreWorker(),
+      emitHugeiconsCatalog(),
       VitePWA({
         registerType: 'prompt',
         injectRegister: false,
@@ -94,6 +100,17 @@ export default defineConfig(({ mode }) => {
             {
               urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ url }) => url.pathname.startsWith('/assets/hugeicons/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'crystal-hugeicons-catalog',
+                expiration: {
+                  maxEntries: 64,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+              },
             },
           ],
         },
