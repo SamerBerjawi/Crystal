@@ -1,5 +1,7 @@
-import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { getMainCurrency } from '../utils';
+import { makeConverter } from '../utils/scheduleModel';
 import { invoicePaymentIds } from '../utils/invoicesModel';
 import { liveSeries } from '../utils/scheduleModel';
 import type { Transaction } from '../types';
@@ -42,7 +44,7 @@ interface ReviewContextValue {
   likelyCount: number;
   ignoredCount: number;
   clearIgnoredMatches: () => void;
-  confirmTransfer: (suggestion: Suggestion) => void;
+  confirmTransfer: (suggestion: Suggestion) => () => void;
   dismissTransfer: (suggestion: Suggestion) => void;
   confirmBill: (suggestion: SyncedBillMatchSuggestion) => () => void;
   dismissBill: (suggestion: SyncedBillMatchSuggestion) => void;
@@ -86,6 +88,11 @@ export const ReviewProvider: React.FC<{
   const ignoredReversalMatches = useMemo(() => preferences.ignoredReversalMatches ?? [], [preferences.ignoredReversalMatches]);
   const ignoredDuplicateMatches = useMemo(() => preferences.ignoredDuplicateMatches ?? [], [preferences.ignoredDuplicateMatches]);
 
+  const mainCurrency = getMainCurrency();
+  const convert = useMemo(
+    () => makeConverter(mainCurrency, preferences.conversionRates),
+    [mainCurrency, preferences.conversionRates],
+  );
   const { suggestions, confirmMatch, dismissSuggestion, confirmSelectedMatches, dismissSelectedMatches, dismissAllSuggestions } =
     useTransactionMatcher(
       transactions,
@@ -93,7 +100,8 @@ export const ReviewProvider: React.FC<{
       saveTransaction,
       config,
       ignoredTransferMatches,
-      ids => setPreferences(prev => ({ ...prev, ignoredTransferMatches: ids }))
+      ids => setPreferences(prev => ({ ...prev, ignoredTransferMatches: ids })),
+      convert,
     );
   const { billSuggestions, confirmBillMatch, dismissBillMatch, confirmSelectedBillMatches, dismissSelectedBillMatches, dismissAllBillMatches } =
     useSyncedBillMatcher(transactions, recurringTransactions, billsAndPayments, accounts, saveTransaction, saveRecurringTransaction, saveBillPayment, config, ignoredBillMatches, ids => setPreferences(prev => ({ ...prev, ignoredBillMatches: ids })), invoiceReceiptIds);
@@ -175,6 +183,21 @@ export const ReviewProvider: React.FC<{
     const ids = newlySynced.map(tx => tx.id);
     if (ids.length > 0) markReviewed(ids);
   }, [markReviewed, newlySynced]);
+
+  const autoMergedIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!config.autoMergeExactTransfers) return;
+    const exactOwnAccount = transfers.filter(
+      item => item.isExactSameDay && item.hasAccountMatch && !autoMergedIdsRef.current.has(item.id),
+    );
+    if (exactOwnAccount.length === 0) return;
+    exactOwnAccount.forEach(item => autoMergedIdsRef.current.add(item.id));
+    const undo = confirmSelectedMatches(exactOwnAccount);
+    toast.success(
+      `Auto-merged ${exactOwnAccount.length} exact ${exactOwnAccount.length === 1 ? 'transfer' : 'transfers'}`,
+      { action: { label: 'Undo', onClick: undo } },
+    );
+  }, [config.autoMergeExactTransfers, transfers, confirmSelectedMatches]);
 
   const confirmMatches = useCallback((selectedTransfers: Suggestion[], bills: SyncedBillMatchSuggestion[]) => {
     const undoTransfers = selectedTransfers.length ? confirmSelectedMatches(selectedTransfers) : undefined;

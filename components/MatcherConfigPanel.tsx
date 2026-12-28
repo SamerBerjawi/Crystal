@@ -33,12 +33,15 @@ export const MatcherConfigPanel: React.FC<MatcherConfigPanelProps> = ({
       <ScaleEnds low="Strict" high="Relaxed" />
     </div>
     <Slider label="Date can differ by" minValue={1} maxValue={7} formatOptions={DAYS} value={config.dateVarianceDays} onChange={value => onChange({ dateVarianceDays: value as number })} />
-    <Slider label="Look back" minValue={7} maxValue={90} formatOptions={DAYS} value={config.lookbackDays} onChange={value => onChange({ lookbackDays: value as number })} />
+    <Slider label="Look back" minValue={14} maxValue={365} step={15} formatOptions={DAYS} value={config.lookbackDays} onChange={value => onChange({ lookbackDays: value as number })} />
     <div>
       <Slider label="Lowest match score" minValue={30} maxValue={90} step={5} formatOptions={PERCENT} value={config.minMatchScore} onChange={value => onChange({ minMatchScore: value as number })} />
       <ScaleEnds low="Shows more" high="Very strict" />
     </div>
     <Switch isSelected={config.requireNameMatch} onChange={requireNameMatch => onChange({ requireNameMatch })}>Names must be similar too</Switch>
+    <Switch isSelected={!!config.autoMergeExactTransfers} onChange={autoMergeExactTransfers => onChange({ autoMergeExactTransfers })}>
+      Auto-merge exact same-day own-account transfers
+    </Switch>
     <div className="flex flex-wrap items-center gap-2">
       <Button variant="ghost" size="sm" onPress={onReset}>Reset to defaults</Button>
       {ignoredCount > 0 && onRestoreDismissed && (

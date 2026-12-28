@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { toast } from 'sonner';
 import { Transaction, Account, DisplayTransaction, RecurringTransaction, MerchantRule, User } from '../types';
 import { parseLocalDate, getMainCurrency, missingRates } from '../utils';
 import AddTransactionModal from '../components/AddTransactionModal';
@@ -30,7 +31,7 @@ import ReviewQueue from '../components/ReviewQueue';
 import TransactionScatter, { type ScatterBrush } from '../components/TransactionScatter';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import { useUrlTab } from '../hooks/useUrlTab';
+import { setUrlTab, useUrlTab } from '../hooks/useUrlTab';
 import { cn } from '../lib/utils';
 import type { SortDescriptor } from 'react-aria-components';
 import { formatTransactionLocation } from '../utils/locationFormat';
@@ -838,6 +839,50 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
 
   return (
     <div className="space-y-4">
+      {(() => {
+        const strongTransfers = review.transfers.filter(item => item.matchScore >= 85);
+        if (strongTransfers.length === 0) return null;
+        const top = strongTransfers[0];
+        const fromName = accountMap[top.expenseTx.accountId]?.name || 'Account';
+        const toName = accountMap[top.incomeTx.accountId]?.name || 'Account';
+        return (
+          <div
+            role="status"
+            aria-label="Possible transfer matches"
+            className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-primary/25 bg-primary-soft/45 px-4 py-2.5"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Icon name="arrow-data-transfer-horizontal" size={18} className="shrink-0 text-primary" />
+              <p className="type-body min-w-0 truncate text-ink">
+                <strong className="font-semibold">
+                  {strongTransfers.length === 1 ? 'Possible transfer:' : `${strongTransfers.length} possible transfers:`}
+                </strong>{' '}
+                {fromName} → {toName} (<Amount value={Math.abs(top.expenseTx.amount)} currency={top.expenseTx.currency} />)
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="primary"
+                onPress={() => {
+                  const undo = review.confirmTransfer(top);
+                  toast.success(`Merged ${fromName} → ${toName} as transfer`, { action: { label: 'Undo', onClick: undo } });
+                }}
+              >
+                Merge
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => review.dismissTransfer(top)}>
+                Dismiss
+              </Button>
+              {strongTransfers.length > 1 && (
+                <Button size="sm" variant="secondary" onPress={() => setUrlTab('review')}>
+                  Review all
+                </Button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
       {isTransactionModalOpen && (
         <AddTransactionModal
           onClose={handleCloseModal}
