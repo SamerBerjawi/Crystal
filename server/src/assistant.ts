@@ -8,7 +8,7 @@ import { createRateLimiter } from './rateLimit';
 import { redactSecrets, sanitizeUpstreamErrorMessage } from './logRedaction';
 import { parsePublicHttpUrl, safeRequestStream, UrlBlockedError } from './urlGuard';
 import {
-    CATALOG, MODEL_NAME, builtinOrigin, friendlyUpstreamError, modelSupportsTools, normalizeOpenAiBase, privateUrlsAllowed, sanitizeChatRequest,
+    CATALOG, MODEL_NAME, buildChatPayloadOptions, builtinOrigin, cleanModelList, friendlyUpstreamError, modelSupportsTools, normalizeOpenAiBase, privateUrlsAllowed, providerHeaders, sanitizeChatRequest,
 } from './assistantCore';
 import { StreamAccumulator, runAgentTurn, systemPrompt, visibleText, type ChatFn } from './agentLoop';
 import { answerFromBrowser, askBrowser, buildAgentTools, sanitizeAgentRequest, startRun } from './agent';
@@ -101,7 +101,7 @@ const readBody = (stream: Readable, max = 2_000_000): Promise<string> =>
         stream.on('error', reject);
     });
 
-const authHeaders = (target: Target): Record<string, string> => (target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {});
+const authHeaders = (target: Target): Record<string, string> => providerHeaders(target.openaiBase, target.apiKey);
 
 /** A small JSON call to the engine's own API (Ollama). */
 const engineJson = async (target: Target, path: string, init: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number } = {}) => {
@@ -215,8 +215,8 @@ router.get('/models', async (req: AuthRequest, res) => {
         const response = await safeRequestStream(`${target.openaiBase}/models`, { headers: authHeaders(target), idleTimeoutMs: 15_000, allowPrivate: target.allowPrivate });
         if (response.status !== 200) return sendUpstreamFailure(res, response.status, response.stream);
         const body = JSON.parse(await readBody(response.stream));
-        const models = (Array.isArray(body?.data) ? body.data : []).map((m: any) => ({ name: String(m.id) })).filter((m: { name: string }) => m.name);
-        res.json({ models });
+        const rawIds = (Array.isArray(body?.data) ? body.data : []).map((m: any) => String(m?.id ?? '')).filter(Boolean);
+        res.json({ models: cleanModelList(target.openaiBase, rawIds) });
     } catch (error: any) {
         if (error instanceof DecryptionError) {
             return res.status(424).json({ message: 'Stored model server key could not be decrypted. Re-enter and save it.' });
@@ -299,7 +299,7 @@ router.post('/chat', chatLimiter, async (req: AuthRequest, res) => {
         const upstream = await safeRequestStream(`${target.openaiBase}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeaders(target) },
-            body: JSON.stringify({ model: target.model, messages: request.messages, ...(request.tools.length ? { tools: request.tools } : {}), stream: wantsStream, temperature: 0.2 }),
+            body: JSON.stringify({ model: target.model, messages: request.messages, ...(request.tools.length ? { tools: request.tools } : {}), stream: wantsStream, ...buildChatPayloadOptions(target.model) }),
             // A model that is still loading into memory can be silent for minutes on a small machine.
             idleTimeoutMs: 600_000,
             allowPrivate: target.allowPrivate,
@@ -408,7 +408,7 @@ const upstreamChat = (target: Target): ChatFn => async (messages, tools, { signa
     const upstream = await safeRequestStream(`${target.openaiBase}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders(target) },
-        body: JSON.stringify({ model: target.model, messages, ...(tools.length ? { tools } : {}), stream: true, temperature: 0.2 }),
+        body: JSON.stringify({ model: target.model, messages, ...(tools.length ? { tools } : {}), stream: true, ...buildChatPayloadOptions(target.model ?? '') }),
         idleTimeoutMs: 600_000,
         maxBytes: MAX_STREAM_SSE_BYTES,
         signal,
@@ -532,7 +532,7 @@ router.post('/test', connectionTestLimiter, async (req: AuthRequest, res) => {
         const upstream = await safeRequestStream(`${target.openaiBase}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeaders(target) },
-            body: JSON.stringify({ model: target.model, messages: [{ role: 'user', content: 'Reply with the single word: ok' }], stream: false, max_tokens: 16, temperature: 0 }),
+            body: JSON.stringify({ model: target.model, messages: [{ role: 'user', content: 'Reply with the single word: ok' }], stream: false, ...buildChatPayloadOptions(target.model, { isTest: true }) }),
             idleTimeoutMs: 300_000,
             maxBytes: MAX_STREAM_SSE_BYTES,
             allowPrivate: target.allowPrivate,

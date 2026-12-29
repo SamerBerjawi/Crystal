@@ -1,4 +1,4 @@
-import { CATALOG, MODEL_NAME, builtinOrigin, friendlyUpstreamError, modelSupportsTools, normalizeOpenAiBase, privateUrlsAllowed, sanitizeChatRequest } from './assistantCore';
+import { CATALOG, MODEL_NAME, buildChatPayloadOptions, builtinOrigin, cleanModelList, friendlyUpstreamError, modelSupportsTools, normalizeOpenAiBase, privateUrlsAllowed, sanitizeChatRequest } from './assistantCore';
 
 function assert(condition: boolean, message: string) {
     if (!condition) throw new Error(`Test Failed: ${message}`);
@@ -80,4 +80,29 @@ run('every catalog entry is a downloadable name and has a size', () => {
     assert(new Set(CATALOG.map(m => m.name)).size === CATALOG.length, 'unique');
     assert(!MODEL_NAME.test('../etc/passwd') && !MODEL_NAME.test('a b') && !MODEL_NAME.test('-x'), 'unsafe names refused');
     assert(MODEL_NAME.test('hf.co/user/repo:Q4_K_M'), 'registry paths are fine');
+});
+
+run('provider-aware payload options handle OpenAI reasoning and Gemini 2.5 thinking models', () => {
+    const o4Test = buildChatPayloadOptions('o4-mini', { isTest: true });
+    assert(o4Test.max_completion_tokens === 128 && !('temperature' in o4Test) && !('max_tokens' in o4Test), 'o4-mini test');
+    const gpt5Chat = buildChatPayloadOptions('gpt-5-mini');
+    assert(!('temperature' in gpt5Chat), 'gpt-5-mini chat omits temperature');
+    const geminiTest = buildChatPayloadOptions('gemini-2.5-flash', { isTest: true });
+    assert(geminiTest.max_tokens === 256, 'gemini 2.5 test budget');
+    const ollamaTest = buildChatPayloadOptions('qwen3:4b', { isTest: true });
+    assert(ollamaTest.max_tokens === 16 && ollamaTest.temperature === 0, 'standard model test');
+});
+
+run('cleanModelList strips Gemini prefix and filters non-chat OpenAI models', () => {
+    const gemini = cleanModelList('https://generativelanguage.googleapis.com/v1beta/openai', ['models/gemini-2.5-flash', 'models/text-embedding-004', 'models/gemini-2.5-flash']);
+    assert(gemini.length === 1 && gemini[0].name === 'gemini-2.5-flash', 'gemini cleaned');
+    const openai = cleanModelList('https://api.openai.com/v1', ['gpt-4.1-mini', 'whisper-1', 'dall-e-3', 'text-embedding-3-small', 'tts-1']);
+    assert(openai.length === 1 && openai[0].name === 'gpt-4.1-mini', 'openai filtered');
+});
+
+run('friendlyUpstreamError unwraps Gemini array errors and 429 quota limits', () => {
+    const gemErr = friendlyUpstreamError(400, JSON.stringify([{ error: { message: 'API key not valid.' } }]));
+    assert(gemErr.message.includes('API key not valid.'), 'gemini array error');
+    const quota = friendlyUpstreamError(429, JSON.stringify({ error: { message: 'quota exceeded' } }));
+    assert(/quota/i.test(quota.message), '429 quota error');
 });

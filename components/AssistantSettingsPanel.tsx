@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AssistantError } from '../utils/assistantAgent';
 import {
   describePullStatus, fetchAssistantSettings, listInstalledModels, modelSupportsTools, pullModel, removeModel, saveAssistantSettings, testAssistant,
   type AssistantSettings, type InstalledModel, type PullProgress,
 } from '../utils/assistantApi';
 import { explainUnavailable, type Unavailable } from '../utils/apiError';
-import { Button } from './ui/Actions';
+import { Button, TextLink } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { TextInput } from './ui/Fields';
 import { ConfirmDialog } from './ui/Overlays';
@@ -13,10 +12,106 @@ import { Select } from './ui/Pickers';
 import { Banner } from './ui/States';
 import McpServersPanel from './McpServersPanel';
 
-const PROVIDERS = [
-  { id: 'builtin', label: 'Built-in engine', description: 'Crystal runs the model next to your data. Nothing leaves your server.' },
-  { id: 'custom', label: 'A model server I already have', description: 'Ollama, LM Studio, llama.cpp, vLLM, or a hosted service' },
+type ProviderChoice = 'openai' | 'gemini' | 'anthropic' | 'openrouter' | 'builtin' | 'custom';
+
+interface ProviderPreset {
+  id: ProviderChoice;
+  label: string;
+  description: string;
+  baseUrl?: string;
+  keyLabel?: string;
+  keyPlaceholder?: string;
+  docsUrl?: string;
+  suggestedModels?: { id: string; label: string; description?: string }[];
+  defaultModel?: string;
+}
+
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: 'openai',
+    label: 'ChatGPT (OpenAI)',
+    description: 'GPT-4.1, GPT-4o, GPT-5, or o4-mini using your OpenAI API key.',
+    baseUrl: 'https://api.openai.com/v1',
+    keyLabel: 'OpenAI API key',
+    keyPlaceholder: 'sk-...',
+    docsUrl: 'https://platform.openai.com/api-keys',
+    defaultModel: 'gpt-4.1-mini',
+    suggestedModels: [
+      { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini', description: 'Fast, low cost, reliable tool calling' },
+      { id: 'gpt-4.1', label: 'gpt-4.1', description: 'High accuracy for complex finance questions' },
+      { id: 'gpt-4o', label: 'gpt-4o', description: 'Balanced all-rounder' },
+      { id: 'gpt-5-mini', label: 'gpt-5-mini', description: 'Reasoning model (slower, thorough)' },
+      { id: 'o4-mini', label: 'o4-mini', description: 'Reasoning model for multi-step math' },
+    ],
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini (Google)',
+    description: 'Gemini 2.5 Flash or Pro using your Google AI Studio key.',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    keyLabel: 'Gemini API key',
+    keyPlaceholder: 'AIza...',
+    docsUrl: 'https://aistudio.google.com/apikey',
+    defaultModel: 'gemini-2.5-flash',
+    suggestedModels: [
+      { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash', description: 'Fast, generous free tier, strong tools' },
+      { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro', description: 'Deep reasoning for complex analysis' },
+      { id: 'gemini-2.0-flash', label: 'gemini-2.0-flash', description: 'Lightweight and fast' },
+    ],
+  },
+  {
+    id: 'anthropic',
+    label: 'Claude (Anthropic)',
+    description: 'Claude Sonnet, Opus, or Haiku via Anthropic’s OpenAI-compatible API.',
+    baseUrl: 'https://api.anthropic.com/v1',
+    keyLabel: 'Anthropic API key',
+    keyPlaceholder: 'sk-ant-...',
+    docsUrl: 'https://console.anthropic.com/settings/keys',
+    defaultModel: 'claude-sonnet-4-5',
+    suggestedModels: [
+      { id: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5', description: 'Best balance of speed, cost, and tool use' },
+      { id: 'claude-haiku-4-5', label: 'claude-haiku-4-5', description: 'Fast and inexpensive' },
+      { id: 'claude-opus-4-5', label: 'claude-opus-4-5', description: 'Highest quality for complex questions' },
+    ],
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    description: 'One key for OpenAI, Claude, Gemini, Llama, and Qwen models.',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    keyLabel: 'OpenRouter API key',
+    keyPlaceholder: 'sk-or-...',
+    docsUrl: 'https://openrouter.ai/keys',
+    defaultModel: 'google/gemini-2.5-flash',
+    suggestedModels: [
+      { id: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash', description: 'Fast & affordable' },
+      { id: 'openai/gpt-4.1-mini', label: 'openai/gpt-4.1-mini', description: 'Reliable tool calling' },
+      { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5', description: 'Strong reasoning' },
+    ],
+  },
+  {
+    id: 'builtin',
+    label: 'Built-in engine (Ollama)',
+    description: 'Crystal runs the model next to your data. Nothing leaves your server.',
+  },
+  {
+    id: 'custom',
+    label: 'Custom / local server',
+    description: 'Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible URL.',
+    keyLabel: 'API key (optional)',
+    keyPlaceholder: '',
+  },
 ];
+
+const detectPreset = (provider: 'builtin' | 'custom', baseUrl: string): ProviderChoice => {
+  if (provider === 'builtin') return 'builtin';
+  const lower = baseUrl.toLowerCase();
+  if (lower.includes('api.openai.com')) return 'openai';
+  if (lower.includes('generativelanguage.googleapis.com')) return 'gemini';
+  if (lower.includes('api.anthropic.com')) return 'anthropic';
+  if (lower.includes('openrouter.ai')) return 'openrouter';
+  return 'custom';
+};
 
 const gigabytes = (bytes?: number) => (bytes ? `${(bytes / 1e9).toFixed(1)} GB` : '');
 const messageOf = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
@@ -29,15 +124,16 @@ const Progress: React.FC<{ percent: number | null; label: string }> = ({ percent
   </div>
 );
 
-/** Which language model Ask Crystal uses: one Crystal runs for you, or one you already have. */
+/** Which language model Ask Crystal uses: ChatGPT, Gemini, Claude, OpenRouter, built-in Ollama, or any OpenAI-compatible server. */
 const AssistantSettingsPanel: React.FC = () => {
   const [settings, setSettings] = useState<AssistantSettings | null>(null);
   const [problem, setProblem] = useState<Unavailable | null>(null);
   const alive = useRef(true);
-  const [provider, setProvider] = useState<'builtin' | 'custom'>('builtin');
+  const [choice, setChoice] = useState<ProviderChoice>('openai');
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [modelName, setModelName] = useState('');
+  const [showAdvancedUrl, setShowAdvancedUrl] = useState(false);
   const [models, setModels] = useState<InstalledModel[]>([]);
   const [customName, setCustomName] = useState('');
   const [pull, setPull] = useState<{ name: string; progress: PullProgress | null } | null>(null);
@@ -49,12 +145,19 @@ const AssistantSettingsPanel: React.FC = () => {
   const abort = useRef<AbortController | null>(null);
 
   const refreshModels = useCallback(async () => {
-    try { setModels(await listInstalledModels()); } catch { setModels([]); }
+    try {
+      const list = await listInstalledModels();
+      setModels(list);
+      return list;
+    } catch (err) {
+      setModels([]);
+      throw err;
+    }
   }, []);
 
   const apply = useCallback((next: AssistantSettings) => {
     setSettings(next);
-    setProvider(next.provider);
+    setChoice(detectPreset(next.provider, next.baseUrl));
     setBaseUrl(next.baseUrl);
     setModelName(next.model);
     setApiKey('');
@@ -66,7 +169,9 @@ const AssistantSettingsPanel: React.FC = () => {
       const next = await fetchAssistantSettings();
       if (!alive.current) return;
       apply(next);
-      if ((next.provider === 'builtin' && next.builtin.reachable) || (next.provider === 'custom' && next.baseUrl)) void refreshModels();
+      if ((next.provider === 'builtin' && next.builtin.reachable) || (next.provider === 'custom' && next.baseUrl)) {
+        void refreshModels().catch(() => undefined);
+      }
     } catch (err) {
       if (alive.current) setProblem(explainUnavailable(err, 'Ask Crystal'));
     }
@@ -78,7 +183,6 @@ const AssistantSettingsPanel: React.FC = () => {
     return () => { alive.current = false; abort.current?.abort(); };
   }, [load]);
 
-  // Never a blank box: say what is happening, or why this cannot be set up here.
   if (problem) {
     return (
       <Banner tone="attention" actionLabel="Try again" onAction={() => void load()}>
@@ -88,17 +192,24 @@ const AssistantSettingsPanel: React.FC = () => {
   }
   if (!settings) return <p className="type-caption text-muted" role="status">Checking the assistant...</p>;
 
+  const activePreset = PROVIDER_PRESETS.find(p => p.id === choice) ?? PROVIDER_PRESETS[0];
+  const isBuiltin = choice === 'builtin';
+  const savedChoice = detectPreset(settings.provider, settings.baseUrl);
+  const sameSavedProvider = choice === savedChoice;
+  const isMockDev = settings.builtin.version === 'mock';
+
   const clearMessages = () => { setError(null); setWarning(null); setNotice(null); };
 
   const save = async (change: Partial<{ provider: 'builtin' | 'custom'; baseUrl: string; model: string | null; apiKey: string }> = {}, success = 'Saved.') => {
     clearMessages();
     setBusy(true);
     try {
+      const nextProvider = change.provider ?? (isBuiltin ? 'builtin' : 'custom');
       const next = await saveAssistantSettings({
-        provider: change.provider ?? provider,
-        baseUrl: change.baseUrl ?? baseUrl,
-        model: change.model === undefined ? (modelName || null) : change.model,
-        ...((change.apiKey ?? apiKey) ? { apiKey: change.apiKey ?? apiKey } : {}),
+        provider: nextProvider,
+        baseUrl: nextProvider === 'custom' ? (change.baseUrl ?? baseUrl) : undefined,
+        model: change.model === undefined ? (modelName.trim() || null) : change.model,
+        ...((change.apiKey ?? apiKey).trim() ? { apiKey: (change.apiKey ?? apiKey).trim() } : {}),
       });
       apply(next);
       setNotice(success);
@@ -112,12 +223,29 @@ const AssistantSettingsPanel: React.FC = () => {
   };
 
   const chooseProvider = (id: string) => {
-    const next = id as 'builtin' | 'custom';
-    setProvider(next);
+    const next = id as ProviderChoice;
+    const preset = PROVIDER_PRESETS.find(p => p.id === next);
+    setChoice(next);
     clearMessages();
     setModels([]);
-    if (next === 'builtin' && settings.builtin.reachable) {
-      void refreshModels();
+    setShowAdvancedUrl(false);
+    if (next === savedChoice) {
+      setBaseUrl(settings.baseUrl);
+      setModelName(settings.model);
+      setApiKey('');
+      return;
+    }
+    setApiKey('');
+    if (next === 'builtin') {
+      setBaseUrl('');
+      setModelName('');
+      if (settings.builtin.reachable) void refreshModels().catch(() => undefined);
+    } else if (preset?.baseUrl) {
+      setBaseUrl(preset.baseUrl);
+      setModelName(preset.defaultModel ?? '');
+    } else {
+      setBaseUrl('');
+      setModelName('');
     }
   };
 
@@ -140,7 +268,7 @@ const AssistantSettingsPanel: React.FC = () => {
     setPull({ name, progress: null });
     try {
       await pullModel(name, progress => setPull({ name, progress }), controller.signal);
-      await refreshModels();
+      await refreshModels().catch(() => undefined);
       setCustomName('');
       setNotice(`${name} is ready.`);
       const supported = await modelSupportsTools(name).catch(() => null);
@@ -160,7 +288,7 @@ const AssistantSettingsPanel: React.FC = () => {
     clearMessages();
     try {
       await removeModel(name);
-      await refreshModels();
+      await refreshModels().catch(() => undefined);
       apply(await fetchAssistantSettings());
       setNotice(`${name} was removed.`);
     } catch (err) {
@@ -168,9 +296,52 @@ const AssistantSettingsPanel: React.FC = () => {
     }
   };
 
-  const connect = async () => {
-    const saved = await save({ provider: 'custom' }, 'Connected.');
-    if (saved) await refreshModels();
+  const loadModelsFromServer = async () => {
+    clearMessages();
+    setBusy(true);
+    try {
+      const saved = await saveAssistantSettings({
+        provider: 'custom',
+        baseUrl: baseUrl.trim(),
+        model: modelName.trim() || null,
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+      });
+      apply(saved);
+      const list = await refreshModels();
+      if (list.length === 0) setWarning('Connected, but the provider returned no chat models. Type a model name below.');
+      else {
+        setNotice(`Loaded ${list.length} ${list.length === 1 ? 'model' : 'models'} from ${activePreset.label}.`);
+        if (!saved.model) setModelName(list[0].name);
+      }
+    } catch (err) {
+      setError(messageOf(err, 'Could not load models from that provider.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveAndTest = async () => {
+    clearMessages();
+    setBusy(true);
+    try {
+      const saved = await saveAssistantSettings({
+        provider: 'custom',
+        baseUrl: baseUrl.trim(),
+        model: modelName.trim() || null,
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+      });
+      apply(saved);
+      const result = await testAssistant();
+      if (result.supportsTools === false) {
+        setWarning('Saved, but the model does not support tools, which Ask Crystal needs. Choose another model.');
+      } else {
+        setNotice(`Connected to ${saved.model}. Reply: "${result.reply.trim() || 'ok'}". Ask Crystal is ready.`);
+      }
+    } catch (err) {
+      setError(messageOf(err, 'Could not connect to that model.'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const test = async () => {
@@ -190,6 +361,12 @@ const AssistantSettingsPanel: React.FC = () => {
   const isReady = !!settings.model && (settings.provider === 'custom' ? !!settings.baseUrl : settings.builtin.reachable);
   const installedNames = new Set(models.map(m => m.name));
   const catalog = settings.catalog.filter(entry => !installedNames.has(entry.name) && !installedNames.has(`${entry.name}:latest`));
+  const needsKey = choice !== 'custom' && choice !== 'builtin';
+  const hasEffectiveKey = Boolean(apiKey.trim() || (sameSavedProvider && settings.hasKey));
+  const canConnect = Boolean(baseUrl.trim() && (!needsKey || hasEffectiveKey));
+  const modelOptions = models.length > 0
+    ? models.map(m => ({ id: m.name, label: m.name }))
+    : (activePreset.suggestedModels ?? []);
 
   return (
     <div className="space-y-5">
@@ -197,20 +374,34 @@ const AssistantSettingsPanel: React.FC = () => {
         <h3 className="type-body-strong text-ink">Ask Crystal</h3>
         <Badge tone={isReady ? 'positive' : 'attention'}>{isReady ? 'Ready' : 'Not set up'}</Badge>
         {isReady && settings.model && <Badge tone="neutral">{settings.model}</Badge>}
+        {isReady && <Badge tone="neutral">{PROVIDER_PRESETS.find(p => p.id === savedChoice)?.label ?? 'Custom'}</Badge>}
       </div>
-      <p className="type-body text-muted">Ask questions about your money in plain words. The numbers are looked up in your browser with Crystal's own calculations; the model only chooses what to look up and words the answer. Your questions and the figures it looks up go to the model you choose here, and nowhere else.</p>
+      <p className="type-body text-muted">
+        Connect ChatGPT, Gemini, Claude, OpenRouter, or a local model to ask questions about your finances. Crystal looks up the exact numbers from your data; the model only picks which lookup to run and words the answer.
+      </p>
 
+      {isMockDev && (
+        <Banner tone="attention">
+          You are running the local dev mock server (<code className="rounded bg-inset px-1 py-0.5">npm run dev</code> without <code className="rounded bg-inset px-1 py-0.5">VITE_BACKEND_URL</code>). External providers like Gemini, Claude, and ChatGPT are simulated here until Crystal talks to the real backend server.
+        </Banner>
+      )}
       {error && <Banner tone="error">{error}</Banner>}
       {warning && <Banner tone="attention">{warning}</Banner>}
       {notice && <Banner tone="info">{notice}</Banner>}
 
-      <Select label="Model source" value={provider} onChange={chooseProvider} options={PROVIDERS} isDisabled={isBusy || !!pull} />
+      <Select
+        label="Provider"
+        value={choice}
+        onChange={chooseProvider}
+        options={PROVIDER_PRESETS.map(({ id, label, description }) => ({ id, label, description }))}
+        isDisabled={isBusy || !!pull}
+      />
 
-      {provider === 'builtin' ? (
+      {isBuiltin ? (
         <div className="space-y-4">
           {!settings.builtin.reachable ? (
             <Banner tone="attention">
-              The built-in engine is not running. Start it next to Crystal with <code className="rounded bg-inset px-1.5 py-0.5">docker compose --profile ai up -d</code>, then reload this page. It needs several GB of free memory for the model. On Umbrel, or if you already run a model server, choose "A model server I already have" instead.
+              The built-in engine is not running. Start it next to Crystal with <code className="rounded bg-inset px-1.5 py-0.5">docker compose --profile ai up -d</code>, or choose ChatGPT, Gemini, Claude, or OpenRouter above instead.
             </Banner>
           ) : (
             <>
@@ -247,7 +438,7 @@ const AssistantSettingsPanel: React.FC = () => {
 
               <div>
                 <h4 className="type-label text-muted">{models.length > 0 ? 'Download another' : 'Download a model'}</h4>
-                <p className="type-caption mt-1 text-muted">Models need tool support. Sizes are approximate. Small models are faster on a NAS; larger ones answer more reliably.</p>
+                <p className="type-caption mt-1 text-muted">Models need tool support. Sizes are approximate.</p>
                 <ul className="mt-1 divide-y divide-line">
                   {catalog.map(entry => (
                     <li key={entry.name} className="flex flex-wrap items-center gap-3 py-3">
@@ -263,40 +454,90 @@ const AssistantSettingsPanel: React.FC = () => {
                   <TextInput className="min-w-52 flex-1" label="Any other model" autoComplete="off" value={customName} onChange={setCustomName} placeholder="for example qwen3:14b" />
                   <Button variant="secondary" icon="download-04" isDisabled={!customName.trim() || !!pull || isBusy} onPress={() => void download(customName)}>Download</Button>
                 </div>
-                <p className="type-caption mt-1 text-muted">Any name from the Ollama library. After a download, Crystal checks that the model can use tools.</p>
               </div>
-
             </>
           )}
         </div>
       ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="type-label text-ink">{activePreset.keyLabel ?? 'API key'}</span>
+                {activePreset.docsUrl && (
+                  <TextLink href={activePreset.docsUrl} target="_blank" rel="noopener noreferrer" className="type-caption">
+                    Get API key
+                  </TextLink>
+                )}
+              </div>
+              <TextInput
+                label={<span className="sr-only">{activePreset.keyLabel ?? 'API key'}</span>}
+                type="password"
+                autoComplete="new-password"
+                value={apiKey}
+                onChange={setApiKey}
+                placeholder={sameSavedProvider && settings.hasKey ? 'Saved. Type to replace it.' : (activePreset.keyPlaceholder ?? '')}
+                help="Stored encrypted on the server and never shown again."
+              />
+            </div>
+
+            <TextInput
+              label="Model"
+              autoComplete="off"
+              value={modelName}
+              onChange={setModelName}
+              placeholder={activePreset.defaultModel ?? 'for example qwen3:8b'}
+              help="Pick a suggested model below, load from the API, or type any model ID."
+            />
+          </div>
+
+          {modelOptions.length > 0 && (
+            <Select
+              label={models.length > 0 ? `Models returned by ${activePreset.label}` : 'Recommended models'}
+              value={modelOptions.some(o => o.id === modelName) ? modelName : null}
+              onChange={id => { if (id) setModelName(id); }}
+              options={modelOptions}
+              placeholder="Choose a model"
+            />
+          )}
+
+          {(choice === 'custom' || showAdvancedUrl) ? (
             <TextInput
               label="Server address"
               autoComplete="off"
               value={baseUrl}
               onChange={value => { setBaseUrl(value); if (models.length > 0) setModels([]); }}
-              placeholder="http://192.168.1.10:11434"
-              help={settings.privateUrlsAllowed ? 'Any server that speaks the OpenAI API. Addresses on your own network are allowed.' : 'Any server that speaks the OpenAI API. Addresses on your own network need ASSISTANT_ALLOW_PRIVATE_URLS=true on the server, because other people use it.'}
+              placeholder={activePreset.baseUrl ?? 'http://192.168.1.10:11434'}
+              help={settings.privateUrlsAllowed ? 'Any OpenAI-compatible base URL. Local network addresses are allowed.' : 'Any OpenAI-compatible base URL. Local network addresses require ASSISTANT_ALLOW_PRIVATE_URLS=true.'}
             />
-            <TextInput label="API key (optional)" type="password" autoComplete="new-password" value={apiKey} onChange={value => { setApiKey(value); if (models.length > 0) setModels([]); }} placeholder={settings.hasKey ? 'Saved. Type to replace it.' : ''} help="Stored encrypted on the server and never shown again." />
-          </div>
-          <div className="flex flex-wrap items-end gap-2">
-            {models.length > 0 ? (
-              <Select className="min-w-52 flex-1" label="Model" value={modelName || null} onChange={setModelName} options={models.map(m => ({ id: m.name, label: m.name }))} placeholder="Choose a model" />
-            ) : (
-              <TextInput className="min-w-52 flex-1" label="Model" autoComplete="off" value={modelName} onChange={setModelName} placeholder="for example qwen3:8b" help="Connect to list the models on that server, or type its name." />
-            )}
-            <Button variant="secondary" isDisabled={!baseUrl.trim() || isBusy} onPress={() => void connect()}>Connect</Button>
-            <Button isDisabled={!baseUrl.trim() || !modelName.trim() || isBusy} onPress={() => void save({ provider: 'custom' })}>Save</Button>
+          ) : (
+            <p className="type-caption text-muted">
+              Endpoint: <code className="rounded bg-inset px-1.5 py-0.5">{baseUrl}</code>{' '}
+              <button type="button" onClick={() => setShowAdvancedUrl(true)} className="cursor-pointer underline hover:text-ink">
+                Edit
+              </button>
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button isBusy={isBusy} isDisabled={!canConnect || !modelName.trim()} onPress={() => void saveAndTest()}>
+              Save & test
+            </Button>
+            <Button variant="secondary" isDisabled={!canConnect || isBusy} onPress={() => void loadModelsFromServer()}>
+              Load models
+            </Button>
+            <Button variant="ghost" isDisabled={!canConnect || !modelName.trim() || isBusy} onPress={() => void save({ provider: 'custom' })}>
+              Save only
+            </Button>
           </div>
         </div>
       )}
 
-      <div>
-        <Button variant="ghost" icon="checkmark-circle-02" isBusy={isBusy && !pull} isDisabled={!isReady || !!pull} onPress={() => void test()}>Test the model</Button>
-      </div>
+      {isBuiltin && (
+        <div>
+          <Button variant="ghost" icon="checkmark-circle-02" isBusy={isBusy && !pull} isDisabled={!isReady || !!pull} onPress={() => void test()}>Test the model</Button>
+        </div>
+      )}
 
       {settings.agent && <McpServersPanel />}
 
