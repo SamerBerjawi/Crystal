@@ -9,6 +9,7 @@ const MONTHS = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -53,6 +54,10 @@ export function formatMobileDate(iso?: string | null, dateFormat?: string): stri
       return `${yyyy}-${mm}-${dd}`;
     case 'DD.MM.YYYY':
       return `${dd}.${mm}.${yyyy}`;
+    case 'EEE, D MMM YYYY': {
+      const weekday = DAYS_SHORT[new Date(parts.year, parts.month, parts.day).getDay()];
+      return `${weekday}, ${parts.day} ${MONTHS_SHORT[parts.month]} ${yyyy}`;
+    }
     default:
       return `${parts.day} ${MONTHS_SHORT[parts.month]} ${yyyy}`;
   }

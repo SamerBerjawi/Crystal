@@ -13,6 +13,7 @@ import { useIsMobile } from './hooks/useIsMobile';
 import { PrivacyContext } from './components/ui/Money';
 import { ReviewProvider } from './contexts/ReviewContext';
 import { applyAppFont } from './hooks/useFont';
+import { applyAccent, isAccentId } from './utils/accent';
 import { pageRegistry, useAppRouter } from './hooks/useAppRouter';
 import { FOLDED_PAGE_GROUPS, PHONE_BAR_HUBS, hubForPage, pageTitleForRoute } from './utils/navigation';
 import { updateAppBadge } from './utils/pwa';
@@ -563,6 +564,21 @@ const App: React.FC = () => {
       setPreferences(prev => ({ ...prev, timezone: deviceTimezone }));
     }
   }, [preferences.timezone]);
+
+  const handleSetTheme = useCallback((nextTheme: Theme) => {
+    setTheme(nextTheme);
+    setPreferences(prev => (prev.theme === nextTheme ? prev : { ...prev, theme: nextTheme }));
+  }, []);
+
+  useEffect(() => {
+    if (!isDataLoaded) return;
+    if (preferences.theme && (preferences.theme === 'light' || preferences.theme === 'dark' || preferences.theme === 'system')) {
+      setTheme(preferences.theme);
+    }
+    if (preferences.accent && isAccentId(preferences.accent)) {
+      applyAccent(preferences.accent);
+    }
+  }, [isDataLoaded, preferences.theme, preferences.accent]);
 
   useEffect(() => {
     const activeFont = preferences.appFont || 'manrope';
@@ -1421,7 +1437,7 @@ const App: React.FC = () => {
       case 'Tags': return <TagsPage tags={tags} transactions={transactions} saveTag={handleSaveTag} deleteTag={handleDeleteTag} setCurrentPage={setCurrentPage} onNavigateToTransactions={navigateToTransactions} />;
       case 'Personal Info': return <PersonalInfoPage user={currentUser!} setUser={handleSetUser} onChangePassword={changePassword} setCurrentPage={setCurrentPage} lock={isAuthenticated && !isDemoMode ? { hasPin, fetcher: authorizedFetch, onChanged: setHasPin } : undefined} />;
       case 'Data Management': return <DataImportExportPage accounts={accounts} transactions={transactions} budgets={budgets} recurringTransactions={recurringTransactions} allCategories={[...incomeCategories, ...expenseCategories]} history={importExportHistory} onPublishImport={handlePublishImport} onDeleteHistoryItem={handleDeleteHistoryItem} onDeleteImportedTransactions={handleDeleteImportedTransactions} onResetAccount={handleResetAccount} setCurrentPage={setCurrentPage} onRestoreData={handleRestoreData} onLogExport={handleLogExport} fullFinancialData={dataToSave} />;
-      case 'Preferences': return <PreferencesPage currenciesInUse={usedCurrencies} preferences={preferences} setPreferences={setPreferences} theme={theme} setTheme={setTheme} setCurrentPage={setCurrentPage} />;
+      case 'Preferences': return <PreferencesPage currenciesInUse={usedCurrencies} preferences={preferences} setPreferences={setPreferences} theme={theme} setTheme={handleSetTheme} setCurrentPage={setCurrentPage} />;
       case 'EnableBankingCallback': return <EnableBankingCallbackPage connections={enableBankingConnections} setConnections={setEnableBankingConnections} onSync={handleSyncEnableBankingConnection} setCurrentPage={setCurrentPage} />;
       case 'Integrations': return <IntegrationsPage preferences={preferences} setPreferences={setPreferences} setCurrentPage={setCurrentPage} enableBankingConnections={enableBankingConnections} accounts={accounts} onCreateConnection={handleCreateEnableBankingConnection} onFetchBanks={handleFetchEnableBankingBanks} onDeleteConnection={handleDeleteEnableBankingConnection} onResetDeletedTransactions={handleResetDeletedBankTransactions} onLinkAccount={handleLinkEnableBankingAccount} onTriggerSync={handleSyncEnableBankingConnection} />;
       case 'Investments': return renderInvestments();

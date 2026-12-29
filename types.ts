@@ -1243,6 +1243,9 @@ export interface AppPreferences {
   language: string;
   timezone: string;
   dateFormat: string;
+  numberFormat?: 'auto' | 'en-US' | 'en-GB' | 'de-DE' | 'fr-FR';
+  theme?: Theme;
+  accent?: import('./utils/accent').AccentId;
   defaultPeriod: Duration;
   defaultAccountOrder: DefaultAccountOrder;
   country: string;

@@ -1,17 +1,19 @@
 import { getMainCurrency } from '../utils';
 import React, { useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import { Page, Tag, Transaction } from '../types';
 import SettingsSubpageHeader from '../components/SettingsSubpageHeader';
 import TagModal from '../components/TagModal';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Sparkline } from '../components/ui/Display';
-import { TextInput } from '../components/ui/Fields';
+import { Switch, TextInput } from '../components/ui/Fields';
 import Icon from '../components/ui/Icon';
 import { Menu } from '../components/ui/Menu';
 import { Amount } from '../components/ui/Money';
-import { ConfirmDialog } from '../components/ui/Overlays';
+import { ConfirmDialog, Dialog } from '../components/ui/Overlays';
 import { Select } from '../components/ui/Pickers';
 import { EmptyState } from '../components/ui/States';
+import { useTransactionsContext } from '../contexts/DomainProviders';
 import { sortTags, summariseTags, TagSort, taggedShare } from '../utils/tagsModel';
 
 interface TagsProps {
@@ -30,14 +32,47 @@ const SORT_OPTIONS = [
 ];
 
 const Tags: React.FC<TagsProps> = ({ tags, transactions, saveTag, deleteTag, setCurrentPage, onNavigateToTransactions }) => {
+  const { saveTransaction } = useTransactionsContext();
   const [editing, setEditing] = useState<{ tag: Tag | null } | null>(null);
   const [deleting, setDeleting] = useState<Tag | null>(null);
+  const [confirmDeleteUnused, setConfirmDeleteUnused] = useState(false);
+  const [isMergeOpen, setMergeOpen] = useState(false);
+  const [mergeSourceId, setMergeSourceId] = useState<string | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState<string | null>(null);
+  const [unusedOnly, setUnusedOnly] = useState(false);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<TagSort>('count');
 
   const summaries = useMemo(() => summariseTags(tags, transactions), [tags, transactions]);
+  const unusedTags = useMemo(() => summaries.filter(tag => tag.count === 0), [summaries]);
   const validTagIds = useMemo(() => new Set(tags.map(t => t.id)), [tags]);
-  const visible = useMemo(() => sortTags(summaries.filter(tag => tag.name.toLowerCase().includes(search.toLowerCase())), sort), [search, sort, summaries]);
+  const tagOptions = useMemo(() => tags.map(t => ({ id: t.id, label: t.name })), [tags]);
+
+  const handleMergeTags = () => {
+    if (!mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId) return;
+    const source = tags.find(t => t.id === mergeSourceId);
+    const target = tags.find(t => t.id === mergeTargetId);
+    if (!source || !target) return;
+    const affected = transactions
+      .filter(tx => tx.tagIds?.includes(source.id))
+      .map(tx => ({
+        ...tx,
+        tagIds: Array.from(new Set((tx.tagIds ?? []).map(id => (id === source.id ? target.id : id)))),
+      }));
+    if (affected.length > 0) saveTransaction(affected);
+    deleteTag(source.id);
+    toast.success(`Merged "${source.name}" into "${target.name}" (${affected.length} ${affected.length === 1 ? 'transaction' : 'transactions'})`);
+    setMergeOpen(false);
+    setMergeSourceId(null);
+    setMergeTargetId(null);
+  };
+  const visible = useMemo(
+    () => sortTags(
+      summaries.filter(tag => (!unusedOnly || tag.count === 0) && tag.name.toLowerCase().includes(search.toLowerCase())),
+      sort,
+    ),
+    [search, sort, summaries, unusedOnly],
+  );
 
   return (
     <div className="space-y-6">
@@ -61,11 +96,68 @@ const Tags: React.FC<TagsProps> = ({ tags, transactions, saveTag, deleteTag, set
         confirmLabel="Delete tag"
         isDestructive
       />
+      <ConfirmDialog
+        isOpen={confirmDeleteUnused}
+        onClose={() => setConfirmDeleteUnused(false)}
+        onConfirm={() => {
+          unusedTags.forEach(tag => deleteTag(tag.id));
+          toast.success(`Deleted ${unusedTags.length} unused ${unusedTags.length === 1 ? 'tag' : 'tags'}`);
+          setUnusedOnly(false);
+          setConfirmDeleteUnused(false);
+        }}
+        title={`Delete ${unusedTags.length} unused ${unusedTags.length === 1 ? 'tag' : 'tags'}?`}
+        message="These tags aren’t attached to any transactions."
+        confirmLabel="Delete unused"
+        isDestructive
+      />
+      <Dialog
+        isOpen={isMergeOpen}
+        onClose={() => setMergeOpen(false)}
+        title="Merge tags"
+        description="Replaces the source tag with the target tag on every transaction, then deletes the source tag."
+        footer={close => (
+          <div className="flex flex-col-reverse gap-2 md:flex-row md:justify-end">
+            <Button variant="ghost" onPress={close}>Cancel</Button>
+            <Button
+              isDisabled={!mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId}
+              onPress={handleMergeTags}
+            >
+              Merge tags
+            </Button>
+          </div>
+        )}
+      >
+        <div className="space-y-4">
+          <Select label="Merge from" placeholder="Choose source tag" options={tagOptions} value={mergeSourceId} onChange={setMergeSourceId} />
+          <Select
+            label="Into"
+            placeholder="Choose target tag"
+            options={tagOptions.filter(opt => opt.id !== mergeSourceId)}
+            value={mergeTargetId}
+            onChange={setMergeTargetId}
+          />
+        </div>
+      </Dialog>
 
       <div className="flex flex-wrap items-end gap-3">
         <TextInput label="Find a tag" className="min-w-0 flex-1 basis-56" value={search} onChange={setSearch} />
         <Select label="Sort by" className="w-full md:w-48" options={SORT_OPTIONS} value={sort} onChange={id => setSort(id as TagSort)} />
+        {tags.length >= 2 && (
+          <Button variant="secondary" size="sm" onPress={() => { setMergeSourceId(null); setMergeTargetId(null); setMergeOpen(true); }}>
+            Merge
+          </Button>
+        )}
       </div>
+      {unusedTags.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Switch isSelected={unusedOnly} onChange={setUnusedOnly}>
+            Show unused only ({unusedTags.length})
+          </Switch>
+          <Button variant="ghost" size="sm" onPress={() => setConfirmDeleteUnused(true)}>
+            Delete unused ({unusedTags.length})
+          </Button>
+        </div>
+      )}
 
       {visible.length > 0 ? (
         <ul className="surface-card min-w-0 divide-y divide-line rounded-[var(--radius-xl)] px-4 py-1">

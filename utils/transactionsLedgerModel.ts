@@ -1,7 +1,7 @@
 import type { SortDescriptor } from 'react-aria-components';
 import type { Account, Category, DisplayTransaction, Transaction, User } from '../types';
 import type { LedgerItem } from '../components/LedgerTable';
-import { convertToMain, fuzzySearch, parseLocalDate, safeAdd, safeRound, toLocalISOString } from '../utils';
+import { convertToMain, formatDate, fuzzySearch, parseLocalDate, safeAdd, safeRound, toLocalISOString } from '../utils';
 import { formatTransactionLocation } from './locationFormat';
 import { resolveTransferInfo } from './transferDetails';
 
@@ -368,7 +368,7 @@ export function buildDisplayItemsWithSubs(
   return result;
 }
 
-export function formatLedgerDateHeader(dateString: string): string {
+export function formatLedgerDateHeader(dateString: string, dateFormat?: string): string {
   if (!dateString) return 'No Date';
   const date = parseLocalDate(dateString);
   const today = new Date();
@@ -378,18 +378,26 @@ export function formatLedgerDateHeader(dateString: string): string {
   const isToday = date.toDateString() === today.toDateString();
   const isYesterday = date.toDateString() === yesterday.toDateString();
 
-  const weekday = date.toLocaleDateString('en-US', { weekday: 'long' });
-  const formattedDate = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const normalized = (dateFormat || '').trim().toUpperCase();
+  let label: string;
+  if (normalized === 'EEE, D MMM YYYY' || normalized === 'DD/MM/YYYY' || normalized === 'MM/DD/YYYY' || normalized === 'YYYY-MM-DD' || normalized === 'DD.MM.YYYY') {
+    label = formatDate(date, normalized);
+  } else {
+    const weekday = date.toLocaleDateString('en-US', { weekday: 'long' });
+    const formattedDate = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    label = `${weekday}, ${formattedDate}`;
+  }
 
-  if (isToday) return `Today • ${weekday}, ${formattedDate}`;
-  if (isYesterday) return `Yesterday • ${weekday}, ${formattedDate}`;
-  return `${weekday}, ${formattedDate}`;
+  if (isToday) return `Today • ${label}`;
+  if (isYesterday) return `Yesterday • ${label}`;
+  return label;
 }
 
 export function buildLedgerTableRenderItems(
   paginatedItems: DisplayTransaction[],
   selectedAccountIds: string[],
   resolveTransferDisplay: (tx: DisplayTransaction) => { amount: number; currency: DisplayTransaction['currency'] },
+  dateFormat?: string,
 ): LedgerItem[] {
   const items: LedgerItem[] = [];
   let currentDate = '';
@@ -415,7 +423,7 @@ export function buildLedgerTableRenderItems(
         isGroupHeader: true,
         id: `group-hdr-${currentDate}`,
         date: currentDate,
-        formattedDate: formatLedgerDateHeader(currentDate),
+        formattedDate: formatLedgerDateHeader(currentDate, dateFormat),
         count: currentGroupTxs.length,
         totalEur,
         groupTxIds,

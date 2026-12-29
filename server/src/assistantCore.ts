@@ -44,6 +44,66 @@ export const privateUrlsAllowed = (userCount: number, env: NodeJS.ProcessEnv = p
     return userCount <= 1;
 };
 
+/** True for OpenAI reasoning models (`o1`, `o3`, `o4-mini`, `gpt-5*`) which reject `temperature` and `max_tokens`. */
+export const isOpenAiReasoningModel = (model: string): boolean => {
+    const id = model.trim().replace(/^models\//, '').toLowerCase();
+    return /^(?:o[134](?:-|$)|gpt-5(?:-|$)|codex(?:-|$))/.test(id);
+};
+
+/** True for Gemini 2.5/thinking models whose internal thinking counts against `max_tokens`. */
+export const isThinkingModel = (model: string): boolean => {
+    const id = model.trim().replace(/^models\//, '').toLowerCase();
+    return /gemini-2\.5|thinking/.test(id) || isOpenAiReasoningModel(id);
+};
+
+/** Provider-aware request options for OpenAI-compatible `/chat/completions` endpoints. */
+export const buildChatPayloadOptions = (
+    model: string,
+    options: { isTest?: boolean; defaultTemperature?: number } = {},
+): Record<string, unknown> => {
+    const { isTest = false, defaultTemperature = 0.2 } = options;
+    const reasoning = isOpenAiReasoningModel(model);
+    if (isTest) {
+        if (reasoning) return { max_completion_tokens: 128 };
+        if (isThinkingModel(model)) return { max_tokens: 256 };
+        return { max_tokens: 16, temperature: 0 };
+    }
+    return reasoning ? {} : { temperature: defaultTemperature };
+};
+
+/** Normalizes and filters model lists returned by OpenAI, Gemini, Anthropic, and compatible APIs. */
+export const cleanModelList = (openaiBase: string, rawIds: string[]): { name: string }[] => {
+    const lowerBase = openaiBase.toLowerCase();
+    const isOpenAi = lowerBase.includes('api.openai.com');
+    const isGemini = lowerBase.includes('generativelanguage.googleapis.com');
+    const nonChatPattern = /(?:whisper|tts-|dall-e|embedding|moderation|babbage|davinci|gpt-image|realtime|transcribe|audio-preview)/i;
+
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of rawIds) {
+        let name = String(raw || '').trim();
+        if (!name) continue;
+        if (isGemini) name = name.replace(/^models\//, '');
+        if (isOpenAi && nonChatPattern.test(name)) continue;
+        if (isGemini && /embedding|imagen|veo|aqa|tts/i.test(name)) continue;
+        if (seen.has(name)) continue;
+        seen.add(name);
+        out.push(name);
+    }
+    out.sort((a, b) => a.localeCompare(b));
+    return out.map(name => ({ name }));
+};
+
+/** Extra headers required or helpful for specific OpenAI-compatible providers. */
+export const providerHeaders = (openaiBase: string, apiKey: string | null): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    if (openaiBase.toLowerCase().includes('api.anthropic.com')) {
+        headers['anthropic-version'] = '2023-06-01';
+    }
+    return headers;
+};
+
 export interface ChatMessage {
     role: 'system' | 'user' | 'assistant' | 'tool';
     content: string | null;
@@ -101,12 +161,17 @@ export const friendlyUpstreamError = (status: number, bodyText: string): Friendl
     let detail = bodyText.trim();
     try {
         const parsed = JSON.parse(bodyText);
-        detail = String(parsed?.error?.message ?? parsed?.error ?? parsed?.message ?? detail);
+        // Gemini's OpenAI-compat endpoint can return errors wrapped in a single-element array.
+        const entry = Array.isArray(parsed) ? parsed[0] : parsed;
+        detail = String(entry?.error?.message ?? entry?.error ?? entry?.message ?? detail);
     } catch { /* keep the raw text */ }
     detail = detail.slice(0, 300);
-    if (/does not support tools/i.test(detail)) return { code: 'NO_TOOLS', message: 'This model cannot use tools, which Ask Crystal needs to look up your numbers. Choose a model that supports tool calling, such as Qwen3 or Llama 3.1.' };
-    if (status === 401 || status === 403) return { code: 'AUTH', message: 'The model server refused the key. Check the API key.' };
-    if (status === 404 || /model .*not found|not found, try pulling/i.test(detail)) return { code: 'NO_MODEL', message: 'That model is not installed on the model server. Download it, or choose another.' };
+    if (/does not support tools|function calling is not enabled|tool use is not supported/i.test(detail)) {
+        return { code: 'NO_TOOLS', message: 'This model cannot use tools, which Ask Crystal needs to look up your numbers. Choose a tool-capable model such as GPT-4.1 mini, Gemini 2.5 Flash, Claude Sonnet, Qwen3, or Llama 3.1.' };
+    }
+    if (status === 401 || status === 403) return { code: 'AUTH', message: 'The model server refused the key. Check the API key and billing/access.' };
+    if (status === 429) return { message: detail ? `Rate limit or quota reached: ${detail}` : 'Rate limit or quota reached on the model provider.' };
+    if (status === 404 || /model .*not found|not found, try pulling/i.test(detail)) return { code: 'NO_MODEL', message: 'That model was not found on the model server. Check the model name or choose another.' };
     return { message: detail ? `The model server answered: ${detail}` : `The model server answered with status ${status}.` };
 };
 

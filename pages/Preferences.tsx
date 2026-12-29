@@ -6,9 +6,10 @@ import SettingsGroup from '../components/SettingsGroup';
 import SettingsSubpageHeader from '../components/SettingsSubpageHeader';
 import ExchangeRates from '../components/ExchangeRates';
 import { Switch, TextInput } from '../components/ui/Fields';
-import { formatCurrency, normalizeCurrency, setMainCurrency } from '../utils';
+import { formatCurrency, formatDate, normalizeCurrency, setMainCurrency } from '../utils';
 import { currencyOptions, currencyPreference } from '../utils/currencies';
 import Icon from '../components/ui/Icon';
+import { ConfirmDialog } from '../components/ui/Overlays';
 import { Combobox, Select } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { cn } from '../lib/utils';
@@ -39,6 +40,15 @@ const DATE_FORMATS = [
   { id: 'MM/DD/YYYY', label: 'MM/DD/YYYY', description: '12/31/2026' },
   { id: 'YYYY-MM-DD', label: 'YYYY-MM-DD', description: '2026-12-31' },
   { id: 'DD.MM.YYYY', label: 'DD.MM.YYYY', description: '31.12.2026' },
+  { id: 'EEE, D MMM YYYY', label: 'Mon, 4 Jan 2027', description: 'Weekday, day month year' },
+];
+
+const NUMBER_FORMATS = [
+  { id: 'auto', label: 'Default (1,234.56)', description: 'Comma thousands, dot decimal' },
+  { id: 'en-US', label: '1,234.56 (US)', description: 'Comma thousands, dot decimal' },
+  { id: 'en-GB', label: '1,234.56 (UK)', description: 'Comma thousands, dot decimal' },
+  { id: 'de-DE', label: '1.234,56 (EU)', description: 'Dot thousands, comma decimal' },
+  { id: 'fr-FR', label: '1 234,56 (FR)', description: 'Space thousands, comma decimal' },
 ];
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -48,10 +58,11 @@ const FONT_LIST = Object.values(FONT_DEFINITIONS).filter(
 );
 
 /** Five colour presets. Each swatch shows the colour for the current theme and is named, since colour alone is not enough. */
-const AccentPicker: React.FC = () => {
-  const [accent, setAccent] = useState<AccentId>(readAccent);
+const AccentPicker: React.FC<{ value?: AccentId; onSelect: (id: AccentId) => void }> = ({ value, onSelect }) => {
+  const [accent, setAccent] = useState<AccentId>(() => value ?? readAccent());
   const isDark = useIsDark();
-  const choose = (id: AccentId) => { setAccent(id); applyAccent(id); };
+  useEffect(() => { if (value) setAccent(value); }, [value]);
+  const choose = (id: AccentId) => { setAccent(id); applyAccent(id); onSelect(id); };
   return (
     <div role="radiogroup" aria-label="Accent colour" className="flex flex-wrap gap-2">
       {ACCENTS.map(option => {
@@ -157,11 +168,13 @@ const CalculationSwitch: React.FC<{ title: string; description: string; isSelect
 
 export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPreferences, theme, setTheme, setCurrentPage, currenciesInUse }) => {
   const [fontCategory, setFontCategory] = useState<'all' | AppFontCategory>('all');
+  const [isFontPickerOpen, setFontPickerOpen] = useState(false);
+  const [pendingCurrency, setPendingCurrency] = useState<string | null>(null);
   const activeCurrencyCode = normalizeCurrency(preferences.currency);
   const [specimen, setSpecimen] = useState(() => formatCurrency(125480, activeCurrencyCode));
 
   const set = <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) =>
-    setPreferences(prev => (typeof prev === 'object' && prev !== null ? { ...prev, [key]: value } : { ...preferences, [key]: value }));
+    setPreferences(prev => ({ ...prev, [key]: value }));
 
   const currencyList = useMemo(currencyOptions, []);
   const rateSource = preferences.ratesUpdatedAt
@@ -169,16 +182,37 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
     : 'Rates haven’t been fetched yet.';
 
   const currentFont = normalizeFontKey(preferences.appFont || 'manrope');
+  const activeFontDef = useMemo(() => FONT_LIST.find(font => normalizeFontKey(font.id) === currentFont) ?? FONT_LIST[0], [currentFont]);
   const fonts = useMemo(() => (fontCategory === 'all' ? FONT_LIST : FONT_LIST.filter(font => font.category === fontCategory)), [fontCategory]);
 
-  // The picker previews every face, so load them now (and only now) rather than at startup.
-  useEffect(() => { fonts.forEach(font => ensureFontLoaded(font.id)); }, [fonts]);
+  // Only load preview faces when the user opens the typeface picker, not on every visit to Preferences.
+  useEffect(() => {
+    if (!isFontPickerOpen) return;
+    fonts.forEach(font => ensureFontLoaded(font.id));
+  }, [fonts, isFontPickerOpen]);
+
+  const applyCurrencyChange = (id: string) => {
+    const normalized = normalizeCurrency(id);
+    setMainCurrency(normalized);
+    set('currency', currencyPreference(id));
+    setSpecimen(formatCurrency(125480, normalized));
+    setPendingCurrency(null);
+    toast.success(`Main currency changed to ${normalized}`);
+  };
 
   return (
     <div className="space-y-8 max-md:space-y-5">
       <SettingsSubpageHeader title="Preferences" setCurrentPage={setCurrentPage} />
+      <ConfirmDialog
+        isOpen={pendingCurrency !== null}
+        onClose={() => setPendingCurrency(null)}
+        onConfirm={() => { if (pendingCurrency) applyCurrencyChange(pendingCurrency); }}
+        title={`Switch main currency to ${pendingCurrency ? normalizeCurrency(pendingCurrency) : ''}?`}
+        message="Totals, charts, and budgets across Crystal will convert into the new main currency using your exchange rates."
+        confirmLabel="Switch currency"
+      />
 
-      <SettingsGroup id="preferences-appearance" title="Appearance" description="How Crystal looks.">
+      <SettingsGroup id="preferences-appearance" title="Appearance" description="How Crystal looks across your devices.">
         <p className="type-label mb-1.5 text-ink">Theme</p>
         <SegmentedControl items={THEMES} activeId={theme} onChange={id => setTheme(id as Theme)} />
 
@@ -195,38 +229,54 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
         </div>
 
         <p className="type-label mb-1.5 mt-6 text-ink">Accent colour</p>
-        <AccentPicker />
+        <AccentPicker value={preferences.accent} onSelect={id => set('accent', id)} />
 
-        <div className="mt-6 flex flex-wrap items-end justify-between gap-3">
-          <p className="type-label text-ink">Typeface</p>
-          <SegmentedControl
-            scrollable
-            items={FONT_CATEGORIES.map(category => ({ id: category.id, label: category.id === 'all' ? 'All' : category.label.split(' ')[0] }))}
-            activeId={fontCategory}
-            onChange={id => setFontCategory(id as 'all' | AppFontCategory)}
-          />
-        </div>
-        <TextInput label="Sample text" className="mt-3" value={specimen} onChange={setSpecimen} />
-        <div className="mt-3 grid gap-2 sm:grid-cols-2 md:max-h-96 md:overflow-y-auto">
-          {fonts.map(font => {
-            const isSelected = currentFont === normalizeFontKey(font.id);
-            return (
-              <button
-                key={font.id}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => set('appFont', font.id)}
-                className={cn('min-w-0 cursor-pointer rounded-[var(--radius-md)] border p-3 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary',
-                  isSelected ? 'border-primary bg-inset' : 'border-line hover:bg-inset')}
-              >
-                <span className="flex items-center justify-between gap-2">
-                  <span className="type-caption truncate text-muted">{font.label}</span>
-                  {isSelected && <Icon name="check" size={16} weight="bold" className="shrink-0 text-primary" />}
-                </span>
-                <span className="mt-1 block truncate text-lg text-ink" style={{ fontFamily: font.fontFamily }}>{specimen || font.sampleText}</span>
-              </button>
-            );
-          })}
+        <div className="mt-6 border-t border-line pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="type-label text-ink">Typeface</p>
+              <p className="mt-0.5 truncate text-base text-ink" style={{ fontFamily: activeFontDef?.fontFamily }}>
+                {activeFontDef?.label ?? 'Manrope'} — {specimen}
+              </p>
+            </div>
+            <Button variant="secondary" size="sm" onPress={() => setFontPickerOpen(open => !open)}>
+              {isFontPickerOpen ? 'Hide fonts' : 'Change typeface'}
+            </Button>
+          </div>
+          {isFontPickerOpen && (
+            <div className="mt-4 space-y-3">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <TextInput label="Sample text" className="min-w-0 flex-1 basis-56" value={specimen} onChange={setSpecimen} />
+                <SegmentedControl
+                  scrollable
+                  items={FONT_CATEGORIES.map(category => ({ id: category.id, label: category.id === 'all' ? 'All' : category.label.split(' ')[0] }))}
+                  activeId={fontCategory}
+                  onChange={id => setFontCategory(id as 'all' | AppFontCategory)}
+                />
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2 md:max-h-96 md:overflow-y-auto">
+                {fonts.map(font => {
+                  const isSelected = currentFont === normalizeFontKey(font.id);
+                  return (
+                    <button
+                      key={font.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => set('appFont', font.id)}
+                      className={cn('min-w-0 cursor-pointer rounded-[var(--radius-md)] border p-3 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary',
+                        isSelected ? 'border-primary bg-inset' : 'border-line hover:bg-inset')}
+                    >
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="type-caption truncate text-muted">{font.label}</span>
+                        {isSelected && <Icon name="check" size={16} weight="bold" className="shrink-0 text-primary" />}
+                      </span>
+                      <span className="mt-1 block truncate text-lg text-ink" style={{ fontFamily: font.fontFamily }}>{specimen || font.sampleText}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </SettingsGroup>
 
@@ -239,9 +289,8 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
             onChange={id => {
               if (!id) return;
               const normalized = normalizeCurrency(id);
-              setMainCurrency(normalized);
-              set('currency', currencyPreference(id));
-              setSpecimen(formatCurrency(125480, normalized));
+              if (normalized === activeCurrencyCode) return;
+              setPendingCurrency(id);
             }}
           />
           <Combobox label="Country" options={toOptions(COUNTRY_OPTIONS)} value={preferences.country} onChange={id => id && set('country', id)} />
@@ -253,16 +302,31 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
         <ExchangeRates preferences={preferences} setPreferences={setPreferences} currenciesInUse={currenciesInUse} />
       </SettingsGroup>
 
-      <SettingsGroup id="preferences-calendar" title="Calendar">
+      <SettingsGroup id="preferences-calendar" title="Calendar & numbers">
         <div className="grid gap-4 md:grid-cols-2">
-          <Select label="Date format" options={DATE_FORMATS} value={preferences.dateFormat || 'DD/MM/YYYY'} onChange={id => set('dateFormat', id as AppPreferences['dateFormat'])} />
+          <Select
+            label="Date format"
+            options={DATE_FORMATS}
+            value={preferences.dateFormat || 'DD/MM/YYYY'}
+            onChange={id => set('dateFormat', id as AppPreferences['dateFormat'])}
+          />
+          <Select
+            label="Number format"
+            options={NUMBER_FORMATS}
+            value={preferences.numberFormat || 'auto'}
+            onChange={id => set('numberFormat', id as AppPreferences['numberFormat'])}
+          />
           <Select
             label="Financial year starts in"
+            className="md:col-span-2 md:max-w-sm"
             options={MONTHS.map((month, index) => ({ id: String(index + 1), label: month }))}
             value={String(preferences.financialYearStartMonth || 1)}
             onChange={id => set('financialYearStartMonth', Number(id))}
           />
         </div>
+        <p className="type-caption mt-3 text-muted">
+          Today renders as <span className="font-medium text-ink tabular-nums">{formatDate(new Date(), preferences.dateFormat || 'DD/MM/YYYY')}</span> · Sample amount: <span className="font-medium text-ink tabular-nums">{formatCurrency(1234.56, activeCurrencyCode)}</span>.
+        </p>
       </SettingsGroup>
 
       <SettingsGroup id="preferences-defaults" title="Defaults" description="What pages show when you first open them.">

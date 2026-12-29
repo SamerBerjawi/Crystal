@@ -99,19 +99,31 @@ export function sanitizeString(str: string): string {
 /** The three-letter code of a currency, for Intl. The app writes some as "EUR (€)", which Intl rejects. */
 export const currencyCode = (currency: string): string => currency.match(/^[A-Za-z]{3}/)?.[0].toUpperCase() ?? 'EUR';
 
+let currentNumberLocale = 'en-US';
+
+export const setNumberLocale = (locale?: string): void => {
+    if (!locale || locale === 'auto') {
+        currentNumberLocale = 'en-US';
+        return;
+    }
+    currentNumberLocale = locale;
+};
+
+export const getNumberLocale = (): string => currentNumberLocale;
+
 export function formatCurrency(amount: number, currency: Currency, options?: { showPlusSign?: boolean, compact?: boolean }): string {
     // Handle both "EUR" and "EUR (€)" formats
     const cleanCurrency = normalizeCurrency(currency);
     const digits = currencyDigits(cleanCurrency);
 
     if (cleanCurrency === 'BTC') {
-        return `${amount.toLocaleString('en-US', {
+        return `${amount.toLocaleString(currentNumberLocale, {
             minimumFractionDigits: 2,
             maximumFractionDigits: digits,
         })} BTC`;
     }
 
-    const formatter = new Intl.NumberFormat('en-US', {
+    const formatter = new Intl.NumberFormat(currentNumberLocale, {
         minimumFractionDigits: options?.compact ? 0 : digits,
         maximumFractionDigits: options?.compact ? Math.min(digits, 1) : digits,
         notation: options?.compact ? 'compact' : 'standard',
@@ -313,10 +325,15 @@ export const formatDate = (
     const day = String(date.getDate()).padStart(2, '0');
     const month = String(date.getMonth() + 1).padStart(2, '0');
     const year = String(date.getFullYear());
+    const shortWeekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    if (desiredFormat === 'EEE, D MMM YYYY') {
+        return `${shortWeekdays[date.getDay()]}, ${date.getDate()} ${shortMonths[date.getMonth()]} ${year}`;
+    }
 
     if (opts.style === 'short') {
-        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        const shortMonth = monthNames[date.getMonth()];
+        const shortMonth = shortMonths[date.getMonth()];
         if (desiredFormat.startsWith('MM')) {
             return `${shortMonth} ${date.getDate()}, ${year}`;
         }

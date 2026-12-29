@@ -131,9 +131,11 @@ export const initializeDatabase = async () => {
                 revoked_at TIMESTAMPTZ,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                user_agent TEXT,
                 FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             )
         `);
+        await db.query(`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS user_agent TEXT`);
         // Alerts sent from the server (ntfy, Gotify or a webhook). The token is encrypted and never sent to the browser.
         await db.query(`
             CREATE TABLE IF NOT EXISTS alert_settings (

@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { toLocalISOString } from '../utils';
 import { fetchCredentialStatus, fetchRedirectUrl, loadEnableBankingConfig, persistEnableBankingConfig } from '../utils/enableBankingStorage';
+import { countryForCity } from '../utils/taxCountries';
 import BankConnectDialog, { BankForm, BankOption } from './BankConnectDialog';
 import BankConnectionCard from './BankConnectionCard';
 import BankLinkDialog from './BankLinkDialog';
@@ -19,6 +20,8 @@ import { EmptyState } from './ui/States';
 interface EnableBankingIntegrationCardProps {
   connections: EnableBankingConnection[];
   accounts: Account[];
+  /** Default country name from Settings › Preferences (e.g. "Belgium"). */
+  defaultCountry?: string;
   /** Changes when the saved application ID or key changes elsewhere on the page. */
   credentialsRevision?: number;
   isConnectOpen: boolean;
@@ -48,6 +51,7 @@ interface EnableBankingIntegrationCardProps {
 export const EnableBankingIntegrationCard: React.FC<EnableBankingIntegrationCardProps> = ({
   connections,
   accounts,
+  defaultCountry,
   credentialsRevision = 0,
   isConnectOpen,
   onConnectOpenChange,
@@ -60,7 +64,7 @@ export const EnableBankingIntegrationCard: React.FC<EnableBankingIntegrationCard
 }) => {
   const [formState, setFormState] = useState<BankForm>({
     applicationId: '',
-    countryCode: 'FI',
+    countryCode: countryForCity(defaultCountry) ?? 'FI',
     clientCertificate: '',
     selectedBank: '',
     psuType: 'personal',

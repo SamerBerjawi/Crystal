@@ -46,8 +46,9 @@ const TaxPack: React.FC<{ defaultCity?: string; investmentTransactions: Investme
     return ids.size === 0 ? transactions : transactions.filter(tx => ids.has(tx.accountId));
   }, [transactions, accounts]);
 
+  const fromPrefCountry = useMemo(() => countryForCity(preferences.country), [preferences.country]);
   const fromCity = useMemo(() => countryForCity(defaultCity), [defaultCity]);
-  const countryCode = preferences.taxPack?.country ?? fromCity ?? 'XX';
+  const countryCode = preferences.taxPack?.country ?? fromPrefCountry ?? fromCity ?? 'XX';
   const country = countryByCode(countryCode);
   const costBasisMethod: CostBasisMethod = preferences.taxPack?.costBasisMethod ?? 'average';
   const today = useMemo(() => new Date().toISOString().slice(0, 10), []);

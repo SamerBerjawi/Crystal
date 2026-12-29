@@ -59,7 +59,35 @@ const registerRateLimiter = createRateLimiter({
 
 const loginRateLimiters = [loginClientLimiter, loginAccountLimiter, loginAttemptLimiter];
 
-async function performLogin(userId: number, email: string) {
+function describeDevice(userAgent?: string | null): string {
+    const ua = (userAgent || '').trim();
+    if (!ua) return 'Signed-in session';
+    const browser = /Edg\//i.test(ua)
+        ? 'Edge'
+        : /OPR\/|Opera/i.test(ua)
+            ? 'Opera'
+            : /Firefox\//i.test(ua)
+                ? 'Firefox'
+                : /Chrome\//i.test(ua) && !/Chromium/i.test(ua)
+                    ? 'Chrome'
+                    : /Safari\//i.test(ua) && !/Chrome\//i.test(ua)
+                        ? 'Safari'
+                        : 'Browser';
+    const os = /iPhone|iPad|iPod/i.test(ua)
+        ? 'iOS'
+        : /Android/i.test(ua)
+            ? 'Android'
+            : /Mac OS X|Macintosh/i.test(ua)
+                ? 'macOS'
+                : /Windows/i.test(ua)
+                    ? 'Windows'
+                    : /Linux/i.test(ua)
+                        ? 'Linux'
+                        : 'device';
+    return `${browser} on ${os}`;
+}
+
+async function performLogin(userId: number, email: string, userAgent?: string | null) {
     const dataSql = `SELECT data FROM financial_data WHERE user_id = $1`;
     const dataResult = await db.query(dataSql, [userId]);
 
@@ -68,9 +96,10 @@ async function performLogin(userId: number, email: string) {
     const user = userUpdateRes.rows[0];
     const sessionId = issueSessionId();
     const sessionExpiresAt = buildSessionExpiry();
+    const cleanAgent = typeof userAgent === 'string' && userAgent.trim() ? userAgent.trim().slice(0, 512) : null;
     await db.query(
-        `INSERT INTO user_sessions (id, user_id, expires_at) VALUES ($1, $2, $3)`,
-        [sessionId, user.id, sessionExpiresAt.toISOString()]
+        `INSERT INTO user_sessions (id, user_id, expires_at, user_agent) VALUES ($1, $2, $3, $4)`,
+        [sessionId, user.id, sessionExpiresAt.toISOString(), cleanAgent]
     );
 
     const token = jwt.sign({ id: user.id, email: user.email, sid: sessionId }, JWT_SECRET, {
@@ -142,7 +171,7 @@ router.post('/register', registerRateLimiter, async (req, res) => {
         await client.query('COMMIT');
         clearUserCountCache();
 
-        const loginData = await performLogin(newUser.id, newUser.email);
+        const loginData = await performLogin(newUser.id, newUser.email, req.get('user-agent'));
         setAuthCookie(res, loginData.token, loginData.sessionExpiresAt);
         res.status(201).json({ user: loginData.user, financialData: loginData.financialData });
     } catch (err) {
@@ -176,7 +205,7 @@ router.post('/login', ...loginRateLimiters, async (req, res) => {
             return res.status(401).json({ message: 'Invalid credentials' });
         }
 
-        const loginData = await performLogin(user.id, user.email);
+        const loginData = await performLogin(user.id, user.email, req.get('user-agent'));
         setAuthCookie(res, loginData.token, loginData.sessionExpiresAt);
         res.json({ user: loginData.user, financialData: loginData.financialData });
     } catch (err) {
@@ -248,7 +277,8 @@ router.get('/sessions', authenticateToken, async (req: AuthRequest, res) => {
                     created_at AS "createdAt",
                     last_seen_at AS "lastSeenAt",
                     expires_at AS "expiresAt",
-                    locked_at IS NOT NULL AS "isLocked"
+                    locked_at IS NOT NULL AS "isLocked",
+                    user_agent AS "userAgent"
              FROM user_sessions
              WHERE user_id = $1
                AND revoked_at IS NULL
@@ -257,13 +287,47 @@ router.get('/sessions', authenticateToken, async (req: AuthRequest, res) => {
             [userId]
         );
         const sessions = result.rows.map((row: any) => ({
-            ...row,
+            id: row.id,
+            createdAt: row.createdAt,
+            lastSeenAt: row.lastSeenAt,
+            expiresAt: row.expiresAt,
+            isLocked: row.isLocked,
+            device: describeDevice(row.userAgent),
             isCurrent: row.id === currentSessionId,
         }));
         res.json({ sessions });
     } catch (err) {
         console.error('Failed to list sessions:', err);
         res.status(500).json({ message: 'Failed to list active sessions.' });
+    }
+});
+
+router.delete('/sessions/:id', authenticateToken, async (req: AuthRequest, res) => {
+    const userId = req.user?.id;
+    const currentSessionId = req.user?.sessionId;
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+        return res.status(400).json({ message: 'Session ID is required.' });
+    }
+    if (targetId === currentSessionId) {
+        return res.status(400).json({ message: 'Use Sign out to end your current session.' });
+    }
+    try {
+        const result = await db.query(
+            `UPDATE user_sessions
+             SET revoked_at = NOW()
+             WHERE user_id = $1
+               AND id = $2
+               AND revoked_at IS NULL`,
+            [userId, targetId]
+        );
+        if ((result.rowCount ?? 0) === 0) {
+            return res.status(404).json({ message: 'Session not found.' });
+        }
+        res.json({ message: 'Session signed out.' });
+    } catch (err) {
+        console.error('Failed to revoke session:', err);
+        res.status(500).json({ message: 'Failed to sign out session.' });
     }
 });
 

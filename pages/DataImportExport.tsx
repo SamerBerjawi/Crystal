@@ -10,7 +10,7 @@ import SmartRestoreModal from '../components/SmartRestoreModal';
 import { Button, IconButton } from '../components/ui/Actions';
 import { Badge, ShowMore } from '../components/ui/Display';
 import { ConfirmDialog, Dialog } from '../components/ui/Overlays';
-import { EmptyState } from '../components/ui/States';
+import { EmptyState, Banner } from '../components/ui/States';
 import { arrayToCSV, downloadCSV, toLocalISOString } from '../utils';
 import { applyRestore, buildCsvExports, buildJsonExport, ExportConfig, RestoreStrategy } from '../utils/dataTransfer';
 
@@ -68,10 +68,19 @@ const DataImportExportPage: React.FC<DataImportExportProps> = props => {
   const [isRestoring, setRestoring] = useState(false);
   const [viewing, setViewing] = useState<ImportExportHistoryItem | null>(null);
   const [resetStep, setResetStep] = useState<0 | 1 | 2>(0);
+  const [deletingHistory, setDeletingHistory] = useState<ImportExportHistoryItem | null>(null);
   const [visibleHistory, setVisibleHistory] = useState(HISTORY_PAGE);
 
   const history = useMemo(() => [...props.history].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()), [props.history]);
   const countOf = (type: ImportExportHistoryItem['type']) => history.filter(item => item.type === type).length;
+
+  const lastBackup = useMemo(() => {
+    const entry = history.find(item => (item.type === 'export' && item.dataType === 'snapshot') || item.fileName.toLowerCase().endsWith('.json'));
+    if (!entry) return null;
+    const days = Math.max(0, Math.floor((Date.now() - new Date(entry.date).getTime()) / 86_400_000));
+    return { date: entry.date, days };
+  }, [history]);
+  const needsBackupReminder = props.transactions.length > 0 && (!lastBackup || lastBackup.days >= 30);
 
   const runExport = (config: ExportConfig) => {
     const source = {
@@ -109,7 +118,15 @@ const DataImportExportPage: React.FC<DataImportExportProps> = props => {
         stats={[
           { label: 'Imports', icon: 'download-04', value: countOf('import') },
           { label: 'Exports', icon: 'upload-04', value: countOf('export') },
-          { label: 'Restores', icon: 'refresh', value: countOf('restore') },
+          lastBackup
+            ? {
+              label: 'Days since backup',
+              icon: 'clock-01',
+              value: lastBackup.days,
+              badge: lastBackup.days === 0 ? 'today' : lastBackup.days >= 30 ? 'due' : 'recent',
+              badgeTone: lastBackup.days >= 30 ? 'butter' : 'pine',
+            }
+            : { label: 'Restores', icon: 'refresh', value: countOf('restore'), badge: 'no backup', badgeTone: 'butter' },
         ]}
       />
 
@@ -161,24 +178,47 @@ const DataImportExportPage: React.FC<DataImportExportProps> = props => {
         requireText="RESET"
         isDestructive
       />
+      <ConfirmDialog
+        isOpen={deletingHistory !== null}
+        onClose={() => setDeletingHistory(null)}
+        onConfirm={() => {
+          if (deletingHistory) {
+            props.onDeleteHistoryItem(deletingHistory.id);
+            toast.success('Removed from history');
+          }
+          setDeletingHistory(null);
+        }}
+        title="Remove history entry?"
+        message={deletingHistory ? `Removes "${deletingHistory.fileName}" from this log. Your accounts and transactions are untouched.` : ''}
+        confirmLabel="Remove"
+        isDestructive
+      />
 
-      <SettingsGroup title="Import and export" description="Move data in and out as spreadsheets.">
+      {needsBackupReminder && (
+        <Banner tone="attention" actionLabel="Back up now" onAction={() => setExportFormat('json')}>
+          {lastBackup
+            ? `Your last full backup was ${lastBackup.days} days ago. Download a fresh copy to stay safe.`
+            : 'You haven’t downloaded a full backup yet. Save a JSON copy before making big changes.'}
+        </Banner>
+      )}
+
+      <SettingsGroup id="data-csv" title="CSV spreadsheets" description="Move transactions or accounts in and out as spreadsheets.">
         <div className="divide-y divide-line">
-          <ActionRow title="Import" description="Bring in transactions or accounts from a CSV file.">
+          <ActionRow title="Import CSV" description="Bring in transactions or accounts from a CSV file.">
             <Button variant="secondary" size="sm" icon="upload-04" onPress={() => setChoosingImport(true)}>Import</Button>
           </ActionRow>
-          <ActionRow title="Export" description="Download your data as CSV tables.">
+          <ActionRow title="Export CSV" description="Download your data as CSV tables.">
             <Button variant="secondary" size="sm" icon="download-04" onPress={() => setExportFormat('csv')}>Export</Button>
           </ActionRow>
         </div>
       </SettingsGroup>
 
-      <SettingsGroup title="Backups" description="A full copy of Crystal in one file.">
+      <SettingsGroup id="data-backup" title="Full JSON backups" description="A complete copy of Crystal in one file.">
         <div className="divide-y divide-line">
-          <ActionRow title="Back up" description="Download everything as a JSON file.">
+          <ActionRow title="Back up (JSON)" description={lastBackup ? `Last backup: ${new Date(lastBackup.date).toLocaleDateString()}.` : 'Download everything as a JSON file.'}>
             <Button variant="secondary" size="sm" icon="download-04" onPress={() => setExportFormat('json')}>Back up</Button>
           </ActionRow>
-          <ActionRow title="Restore" description="Merge or replace data from a backup, section by section.">
+          <ActionRow title="Restore (JSON)" description="Merge or replace data from a backup, section by section.">
             <Button variant="secondary" size="sm" icon="refresh" onPress={() => setRestoring(true)}>Restore</Button>
           </ActionRow>
         </div>
@@ -203,7 +243,7 @@ const DataImportExportPage: React.FC<DataImportExportProps> = props => {
                     : <Badge tone={STATUS_TONE[item.status] ?? 'neutral'}>{item.status}</Badge>}
                   <div className="flex items-center">
                     {item.type === 'import' && <IconButton icon="view" label={`Open ${item.fileName}`} onPress={() => setViewing(item)} />}
-                    <IconButton icon="delete-02" label={`Remove ${item.fileName} from history`} onPress={() => props.onDeleteHistoryItem(item.id)} />
+                    <IconButton icon="delete-02" label={`Remove ${item.fileName} from history`} onPress={() => setDeletingHistory(item)} />
                   </div>
                 </li>
               ))}

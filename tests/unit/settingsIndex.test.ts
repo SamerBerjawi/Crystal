@@ -19,6 +19,7 @@ test('every anchor exists on its page', () => {
   const sources: Record<string, string> = {
     'Personal Info': readFileSync('pages/PersonalInfo.tsx', 'utf8'),
     Preferences: readFileSync('pages/Preferences.tsx', 'utf8'),
+    Integrations: readFileSync('pages/Integrations.tsx', 'utf8'),
     'Data Management': readFileSync('pages/DataImportExport.tsx', 'utf8'),
   };
   for (const entry of SETTINGS_INDEX.filter(item => item.anchor)) {

@@ -122,6 +122,7 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
   const merchantLogoOverrides = usePreferencesSelector(p => p.merchantLogoOverrides || EMPTY_OBJECT);
   const merchantRules = usePreferencesSelector(p => p.merchantRules || EMPTY_OBJECT) as Record<string, MerchantRule>;
   const showBalanceAdjustments = usePreferencesSelector(p => p.showBalanceAdjustments ?? true);
+  const dateFormat = usePreferencesSelector(p => p.dateFormat);
   const appliedInitialFiltersRef = useRef<{ account: string | null; tag: string | null } | null>(null);
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -519,8 +520,8 @@ const LedgerView: React.FC<TransactionsProps> = ({ user, initialAccountFilter, i
   }, [visibleCount, displayItemsWithSubs.length]);
 
   const tableRenderItems = useMemo(
-    () => buildLedgerTableRenderItems(paginatedItems, selectedAccountIds, resolveTransferDisplay),
-    [paginatedItems, selectedAccountIds, resolveTransferDisplay],
+    () => buildLedgerTableRenderItems(paginatedItems, selectedAccountIds, resolveTransferDisplay, dateFormat),
+    [paginatedItems, selectedAccountIds, resolveTransferDisplay, dateFormat],
   );
 
   const handleHeaderSort = useCallback((column: string) => {

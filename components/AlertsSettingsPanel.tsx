@@ -125,23 +125,48 @@ const AlertsSettingsPanel: React.FC = () => {
 
   const needsTopic = kind === 'ntfy';
   const tokenLabel = kind === 'gotify' ? 'Application token' : kind === 'ntfy' ? 'Access token (optional)' : 'Bearer token (optional)';
+  const parsedPercent = toNumber(percent, Number.NaN);
+  const parsedFloor = toNumber(floor, Number.NaN);
+  const parsedDays = toNumber(days, Number.NaN);
+  const percentError = rules.budget && (!Number.isFinite(parsedPercent) || parsedPercent < 50 || parsedPercent > 99)
+    ? 'Enter a value between 50 and 99.'
+    : undefined;
+  const daysError = rules.lowBalance && (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 30)
+    ? 'Enter a value between 1 and 30 days.'
+    : undefined;
+  const floorError = rules.lowBalance && !Number.isFinite(parsedFloor)
+    ? 'Enter a valid number.'
+    : undefined;
+  const urlError = enabled && !url.trim()
+    ? 'Enter a server or webhook address to turn alerts on.'
+    : undefined;
+  const hasValidationError = Boolean(percentError || daysError || floorError || urlError);
+
+  const rulesChanged = saved.rules.consent !== rules.consent
+    || saved.rules.budget !== rules.budget
+    || saved.rules.duplicate !== rules.duplicate
+    || saved.rules.lowBalance !== rules.lowBalance
+    || saved.rules.priceHike !== rules.priceHike
+    || saved.rules.weekly !== rules.weekly;
   const channelChanged = !saved.channel || saved.channel.kind !== kind || saved.channel.url !== url.trim() || saved.channel.topic !== topic.trim() || token !== '';
-  const isDirty = enabled !== saved.enabled || channelChanged
-    || JSON.stringify(rules) !== JSON.stringify(saved.rules)
-    || toNumber(percent, 80) / 100 !== saved.rules.budgetThreshold || toNumber(floor, 0) !== saved.rules.lowBalanceFloor || Math.round(toNumber(days, 7)) !== saved.rules.lowBalanceDays;
+  const isDirty = enabled !== saved.enabled || channelChanged || rulesChanged
+    || (Number.isFinite(parsedPercent) && parsedPercent / 100 !== saved.rules.budgetThreshold)
+    || (Number.isFinite(parsedFloor) && parsedFloor !== saved.rules.lowBalanceFloor)
+    || (Number.isFinite(parsedDays) && Math.round(parsedDays) !== saved.rules.lowBalanceDays);
 
   const buildPayload = () => ({
     enabled,
     channel: url.trim() ? { kind, url: url.trim(), topic: topic.trim(), ...(token ? { token } : {}) } : null,
     rules: {
       ...rules,
-      budgetThreshold: Math.min(99, Math.max(50, toNumber(percent, 80))) / 100,
-      lowBalanceFloor: toNumber(floor, 0),
-      lowBalanceDays: Math.min(30, Math.max(1, Math.round(toNumber(days, 7)))),
+      budgetThreshold: Math.min(99, Math.max(50, Number.isFinite(parsedPercent) ? parsedPercent : 80)) / 100,
+      lowBalanceFloor: Number.isFinite(parsedFloor) ? parsedFloor : 0,
+      lowBalanceDays: Math.min(30, Math.max(1, Math.round(Number.isFinite(parsedDays) ? parsedDays : 7))),
     },
   });
 
   const save = async () => {
+    if (hasValidationError) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -205,7 +230,7 @@ const AlertsSettingsPanel: React.FC = () => {
         <h4 className="type-label text-muted">Delivery channel</h4>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Select label="Send with" value={kind} onChange={id => { setKind(id as ChannelKind); if (id === 'ntfy' && !url.trim()) setUrl('https://ntfy.sh'); }} options={KINDS.map(({ id, label, description }) => ({ id, label, description }))} />
-          <TextInput label={kind === 'webhook' ? 'Webhook address' : 'Server address'} autoComplete="off" value={url} onChange={setUrl} help={saved.privateUrlsAllowed ? 'Addresses on your own network are allowed.' : 'A public address. Addresses on your own network need ALERTS_ALLOW_PRIVATE_URLS=true on the server.'} />
+          <TextInput label={kind === 'webhook' ? 'Webhook address' : 'Server address'} autoComplete="off" value={url} onChange={setUrl} error={urlError} help={saved.privateUrlsAllowed ? 'Addresses on your own network are allowed.' : 'A public address. Addresses on your own network need ALERTS_ALLOW_PRIVATE_URLS=true on the server.'} />
           {needsTopic && <TextInput label="Topic" autoComplete="off" value={topic} onChange={setTopic} help="Pick something hard to guess: anyone who knows a public ntfy topic can read it." />}
           <TextInput label={tokenLabel} type="password" autoComplete="new-password" value={token} onChange={setToken} placeholder={saved.channel?.hasToken ? 'Saved. Type to replace it.' : ''} help="Stored encrypted on the server and never shown again." />
         </div>
@@ -219,13 +244,13 @@ const AlertsSettingsPanel: React.FC = () => {
               <Switch isSelected={rules[row.key]} onChange={value => setRule(row.key, value)}>{row.label}</Switch>
               {row.key === 'lowBalance' && rules.lowBalance && (
                 <div className="grid grid-cols-1 gap-3 pl-1 pt-1 md:grid-cols-2">
-                  <TextInput label="Low balance below" inputMode="decimal" value={floor} onChange={setFloor} help="In each checking account's own currency." />
-                  <TextInput label="Look ahead (days)" inputMode="numeric" value={days} onChange={setDays} help="Scheduled bills and recurring items within 1–30 days." />
+                  <TextInput label="Low balance below" inputMode="decimal" value={floor} onChange={setFloor} error={floorError} help="In each checking account's own currency." />
+                  <TextInput label="Look ahead (days)" inputMode="numeric" value={days} onChange={setDays} error={daysError} help="Scheduled bills and recurring items within 1–30 days." />
                 </div>
               )}
               {row.key === 'budget' && rules.budget && (
                 <div className="max-w-xs pl-1 pt-1">
-                  <TextInput label="Budget warning at (%)" inputMode="numeric" value={percent} onChange={setPercent} help="Between 50 and 99. Also alerts again at 100%." />
+                  <TextInput label="Budget warning at (%)" inputMode="numeric" value={percent} onChange={setPercent} error={percentError} help="Between 50 and 99. Also alerts again at 100%." />
                 </div>
               )}
             </div>
@@ -263,8 +288,8 @@ const AlertsSettingsPanel: React.FC = () => {
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button onPress={save} isDisabled={isBusy || !isDirty}>Save settings</Button>
-        <Button variant="secondary" onPress={sendTest} isDisabled={isBusy || !url.trim()}>
+        <Button onPress={save} isDisabled={isBusy || !isDirty || hasValidationError}>Save settings</Button>
+        <Button variant="secondary" onPress={sendTest} isDisabled={isBusy || !url.trim() || hasValidationError}>
           {isDirty ? 'Save & send test' : 'Send a test'}
         </Button>
       </div>
