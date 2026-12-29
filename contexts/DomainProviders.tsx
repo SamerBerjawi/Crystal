@@ -1,6 +1,8 @@
 
 import React, { createContext, useContext, useMemo, useRef, ReactNode } from 'react';
 import { I18nProvider } from 'react-aria-components';
+import { setNumberLocale } from '../utils';
+import { setDateFormatPreference, setTimeZonePreference } from '../utils/dateFormat';
 import { Account, AppPreferences, Transaction, Warrant, Invoice, CleanupProposal } from '../types';
 
 export const getLocaleForDateFormat = (format?: string): string => {
@@ -79,6 +81,9 @@ export const AccountsProvider: React.FC<{ children: ReactNode; value: AccountsCo
 
 export const PreferencesProvider: React.FC<{ children: ReactNode; value: PreferencesContextValue }> = ({ children, value }) => {
   const memoValue = useMemo(() => value, [value]);
+  setDateFormatPreference(value.preferences?.dateFormat);
+  setTimeZonePreference(value.preferences?.timezone);
+  setNumberLocale(value.preferences?.numberFormat);
   const racLocale = useMemo(() => getLocaleForDateFormat(value.preferences?.dateFormat), [value.preferences?.dateFormat]);
   return (
     <PreferencesContext.Provider value={memoValue}>

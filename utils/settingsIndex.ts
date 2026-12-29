@@ -33,6 +33,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   preference('timezone', 'Timezone', 'preferences-region'),
   preference('rates', 'Exchange rates', 'preferences-rates'),
   preference('date-format', 'Date format', 'preferences-calendar'),
+  preference('number-format', 'Number format', 'preferences-calendar'),
   preference('fiscal-year', 'Financial year start', 'preferences-calendar'),
   preference('default-period', 'Default Overview period', 'preferences-defaults'),
   preference('forecast-horizon', 'Default forecast length', 'preferences-defaults'),

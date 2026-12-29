@@ -9,7 +9,6 @@ import { Switch, TextInput } from '../components/ui/Fields';
 import { formatCurrency, formatDate, normalizeCurrency, setMainCurrency } from '../utils';
 import { currencyOptions, currencyPreference } from '../utils/currencies';
 import Icon from '../components/ui/Icon';
-import { Badge } from '../components/ui/Display';
 import { ConfirmDialog } from '../components/ui/Overlays';
 import { Combobox, Select } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
@@ -44,6 +43,14 @@ const DATE_FORMATS = [
   { id: 'EEE, D MMM YYYY', label: 'Mon, 4 Jan 2027', description: 'Weekday, day month year' },
 ];
 
+const NUMBER_FORMATS = [
+  { id: 'auto', label: 'Default (1,234.56)', description: 'Comma thousands, dot decimal' },
+  { id: 'en-US', label: '1,234.56 (US)', description: 'Comma thousands, dot decimal' },
+  { id: 'en-GB', label: '1,234.56 (UK)', description: 'Comma thousands, dot decimal' },
+  { id: 'de-DE', label: '1.234,56 (EU)', description: 'Dot thousands, comma decimal' },
+  { id: 'fr-FR', label: '1 234,56 (FR)', description: 'Space thousands, comma decimal' },
+];
+
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const FONT_LIST = Object.values(FONT_DEFINITIONS).filter(
@@ -51,10 +58,11 @@ const FONT_LIST = Object.values(FONT_DEFINITIONS).filter(
 );
 
 /** Five colour presets. Each swatch shows the colour for the current theme and is named, since colour alone is not enough. */
-const AccentPicker: React.FC = () => {
-  const [accent, setAccent] = useState<AccentId>(readAccent);
+const AccentPicker: React.FC<{ value?: AccentId; onSelect: (id: AccentId) => void }> = ({ value, onSelect }) => {
+  const [accent, setAccent] = useState<AccentId>(() => value ?? readAccent());
   const isDark = useIsDark();
-  const choose = (id: AccentId) => { setAccent(id); applyAccent(id); };
+  useEffect(() => { if (value) setAccent(value); }, [value]);
+  const choose = (id: AccentId) => { setAccent(id); applyAccent(id); onSelect(id); };
   return (
     <div role="radiogroup" aria-label="Accent colour" className="flex flex-wrap gap-2">
       {ACCENTS.map(option => {
@@ -204,11 +212,8 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
         confirmLabel="Switch currency"
       />
 
-      <SettingsGroup id="preferences-appearance" title="Appearance" description="How Crystal looks.">
-        <div className="mb-1.5 flex flex-wrap items-center gap-2">
-          <p className="type-label text-ink">Theme</p>
-          <Badge tone="neutral">This device only</Badge>
-        </div>
+      <SettingsGroup id="preferences-appearance" title="Appearance" description="How Crystal looks across your devices.">
+        <p className="type-label mb-1.5 text-ink">Theme</p>
         <SegmentedControl items={THEMES} activeId={theme} onChange={id => setTheme(id as Theme)} />
 
         <div className="mt-5">
@@ -223,11 +228,8 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
           </Switch>
         </div>
 
-        <div className="mb-1.5 mt-6 flex flex-wrap items-center gap-2">
-          <p className="type-label text-ink">Accent colour</p>
-          <Badge tone="neutral">This device only</Badge>
-        </div>
-        <AccentPicker />
+        <p className="type-label mb-1.5 mt-6 text-ink">Accent colour</p>
+        <AccentPicker value={preferences.accent} onSelect={id => set('accent', id)} />
 
         <div className="mt-6 border-t border-line pt-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -300,7 +302,7 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
         <ExchangeRates preferences={preferences} setPreferences={setPreferences} currenciesInUse={currenciesInUse} />
       </SettingsGroup>
 
-      <SettingsGroup id="preferences-calendar" title="Calendar">
+      <SettingsGroup id="preferences-calendar" title="Calendar & numbers">
         <div className="grid gap-4 md:grid-cols-2">
           <Select
             label="Date format"
@@ -309,14 +311,21 @@ export const Preferences: React.FC<PreferencesProps> = ({ preferences, setPrefer
             onChange={id => set('dateFormat', id as AppPreferences['dateFormat'])}
           />
           <Select
+            label="Number format"
+            options={NUMBER_FORMATS}
+            value={preferences.numberFormat || 'auto'}
+            onChange={id => set('numberFormat', id as AppPreferences['numberFormat'])}
+          />
+          <Select
             label="Financial year starts in"
+            className="md:col-span-2 md:max-w-sm"
             options={MONTHS.map((month, index) => ({ id: String(index + 1), label: month }))}
             value={String(preferences.financialYearStartMonth || 1)}
             onChange={id => set('financialYearStartMonth', Number(id))}
           />
         </div>
         <p className="type-caption mt-3 text-muted">
-          Today renders as <span className="font-medium text-ink tabular-nums">{formatDate(new Date(), preferences.dateFormat || 'DD/MM/YYYY')}</span>.
+          Today renders as <span className="font-medium text-ink tabular-nums">{formatDate(new Date(), preferences.dateFormat || 'DD/MM/YYYY')}</span> · Sample amount: <span className="font-medium text-ink tabular-nums">{formatCurrency(1234.56, activeCurrencyCode)}</span>.
         </p>
       </SettingsGroup>
 

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
 import { Category, Page } from '../types';
 import CategoryItem from '../components/CategoryItem';
@@ -6,7 +7,8 @@ import CategoryModal from '../components/CategoryModal';
 import SettingsSubpageHeader from '../components/SettingsSubpageHeader';
 import { Button } from '../components/ui/Actions';
 import { TextInput } from '../components/ui/Fields';
-import { ConfirmDialog } from '../components/ui/Overlays';
+import { ConfirmDialog, Dialog } from '../components/ui/Overlays';
+import { Select } from '../components/ui/Pickers';
 import SegmentedControl from '../components/ui/SegmentedControl';
 import { EmptyState } from '../components/ui/States';
 import { addSubCategory, DropPosition, filterCategories, moveCategory, removeCategory, shiftCategory, updateCategory } from '../utils/categoryTree';
@@ -53,6 +55,9 @@ const Categories: React.FC<CategoriesProps> = ({
   const [activeTab, setActiveTab] = useState<Classification>('expense');
   const [editing, setEditing] = useState<EditState | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [isMergeOpen, setMergeOpen] = useState(false);
+  const [mergeSourceId, setMergeSourceId] = useState<string | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; position: DropPosition } | null>(null);
@@ -65,6 +70,35 @@ const Categories: React.FC<CategoriesProps> = ({
     () => [...flattenCategoryNames(expenseCategories), ...flattenCategoryNames(incomeCategories)],
     [expenseCategories, incomeCategories],
   );
+  const mergeOptions = useMemo(() => {
+    const out: { id: string; label: string; description?: string }[] = [];
+    const walk = (items: Category[], parent?: string) => {
+      items.forEach(item => {
+        out.push({ id: item.id, label: item.name, description: parent ? `Inside ${parent}` : undefined });
+        walk(item.subCategories ?? [], item.name);
+      });
+    };
+    walk(list);
+    return out;
+  }, [list]);
+
+  const handleMergeCategories = () => {
+    if (!mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId) return;
+    const sourceFound = findCategoryWithParent(list, mergeSourceId);
+    const targetFound = findCategoryWithParent(list, mergeTargetId);
+    if (!sourceFound || !targetFound) return;
+    const sourceNames = collectCategorySubtreeNames(sourceFound.category);
+    if (sourceNames.has(targetFound.category.name)) {
+      toast.error('Cannot merge a category into one of its own sub-categories.');
+      return;
+    }
+    sourceNames.forEach(name => onRenameCategory?.(name, targetFound.category.name));
+    setActive(prev => removeCategory(prev, mergeSourceId));
+    toast.success(`Merged "${sourceFound.category.name}" into "${targetFound.category.name}"`);
+    setMergeOpen(false);
+    setMergeSourceId(null);
+    setMergeTargetId(null);
+  };
   const editingIsSubCategory = useMemo(
     () => (editing?.mode === 'edit' && editing.category ? Boolean(findCategoryWithParent(list, editing.category.id)?.parent) : false),
     [editing, list],
@@ -165,6 +199,34 @@ const Categories: React.FC<CategoriesProps> = ({
         confirmLabel="Delete category"
         isDestructive
       />
+      <Dialog
+        isOpen={isMergeOpen}
+        onClose={() => setMergeOpen(false)}
+        title="Merge categories"
+        description="Moves transactions, budgets, recurring items, and rules from the source category (and its sub-categories) into the target, then deletes the source."
+        footer={close => (
+          <div className="flex flex-col-reverse gap-2 md:flex-row md:justify-end">
+            <Button variant="ghost" onPress={close}>Cancel</Button>
+            <Button
+              isDisabled={!mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId}
+              onPress={handleMergeCategories}
+            >
+              Merge categories
+            </Button>
+          </div>
+        )}
+      >
+        <div className="space-y-4">
+          <Select label="Merge from" placeholder="Choose source category" options={mergeOptions} value={mergeSourceId} onChange={setMergeSourceId} />
+          <Select
+            label="Into"
+            placeholder="Choose target category"
+            options={mergeOptions.filter(opt => opt.id !== mergeSourceId)}
+            value={mergeTargetId}
+            onChange={setMergeTargetId}
+          />
+        </div>
+      </Dialog>
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <SegmentedControl
@@ -175,7 +237,14 @@ const Categories: React.FC<CategoriesProps> = ({
           activeId={activeTab}
           onChange={id => setActiveTab(id as Classification)}
         />
-        <TextInput label="Find a category" className="w-full md:w-72" value={search} onChange={setSearch} />
+        <div className="flex w-full flex-wrap items-end gap-2 md:w-auto">
+          {mergeOptions.length >= 2 && (
+            <Button variant="secondary" size="sm" onPress={() => { setMergeSourceId(null); setMergeTargetId(null); setMergeOpen(true); }}>
+              Merge
+            </Button>
+          )}
+          <TextInput label="Find a category" className="min-w-0 flex-1 md:w-64" value={search} onChange={setSearch} />
+        </div>
       </div>
 
       {visible.length > 0 ? (

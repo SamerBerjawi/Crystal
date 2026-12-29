@@ -1,10 +1,53 @@
+let activeDateFormat: string | undefined;
+let activeTimeZone: string | undefined;
+
+export const setDateFormatPreference = (format?: string): void => {
+  activeDateFormat = format || undefined;
+};
+
+export const getDateFormatPreference = (): string | undefined => activeDateFormat;
+
+export const setTimeZonePreference = (tz?: string): void => {
+  if (!tz || tz === 'local') {
+    activeTimeZone = undefined;
+    return;
+  }
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    activeTimeZone = tz;
+  } catch {
+    activeTimeZone = undefined;
+  }
+};
+
+export const getTimeZonePreference = (): string | undefined => activeTimeZone;
+
+const tzOpt = (): { timeZone?: string } => (activeTimeZone ? { timeZone: activeTimeZone } : {});
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Formats a `Date` as `YYYY-MM-DD` in the active timezone (or local timezone). */
+const dayKeyInTz = (date: Date): string => {
+  if (!activeTimeZone) {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  }
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: activeTimeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const y = parts.find(p => p.type === 'year')?.value;
+  const m = parts.find(p => p.type === 'month')?.value;
+  const d = parts.find(p => p.type === 'day')?.value;
+  return `${y}-${m}-${d}`;
+};
+
 /**
  * Normalizes numbers (Unix seconds vs ms), ISO strings, space-separated date
  * strings, and Date objects into a single valid Date — or null on failure.
- *
- * JavaScript's Date constructor requires milliseconds, but many APIs return
- * Unix timestamps in seconds (10-digit numbers). Passing seconds directly
- * produces a date in 1970, so we detect and convert automatically.
  */
 export function parseFlexibleDate(
   input?: string | number | Date | null,
@@ -46,14 +89,7 @@ export function parseFlexibleDate(
 }
 
 /**
- * Returns a human-readable, context-aware date/time string such as:
- *   "Today at 10:28 AM"
- *   "Yesterday at 3:45 PM"
- *   "Sep 9 at 10:28 AM"
- *   "Sep 9, 2024 at 10:28 AM"
- *
- * Pass `{ includeRelative: true }` to append a short relative note for
- * recent timestamps: "Today at 10:28 AM (4m ago)".
+ * Returns a human-readable, context-aware date/time string honoring the user's configured timezone.
  */
 export function formatLastUpdated(
   dateInput?: string | number | Date | null,
@@ -73,29 +109,25 @@ export function formatLastUpdated(
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
+    ...tzOpt(),
   });
 
-  const isToday =
-    date.getDate() === now.getDate() &&
-    date.getMonth() === now.getMonth() &&
-    date.getFullYear() === now.getFullYear();
-
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  const isYesterday =
-    date.getDate() === yesterday.getDate() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getFullYear() === yesterday.getFullYear();
+  const dateKey = dayKeyInTz(date);
+  const todayKey = dayKeyInTz(now);
+  const yesterdayKey = dayKeyInTz(new Date(now.getTime() - 86_400_000));
+  const isToday = dateKey === todayKey;
+  const isYesterday = dateKey === yesterdayKey;
 
   let formatted = '';
   if (isToday) {
     formatted = `Today at ${timeOnly}`;
   } else if (isYesterday) {
     formatted = `Yesterday at ${timeOnly}`;
-  } else if (date.getFullYear() === now.getFullYear()) {
+  } else if (dateKey.slice(0, 4) === todayKey.slice(0, 4)) {
     const monthDay = date.toLocaleDateString([], {
       month: 'short',
       day: 'numeric',
+      ...tzOpt(),
     });
     formatted = `${monthDay} at ${timeOnly}`;
   } else {
@@ -103,6 +135,7 @@ export function formatLastUpdated(
       month: 'short',
       day: 'numeric',
       year: 'numeric',
+      ...tzOpt(),
     });
     formatted = `${fullDate} at ${timeOnly}`;
   }
@@ -115,15 +148,42 @@ export function formatLastUpdated(
   return formatted;
 }
 
+/** Formats a timestamp with the user's configured timezone. */
+export function formatDateTimeInTz(
+  dateInput?: string | number | Date | null,
+  options?: Intl.DateTimeFormatOptions,
+): string {
+  const date = parseFlexibleDate(dateInput);
+  if (!date) return '';
+  return date.toLocaleString(undefined, { ...options, ...tzOpt() });
+}
+
 /**
- * A `YYYY-MM-DD` day for display: "12 Mar", or "12 Mar 2025" outside the current year.
- * Anything that is not an ISO day comes back unchanged.
+ * A `YYYY-MM-DD` day for display. Honors the user's configured `dateFormat` when set,
+ * otherwise falls back to "12 Mar" (or "12 Mar 2025" outside the current year).
  */
-export function formatShortDate(iso?: string | null, today: Date = new Date()): string {
+export function formatShortDate(
+  iso?: string | null,
+  today: Date = new Date(),
+  dateFormatOverride?: string,
+): string {
   if (!iso) return '';
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   if (!m) return iso;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = new Date(year, monthIdx, day);
+  const fmt = (dateFormatOverride ?? activeDateFormat ?? '').trim().toUpperCase();
+
+  if (fmt === 'EEE, D MMM YYYY') {
+    return `${SHORT_DAYS[d.getDay()]}, ${day} ${SHORT_MONTHS[monthIdx]} ${year}`;
+  }
+  if (fmt === 'DD/MM/YYYY') return `${pad2(day)}/${pad2(monthIdx + 1)}/${year}`;
+  if (fmt === 'MM/DD/YYYY') return `${pad2(monthIdx + 1)}/${pad2(day)}/${year}`;
+  if (fmt === 'YYYY-MM-DD') return `${year}-${pad2(monthIdx + 1)}-${pad2(day)}`;
+  if (fmt === 'DD.MM.YYYY') return `${pad2(day)}.${pad2(monthIdx + 1)}.${year}`;
+
   return d.toLocaleDateString(undefined, {
     day: 'numeric',
     month: 'short',

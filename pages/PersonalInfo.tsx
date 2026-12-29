@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { Page, User } from '../types';
 import { usePreferencesContext } from '../contexts/DomainProviders';
 import { AUTO_LOCK_OPTIONS, DEFAULT_AUTO_LOCK_MINUTES } from '../utils/lockModel';
+import { formatDateTimeInTz } from '../utils/dateFormat';
 import ChangePasswordModal from '../components/ChangePasswordModal';
 import PinDialog from '../components/PinDialog';
 import LocationAutocomplete from '../components/LocationAutocomplete';
@@ -21,6 +22,7 @@ interface ActiveSessionItem {
   expiresAt: string;
   isLocked: boolean;
   isCurrent: boolean;
+  device?: string;
 }
 
 interface PersonalInfoProps {
@@ -46,6 +48,7 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
   const [sessions, setSessions] = useState<ActiveSessionItem[]>([]);
   const [sessionsError, setSessionsError] = useState(false);
   const [isRevokingSessions, setRevokingSessions] = useState(false);
+  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -87,6 +90,24 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
       });
     return () => { isCurrent = false; };
   }, [lock]);
+
+  const handleRevokeOneSession = async (sessionId: string) => {
+    if (!lock?.fetcher) return;
+    setRevokingSessionId(sessionId);
+    try {
+      const res = await lock.fetcher(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        setSessions(prev => prev.filter(s => s.id !== sessionId));
+        toast.success('Session signed out');
+      } else {
+        toast.error('Could not sign out that session');
+      }
+    } catch {
+      toast.error('Could not reach the server');
+    } finally {
+      setRevokingSessionId(null);
+    }
+  };
 
   const handleRevokeOtherSessions = async () => {
     if (!lock?.fetcher) return;
@@ -293,15 +314,26 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
               {sessions.map(s => (
                 <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="type-body-strong text-ink">{s.isCurrent ? 'This device' : 'Signed-in session'}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="type-body-strong text-ink">{s.device || (s.isCurrent ? 'This device' : 'Signed-in session')}</span>
                       {s.isCurrent && <Badge tone="positive">Current</Badge>}
                       {s.isLocked && <Badge tone="attention">Locked</Badge>}
                     </div>
                     <p className="type-caption text-muted">
-                      Started {new Date(s.createdAt).toLocaleDateString()} · Last active {new Date(s.lastSeenAt).toLocaleString()}
+                      Started {formatDateTimeInTz(s.createdAt, { dateStyle: 'medium' })} · Last active {formatDateTimeInTz(s.lastSeenAt, { dateStyle: 'medium', timeStyle: 'short' })}
                     </p>
                   </div>
+                  {!s.isCurrent && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      isBusy={revokingSessionId === s.id}
+                      isDisabled={isRevokingSessions || (revokingSessionId !== null && revokingSessionId !== s.id)}
+                      onPress={() => void handleRevokeOneSession(s.id)}
+                    >
+                      Sign out
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>

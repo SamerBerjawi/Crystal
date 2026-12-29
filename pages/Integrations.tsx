@@ -48,7 +48,7 @@ interface IntegrationsProps {
   onTriggerSync: (connectionId: string, connectionOverride?: EnableBankingConnection, options?: EnableBankingSyncOptions) => void | Promise<void>;
 }
 
-/** Explicit Save + Clear controls so pasted keys are never lost or saved silently. */
+/** Explicit Save + Reset + Test controls so pasted keys are never lost or saved silently. */
 const ApiKeyField: React.FC<{
   title: string;
   description: string;
@@ -56,9 +56,11 @@ const ApiKeyField: React.FC<{
   value: string;
   docsUrl: string;
   onCommit: (value: string) => void;
-}> = ({ title, description, label, value, docsUrl, onCommit }) => {
+  onTest?: (key: string) => Promise<boolean>;
+}> = ({ title, description, label, value, docsUrl, onCommit, onTest }) => {
   const [draft, setDraft] = useState(value);
   const [isVisible, setVisible] = useState(false);
+  const [isTesting, setTesting] = useState(false);
   useEffect(() => setDraft(value), [value]);
 
   const trimmedDraft = draft.trim();
@@ -67,6 +69,20 @@ const ApiKeyField: React.FC<{
   const save = () => {
     onCommit(trimmedDraft);
     toast.success(trimmedDraft ? `${title} key saved` : `${title} key removed`);
+  };
+
+  const testKey = async () => {
+    if (!onTest || !trimmedDraft) return;
+    setTesting(true);
+    try {
+      const ok = await onTest(trimmedDraft);
+      if (ok) toast.success(`${title} key works`);
+      else toast.error(`${title} rejected that key`);
+    } catch {
+      toast.error(`Could not reach ${title} to test the key`);
+    } finally {
+      setTesting(false);
+    }
   };
 
   return (
@@ -90,6 +106,11 @@ const ApiKeyField: React.FC<{
           <IconButton icon={isVisible ? 'view-off' : 'view'} label={isVisible ? `Hide ${label}` : `Show ${label}`} onPress={() => setVisible(shown => !shown)} />
         </div>
         <div className="flex items-center gap-1.5">
+          {onTest && trimmedDraft && (
+            <Button size="sm" variant="secondary" isBusy={isTesting} onPress={() => void testKey()}>
+              Test
+            </Button>
+          )}
           <Button size="sm" variant={isDirty ? 'primary' : 'secondary'} isDisabled={!isDirty} onPress={save}>
             Save
           </Button>
@@ -102,6 +123,20 @@ const ApiKeyField: React.FC<{
       </div>
     </div>
   );
+};
+
+const testTwelveDataKey = async (key: string): Promise<boolean> => {
+  const res = await fetch(`https://api.twelvedata.com/price?symbol=EUR/USD&apikey=${encodeURIComponent(key)}`, { credentials: 'omit' });
+  if (!res.ok) return false;
+  const body = await res.json().catch(() => null);
+  return Boolean(body && body.price && !body.code);
+};
+
+const testBrandfetchKey = async (key: string): Promise<boolean> => {
+  const res = await fetch(`https://api.brandfetch.io/v2/search/apple?c=${encodeURIComponent(key)}`, { credentials: 'omit' });
+  if (!res.ok) return false;
+  const body = await res.json().catch(() => null);
+  return Array.isArray(body);
 };
 
 const Integrations: React.FC<IntegrationsProps> = ({
@@ -156,6 +191,7 @@ const Integrations: React.FC<IntegrationsProps> = ({
             <EnableBankingIntegrationCard
               connections={enableBankingConnections}
               accounts={accounts}
+              defaultCountry={preferences.country}
               credentialsRevision={credentialsRevision}
               isConnectOpen={isConnectOpen}
               onConnectOpenChange={setConnectOpen}
@@ -196,6 +232,7 @@ const Integrations: React.FC<IntegrationsProps> = ({
                 label="API key"
                 value={preferences.twelveDataApiKey || ''}
                 docsUrl="https://twelvedata.com"
+                onTest={testTwelveDataKey}
                 onCommit={value => setPreferences(prev => ({ ...prev, twelveDataApiKey: value }))}
               />
               <ApiKeyField
@@ -204,6 +241,7 @@ const Integrations: React.FC<IntegrationsProps> = ({
                 label="Client ID"
                 value={preferences.brandfetchClientId || ''}
                 docsUrl="https://brandfetch.com/developers"
+                onTest={testBrandfetchKey}
                 onCommit={value => setPreferences(prev => ({ ...prev, brandfetchClientId: value }))}
               />
             </div>

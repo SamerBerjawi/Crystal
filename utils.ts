@@ -99,19 +99,31 @@ export function sanitizeString(str: string): string {
 /** The three-letter code of a currency, for Intl. The app writes some as "EUR (€)", which Intl rejects. */
 export const currencyCode = (currency: string): string => currency.match(/^[A-Za-z]{3}/)?.[0].toUpperCase() ?? 'EUR';
 
+let currentNumberLocale = 'en-US';
+
+export const setNumberLocale = (locale?: string): void => {
+    if (!locale || locale === 'auto') {
+        currentNumberLocale = 'en-US';
+        return;
+    }
+    currentNumberLocale = locale;
+};
+
+export const getNumberLocale = (): string => currentNumberLocale;
+
 export function formatCurrency(amount: number, currency: Currency, options?: { showPlusSign?: boolean, compact?: boolean }): string {
     // Handle both "EUR" and "EUR (€)" formats
     const cleanCurrency = normalizeCurrency(currency);
     const digits = currencyDigits(cleanCurrency);
 
     if (cleanCurrency === 'BTC') {
-        return `${amount.toLocaleString('en-US', {
+        return `${amount.toLocaleString(currentNumberLocale, {
             minimumFractionDigits: 2,
             maximumFractionDigits: digits,
         })} BTC`;
     }
 
-    const formatter = new Intl.NumberFormat('en-US', {
+    const formatter = new Intl.NumberFormat(currentNumberLocale, {
         minimumFractionDigits: options?.compact ? 0 : digits,
         maximumFractionDigits: options?.compact ? Math.min(digits, 1) : digits,
         notation: options?.compact ? 'compact' : 'standard',
