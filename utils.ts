@@ -313,10 +313,15 @@ export const formatDate = (
     const day = String(date.getDate()).padStart(2, '0');
     const month = String(date.getMonth() + 1).padStart(2, '0');
     const year = String(date.getFullYear());
+    const shortWeekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    if (desiredFormat === 'EEE, D MMM YYYY') {
+        return `${shortWeekdays[date.getDay()]}, ${date.getDate()} ${shortMonths[date.getMonth()]} ${year}`;
+    }
 
     if (opts.style === 'short') {
-        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        const shortMonth = monthNames[date.getMonth()];
+        const shortMonth = shortMonths[date.getMonth()];
         if (desiredFormat.startsWith('MM')) {
             return `${shortMonth} ${date.getDate()}, ${year}`;
         }

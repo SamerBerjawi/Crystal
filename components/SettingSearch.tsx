@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import type { Page } from '../types';
+import { setUrlTab } from '../hooks/useUrlTab';
 import { SETTINGS_INDEX } from '../utils/settingsIndex';
 import { Combobox } from './ui/Pickers';
 
@@ -23,6 +24,7 @@ const SettingSearch: React.FC<{ setCurrentPage: (page: Page) => void }> = ({ set
     const entry = SETTINGS_INDEX.find(item => item.id === id);
     if (!entry) return;
     setCurrentPage(entry.page);
+    setUrlTab(entry.tab ?? null);
     if (entry.anchor) scrollToAnchor(entry.anchor);
   };
 

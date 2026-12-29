@@ -111,14 +111,13 @@ const AssistantSettingsPanel: React.FC = () => {
     }
   };
 
-  const chooseProvider = async (id: string) => {
+  const chooseProvider = (id: string) => {
     const next = id as 'builtin' | 'custom';
     setProvider(next);
     clearMessages();
     setModels([]);
-    if (next === 'builtin') {
-      const saved = await save({ provider: 'builtin', model: null }, 'Using the built-in engine. Choose a model.');
-      if (saved?.builtin.reachable) void refreshModels();
+    if (next === 'builtin' && settings.builtin.reachable) {
+      void refreshModels();
     }
   };
 
@@ -277,11 +276,11 @@ const AssistantSettingsPanel: React.FC = () => {
               label="Server address"
               autoComplete="off"
               value={baseUrl}
-              onChange={setBaseUrl}
+              onChange={value => { setBaseUrl(value); if (models.length > 0) setModels([]); }}
               placeholder="http://192.168.1.10:11434"
               help={settings.privateUrlsAllowed ? 'Any server that speaks the OpenAI API. Addresses on your own network are allowed.' : 'Any server that speaks the OpenAI API. Addresses on your own network need ASSISTANT_ALLOW_PRIVATE_URLS=true on the server, because other people use it.'}
             />
-            <TextInput label="API key (optional)" type="password" autoComplete="new-password" value={apiKey} onChange={setApiKey} placeholder={settings.hasKey ? 'Saved. Type to replace it.' : ''} help="Stored encrypted on the server and never shown again." />
+            <TextInput label="API key (optional)" type="password" autoComplete="new-password" value={apiKey} onChange={value => { setApiKey(value); if (models.length > 0) setModels([]); }} placeholder={settings.hasKey ? 'Saved. Type to replace it.' : ''} help="Stored encrypted on the server and never shown again." />
           </div>
           <div className="flex flex-wrap items-end gap-2">
             {models.length > 0 ? (

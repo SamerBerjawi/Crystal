@@ -3,6 +3,7 @@ import { addMcpServer, listMcpServers, removeMcpServer, setMcpServerEnabled, tes
 import { Button } from './ui/Actions';
 import { Badge } from './ui/Display';
 import { Switch, TextInput } from './ui/Fields';
+import { ConfirmDialog } from './ui/Overlays';
 import { Banner } from './ui/States';
 
 const messageOf = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
@@ -14,6 +15,7 @@ const McpServersPanel: React.FC = () => {
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
   const [isBusy, setBusy] = useState(false);
+  const [pendingRemove, setPendingRemove] = useState<McpServerInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -61,7 +63,7 @@ const McpServersPanel: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <Switch isSelected={server.enabled} isDisabled={isBusy} onChange={on => void guard(async () => { await setMcpServerEnabled(server.id, on); await load(); })}>Use</Switch>
                 <Button size="sm" variant="ghost" isDisabled={isBusy} onPress={() => void test(server)}>Test</Button>
-                <Button size="sm" variant="ghost" isDisabled={isBusy} onPress={() => void guard(async () => { await removeMcpServer(server.id); await load(); })}>Remove</Button>
+                <Button size="sm" variant="ghost" isDisabled={isBusy} onPress={() => setPendingRemove(server)}>Remove</Button>
               </div>
             </li>
           ))}
@@ -74,6 +76,19 @@ const McpServersPanel: React.FC = () => {
         <TextInput label="Bearer token (optional)" type="password" value={token} onChange={setToken} autoComplete="new-password" help="Stored encrypted and never shown again." />
       </div>
       <Button isDisabled={isBusy || !name.trim() || !url.trim()} onPress={() => void add()}>Add server</Button>
+      <ConfirmDialog
+        isOpen={pendingRemove !== null}
+        onClose={() => setPendingRemove(null)}
+        onConfirm={() => {
+          const target = pendingRemove;
+          setPendingRemove(null);
+          if (target) void guard(async () => { await removeMcpServer(target.id); await load(); });
+        }}
+        title={`Remove ${pendingRemove?.name ?? 'this server'}?`}
+        message="Ask Crystal will no longer be able to call tools from this MCP server."
+        confirmLabel="Remove server"
+        isDestructive
+      />
     </div>
   );
 };

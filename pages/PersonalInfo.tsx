@@ -12,6 +12,7 @@ import { Button } from '../components/ui/Actions';
 import { Badge } from '../components/ui/Display';
 import { TextInput, Textarea } from '../components/ui/Fields';
 import { Select } from '../components/ui/Pickers';
+import { Banner } from '../components/ui/States';
 
 interface ActiveSessionItem {
   id: string;
@@ -43,6 +44,7 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
   const [isPasswordOpen, setPasswordOpen] = useState(false);
   const [isSaving, setSaving] = useState(false);
   const [sessions, setSessions] = useState<ActiveSessionItem[]>([]);
+  const [sessionsError, setSessionsError] = useState(false);
   const [isRevokingSessions, setRevokingSessions] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -50,17 +52,39 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
     setForm(user);
   }, [user]);
 
+  const loadSessions = async () => {
+    if (!lock?.fetcher) return;
+    setSessionsError(false);
+    try {
+      const res = await lock.fetcher('/api/auth/sessions');
+      if (!res.ok) {
+        setSessionsError(true);
+        return;
+      }
+      const data = await res.json();
+      if (Array.isArray(data?.sessions)) setSessions(data.sessions);
+    } catch {
+      setSessionsError(true);
+    }
+  };
+
   useEffect(() => {
     if (!lock?.fetcher) return;
     let isCurrent = true;
+    setSessionsError(false);
     lock.fetcher('/api/auth/sessions')
-      .then(res => (res.ok ? res.json() : null))
+      .then(async res => {
+        if (!res.ok) throw new Error('Failed');
+        return res.json();
+      })
       .then(data => {
         if (isCurrent && Array.isArray(data?.sessions)) {
           setSessions(data.sessions);
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (isCurrent) setSessionsError(true);
+      });
     return () => { isCurrent = false; };
   }, [lock]);
 
@@ -83,9 +107,22 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
   };
 
   const set = (field: keyof User) => (value: string) => setForm(prev => ({ ...prev, [field]: value }));
-  const isDirty = JSON.stringify(form) !== JSON.stringify(user);
+  const norm = (value?: string) => (value ?? '').trim();
+  const isDirty = norm(form.firstName) !== norm(user.firstName)
+    || norm(form.lastName) !== norm(user.lastName)
+    || norm(form.phone) !== norm(user.phone)
+    || norm(form.defaultCity) !== norm(user.defaultCity)
+    || norm(form.address) !== norm(user.address)
+    || (form.profilePictureUrl ?? '') !== (user.profilePictureUrl ?? '');
   const initials = `${form.firstName?.charAt(0) ?? ''}${form.lastName?.charAt(0) ?? ''}`;
   const lastSignIn = form.lastLogin ? new Date(form.lastLogin) : null;
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [isDirty]);
 
   const choosePicture = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -111,7 +148,9 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
           const ctx = canvas.getContext('2d');
           if (ctx) {
             ctx.drawImage(img, 0, 0, width, height);
-            const compressed = canvas.toDataURL('image/jpeg', 0.85);
+            // Preserve transparency for PNG/WebP avatars instead of turning alpha black in JPEG.
+            const keepAlpha = file.type === 'image/png' || file.type === 'image/webp' || file.type === 'image/gif';
+            const compressed = canvas.toDataURL(keepAlpha ? 'image/webp' : 'image/jpeg', 0.85);
             setPictureBroken(false);
             setForm(prev => ({ ...prev, profilePictureUrl: compressed }));
             return;
@@ -133,7 +172,15 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
 
   const save = async () => {
     setSaving(true);
-    const saved = await setUser(form);
+    const trimmed: Partial<User> = {
+      ...form,
+      firstName: form.firstName.trim(),
+      lastName: form.lastName.trim(),
+      phone: (form.phone ?? '').trim(),
+      defaultCity: (form.defaultCity ?? '').trim(),
+      address: (form.address ?? '').trim(),
+    };
+    const saved = await setUser(trimmed);
     setSaving(false);
     if (saved === false) toast.error('Your profile wasn’t saved. Try again.');
     else toast.success('Profile saved');
@@ -159,7 +206,14 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
             </div>
             {lastSignIn && <p className="type-caption mt-1 text-muted">Last signed in {lastSignIn.toLocaleDateString()}</p>}
           </div>
-          <Button variant="secondary" size="sm" className="sm:ml-auto" onPress={() => fileInput.current?.click()}>Change picture</Button>
+          <div className="flex flex-wrap gap-2 sm:ml-auto">
+            {form.profilePictureUrl && (
+              <Button variant="ghost" size="sm" onPress={() => { setPictureBroken(false); setForm(prev => ({ ...prev, profilePictureUrl: '' })); }}>
+                Remove
+              </Button>
+            )}
+            <Button variant="secondary" size="sm" onPress={() => fileInput.current?.click()}>Change picture</Button>
+          </div>
           <input ref={fileInput} type="file" accept="image/*" aria-label="Profile picture" className="sr-only" tabIndex={-1} onChange={choosePicture} />
         </div>
 
@@ -175,7 +229,12 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
           <Textarea label="Address" rows={3} className="md:col-span-2" value={form.address ?? ''} onChange={set('address')} />
         </div>
 
-        <div className="mt-5 flex justify-end">
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          {isDirty && (
+            <Button variant="ghost" isDisabled={isSaving} onPress={() => { setPictureBroken(false); setForm(user); }}>
+              Discard
+            </Button>
+          )}
           <Button isBusy={isSaving} isDisabled={!isDirty || !form.firstName.trim() || !form.lastName.trim()} onPress={save}>Save profile</Button>
         </div>
       </SettingsGroup>
@@ -208,8 +267,15 @@ const PersonalInfo: React.FC<PersonalInfoProps> = ({ user, setUser, onChangePass
             )}
           </div>
         )}
-        {lock && sessions.length > 0 && (
-          <div className="mt-4 border-t border-line pt-4 space-y-3">
+        {lock && sessionsError && (
+          <div className="mt-4 border-t border-line pt-4">
+            <Banner tone="attention" actionLabel="Try again" onAction={() => void loadSessions()}>
+              Could not load active sessions.
+            </Banner>
+          </div>
+        )}
+        {lock && !sessionsError && sessions.length > 0 && (
+          <div id="profile-sessions" className="mt-4 border-t border-line pt-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <p className="type-body text-ink">Active sessions</p>

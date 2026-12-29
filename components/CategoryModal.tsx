@@ -15,6 +15,8 @@ interface CategoryModalProps {
   onSave: (category: Category, parentId?: string) => void;
   category: Category | null;
   parentId?: string;
+  isSubCategory?: boolean;
+  existingNames?: string[];
   mode: 'add' | 'edit';
   classification: 'income' | 'expense';
 }
@@ -39,25 +41,39 @@ const CATEGORY_CLASSIFICATION_TABS: SwipeTabItem[] = [
   },
 ];
 
-const CategoryModal: React.FC<CategoryModalProps> = ({ isOpen, onClose, onSave, category, parentId, mode, classification: initialClassification }) => {
+const CategoryModal: React.FC<CategoryModalProps> = ({ isOpen, onClose, onSave, category, parentId, isSubCategory = false, existingNames = [], mode, classification: initialClassification }) => {
   const [name, setName] = useState('');
   const [color, setColor] = useState(randomColor);
   const [icon, setIcon] = useState(DEFAULT_ICON);
   const [classification, setClassification] = useState(initialClassification);
+  const [error, setError] = useState<string | undefined>();
 
   useEffect(() => {
     setName(category?.name ?? '');
     setColor(category?.color || randomColor());
     setIcon(category?.icon || DEFAULT_ICON);
     setClassification(category?.classification ?? initialClassification);
+    setError(undefined);
   }, [category, initialClassification, isOpen]);
 
-  const isDirty = name !== (category?.name ?? '') || (mode === 'edit' && (color !== category?.color || icon !== category?.icon));
+  const trimmedName = name.trim();
+  const isDuplicate = trimmedName.length > 0 && existingNames.some(
+    existing => existing.trim().toLowerCase() === trimmedName.toLowerCase()
+      && (mode === 'add' || existing.trim().toLowerCase() !== (category?.name ?? '').trim().toLowerCase()),
+  );
+
+  const isDirty = name !== (category?.name ?? '')
+    || classification !== (category?.classification ?? initialClassification)
+    || (mode === 'edit' && (color !== category?.color || icon !== category?.icon));
   const title = mode === 'edit' ? 'Edit category' : parentId ? 'New sub-category' : 'New category';
 
   const save = () => {
-    if (!name.trim()) return;
-    onSave({ id: category?.id || '', name: name.trim(), color, icon, classification, subCategories: category?.subCategories || [], parentId }, parentId);
+    if (!trimmedName) return;
+    if (isDuplicate) {
+      setError('A category with this name already exists.');
+      return;
+    }
+    onSave({ id: category?.id || '', name: trimmedName, color, icon, classification, subCategories: category?.subCategories || [], parentId }, parentId);
   };
 
   return (
@@ -74,7 +90,7 @@ const CategoryModal: React.FC<CategoryModalProps> = ({ isOpen, onClose, onSave, 
       )}
     >
       <div className="space-y-5">
-        {mode === 'add' && !parentId && (
+        {!parentId && !isSubCategory && (
           <SmoothTab
             fullWidth
             className="w-full"
@@ -84,7 +100,7 @@ const CategoryModal: React.FC<CategoryModalProps> = ({ isOpen, onClose, onSave, 
             label="Category classification"
           />
         )}
-        <TextInput label="Name" autoFocus isRequired value={name} onChange={setName} />
+        <TextInput label="Name" autoFocus isRequired value={name} error={error} onChange={val => { setName(val); if (error) setError(undefined); }} />
         <LabelStyleFields icon={icon} color={color} onIconChange={setIcon} onColorChange={setColor} />
       </div>
     </SidePanel>
