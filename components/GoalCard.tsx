@@ -95,7 +95,10 @@ const ItemRow: React.FC<{ item: FinancialGoal; today: Date; card: GoalCardProps;
           <span className={cn('type-body-strong truncate text-ink', view.done && 'line-through')}>{item.name}</span>
           <Badge tone={status.tone}>{status.label}</Badge>
         </span>
-        <span className="type-caption block text-muted"><Amount value={view.saved} currency={getMainCurrency()} /> of <Amount value={view.target} currency={getMainCurrency()} /></span>
+        <span className="type-caption block text-muted">
+          <Amount value={view.saved} currency={getMainCurrency()} /> of <Amount value={view.target} currency={getMainCurrency()} />
+          {view.target > view.saved && <> · <Amount value={Math.max(0, view.target - view.saved)} currency={getMainCurrency()} /> left</>}
+        </span>
         <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-inset">
           <span className="block h-full rounded-full transition-all duration-300" style={{ width: `${view.pct}%`, backgroundColor: progressAccentColor(view.pct) }} />
         </span>
@@ -158,6 +161,7 @@ const GoalCard: React.FC<GoalCardProps> = props => {
         <dl className="min-w-0 flex-1 space-y-1.5">
           <div className="flex justify-between gap-3"><dt className="type-body text-muted">Saved</dt><dd className="type-figure-row text-ink"><Amount value={view.saved} currency={getMainCurrency()} /></dd></div>
           <div className="flex justify-between gap-3"><dt className="type-body text-muted">Target</dt><dd className="type-figure-row text-ink"><Amount value={view.target} currency={getMainCurrency()} /></dd></div>
+          <div className="flex justify-between gap-3"><dt className="type-body text-muted">Remaining</dt><dd className="type-figure-row text-ink"><Amount value={Math.max(0, view.target - view.saved)} currency={getMainCurrency()} /></dd></div>
           {months !== undefined && <div className="flex justify-between gap-3"><dt className="type-body text-muted">Months left</dt><dd className="type-figure-row text-ink">{months}</dd></div>}
         </dl>
       </div>

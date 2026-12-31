@@ -20,6 +20,7 @@ import { parseApiError } from '../utils/apiError';
 import { mapWithConcurrency } from '../utils/concurrency';
 import { applyBankBalance, type BankBalanceReport } from '../utils/balancePolicy';
 import { getConsentExpiry, describeConsentExpiry } from '../utils/consentExpiry';
+import { canonicalMerchantNames } from '../utils/rules';
 import { persistPendingConnection, removePendingConnection } from '../utils/enableBankingStorage';
 import {
   computeSyncDateFrom,
@@ -267,11 +268,9 @@ export function useEnableBankingSync({
       const linkedAccountBalanceUpdates = new Map<string, BankBalanceReport>();
 
       const currentTransactions = transactionsRef.current;
-      const existingMerchantNames = Array.from(
-        new Set([
-          ...Object.keys(preferences.merchantRules || {}),
-          ...currentTransactions.map(t => t.merchant).filter((m): m is string => Boolean(m && m.trim())),
-        ])
+      const existingMerchantNames = canonicalMerchantNames(
+        preferences.transactionRules,
+        currentTransactions.map(t => t.merchant),
       );
       const linkedIbanToAccountName: Record<string, string> = {};
       for (const acc of accounts) {
@@ -632,7 +631,7 @@ export function useEnableBankingSync({
     } finally {
       syncingConnectionIdsRef.current.delete(connectionId);
     }
-  }, [accounts, enableBankingConnections, fetchWithAuth, handleSaveTransaction, isAuthenticated, onOpenSyncedReview, preferences.merchantRules, setAccounts, setEnableBankingConnections, setPreferences, transactionsRef, user, demoUser]);
+  }, [accounts, enableBankingConnections, fetchWithAuth, handleSaveTransaction, isAuthenticated, onOpenSyncedReview, preferences.merchantRules, preferences.transactionRules, setAccounts, setEnableBankingConnections, setPreferences, transactionsRef, user, demoUser]);
 
   const handleSyncEnableBankingConnection = useCallback(async (connectionId: string, connectionOverride?: EnableBankingConnection, syncOptions?: EnableBankingSyncOptions) => {
     await runSyncConnection(connectionId, connectionOverride, syncOptions);

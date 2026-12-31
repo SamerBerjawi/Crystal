@@ -138,6 +138,38 @@ export function applyRules(tx: { description: string; merchant: string; category
   return result;
 }
 
+/**
+ * Collects canonical merchant display names preserving the exact casing saved on rules
+ * (always-file rule names and merchant-setting actions) and existing transactions.
+ * Normalized lowercase lookup keys from `merchantRules` are intentionally excluded.
+ */
+export const canonicalMerchantNames = (
+  transactionRules: TransactionRule[] = [],
+  existingMerchants: (string | undefined | null)[] = [],
+): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw?: string | null) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(trimmed);
+  };
+  for (const rule of transactionRules) {
+    if (!rule.isActive) continue;
+    if (isAlwaysFile(rule)) push(rule.name);
+    for (const action of rule.actions) {
+      if (action.field === 'merchant') push(action.value);
+    }
+  }
+  for (const merchant of existingMerchants) {
+    push(merchant);
+  }
+  return out;
+};
+
 /** Runs saved rules on a new record, including one that arrives from a bank with its own id. */
 export function applySavedRules<T extends RuleTarget>(tx: T, rules: { transactionRules?: TransactionRule[] }): T & Pick<RuleTarget, 'assetId'> {
   const result = applyRules(

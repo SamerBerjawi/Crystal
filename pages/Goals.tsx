@@ -385,13 +385,25 @@ const Goals: React.FC = () => {
               <div className="min-w-[180px] flex-1">
                 <p className="type-label text-muted">Saved towards your goals</p>
                 <p className="type-figure-hero text-ink"><Amount value={savings.saved} currency={getMainCurrency()} countUp={!isPhone} /></p>
+                {savings.count > 0 && (
+                  <p className="type-caption mt-0.5 text-muted">
+                    {savings.count} active {savings.count === 1 ? 'goal' : 'goals'} · <Amount value={Math.max(0, savings.target - savings.saved)} currency={getMainCurrency()} /> remaining
+                  </p>
+                )}
               </div>
-              {rings.slice(1).filter(ring => ring.count > 0).map(ring => (
-                <div key={ring.category}>
-                  <p className="type-label text-muted">{ring.label} goals</p>
-                  <p className="type-figure-lg text-ink"><Amount value={ring.saved} currency={getMainCurrency()} /> <span className="type-body text-muted">of <Amount value={ring.target} currency={getMainCurrency()} /></span></p>
-                </div>
-              ))}
+              {rings.slice(1).filter(ring => ring.count > 0).map(ring => {
+                const verb = ring.category === 'expense' ? 'Spent' : 'Earned';
+                const remaining = Math.max(0, ring.target - ring.saved);
+                return (
+                  <div key={ring.category}>
+                    <p className="type-label text-muted">{ring.label} goals</p>
+                    <p className="type-figure-lg text-ink"><Amount value={ring.saved} currency={getMainCurrency()} /> <span className="type-body text-muted">of <Amount value={ring.target} currency={getMainCurrency()} /></span></p>
+                    <p className="type-caption mt-0.5 text-muted">
+                      {verb} · {ring.count} active {ring.count === 1 ? 'goal' : 'goals'} · <Amount value={remaining} currency={getMainCurrency()} /> left
+                    </p>
+                  </div>
+                );
+              })}
             </div>
             {shares.length > 0 && (
               <>
