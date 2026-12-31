@@ -64,13 +64,39 @@ const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({
 
   const accountOptions = useMemo<PickerOption[]>(() => [
     { id: NONE, label: 'No account' },
-    ...sortAccountsByType(goalAccounts(accounts)).map(account => ({
+    ...sortAccountsByType(goalAccounts(accounts)).map(account => {
+      const settlement = account.type === 'Credit Card' && account.settlementAccountId
+        ? accounts.find(a => a.id === account.settlementAccountId)
+        : undefined;
+      return {
+        id: account.id,
+        label: account.name,
+        description: settlement ? `${account.type} · settles to ${settlement.name}` : account.type,
+        group: account.type,
+      };
+    }),
+  ], [accounts]);
+
+  const destinationAccountOptions = useMemo<PickerOption[]>(() => [
+    { id: NONE, label: 'No account' },
+    ...sortAccountsByType(goalAccounts(accounts).filter(account => account.type !== 'Credit Card')).map(account => ({
       id: account.id,
       label: account.name,
       description: account.type,
       group: account.type,
     })),
   ], [accounts]);
+
+  const selectedSourceAccount = useMemo(
+    () => (draft.paymentAccountId ? accounts.find(a => a.id === draft.paymentAccountId) : undefined),
+    [accounts, draft.paymentAccountId],
+  );
+  const selectedSettlementAccount = useMemo(
+    () => (selectedSourceAccount?.type === 'Credit Card' && selectedSourceAccount.settlementAccountId
+      ? accounts.find(a => a.id === selectedSourceAccount.settlementAccountId)
+      : undefined),
+    [accounts, selectedSourceAccount],
+  );
 
   const parentOptions = useMemo<PickerOption[]>(() => [
     { id: NONE, label: 'None' },
@@ -157,9 +183,21 @@ const GoalScenarioModal: React.FC<GoalScenarioModalProps> = ({
               onChange={contribution => update({ contribution })}
               help={isOngoing ? undefined : 'Optional. Leave it blank to see what you would need.'}
             />
-            <Select label="Account" options={accountOptions} value={draft.paymentAccountId || NONE} onChange={id => update({ paymentAccountId: id === NONE ? '' : id })} />
+            <Select
+              label="Account"
+              options={accountOptions}
+              value={draft.paymentAccountId || NONE}
+              onChange={id => update({ paymentAccountId: id === NONE ? '' : id })}
+              help={
+                selectedSourceAccount?.type === 'Credit Card'
+                  ? selectedSettlementAccount
+                    ? `Forecasts on ${selectedSettlementAccount.name} on the card's statement due date.`
+                    : 'Link a settlement account on this credit card so Forecast hits your bank account on the due date.'
+                  : undefined
+              }
+            />
             {category === 'savings' && (
-              <Select label="Saving into" options={accountOptions} value={draft.destinationAccountId || NONE} onChange={id => update({ destinationAccountId: id === NONE ? '' : id })} help="Optional. Contributions then show as a transfer in the forecast." />
+              <Select label="Saving into" options={destinationAccountOptions} value={draft.destinationAccountId || NONE} onChange={id => update({ destinationAccountId: id === NONE ? '' : id })} help="Optional. Contributions then show as a transfer in the forecast." />
             )}
             {!isOngoing && (
               <section aria-label="Project milestones" className="space-y-2.5 rounded-[var(--radius-md)] border border-line p-3">

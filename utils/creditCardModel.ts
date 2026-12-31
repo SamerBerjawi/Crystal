@@ -125,6 +125,26 @@ export function buildStatementPeriod(
 }
 
 /**
+ * Given a charge date (YYYY-MM-DD) on a credit card, returns the ISO due date of the statement
+ * cycle containing that charge, or `null` when the account is not a credit card with billing dates.
+ */
+export function creditCardStatementDueDate(card: Pick<Account, 'type' | 'statementStartDate' | 'paymentDate'>, chargeDate: string): string | null {
+  if (card.type !== 'Credit Card') return null;
+  if (!card.statementStartDate || !card.paymentDate) return null;
+  const parsed = parseLocalDate(chargeDate.slice(0, 10));
+  if (Number.isNaN(parsed.getTime())) return null;
+  const year = parsed.getFullYear();
+  const month = parsed.getMonth();
+  for (const offset of [0, -1, 1]) {
+    const period = buildStatementPeriod(year, month + offset, card.statementStartDate, card.paymentDate);
+    if (chargeDate.slice(0, 10) >= period.startIso && chargeDate.slice(0, 10) <= period.endIso) {
+      return period.paymentDueIso;
+    }
+  }
+  return null;
+}
+
+/**
  * Computes `previous`, `current`, and `future` statement periods deterministically
  * relative to `referenceDate` (defaults to today).
  */

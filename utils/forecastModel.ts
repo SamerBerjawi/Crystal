@@ -2,7 +2,7 @@ import { goalsWithBookedProgress } from './goalContributions';
 import { overrideConflicts } from './occurrenceOverrides';
 import { goalCategoryOf, goalMovements, isActiveGoal } from './goalSchedule';
 import businessDays from '../server/src/businessDays';
-import { collectCreditCardAllocations } from './creditCardModel';
+import { collectCreditCardAllocations, creditCardStatementDueDate } from './creditCardModel';
 import { LIQUID_ACCOUNT_TYPES } from '../constants';
 import warrantMatching from '../server/src/warrantBillMatches';
 import type { Account, BillPayment, BillPaymentStatus, Category, Currency, FinancialGoal, PaymentTerm, PaymentTermStatus, RecurringTransaction, Transaction, Warrant } from '../types';
@@ -532,7 +532,13 @@ export const projectBalances = (input: ProjectInput): Projection => {
     for (const m of goalMovements(g, today, end, input.goalOverrides, scheduledLinkKeys)) {
       const mCurrency = m.currency ?? g.currency;
       const mCategory: 'savings' | 'expense' | 'income' = m.milestoneKind === 'income' ? 'income' : category;
-      const from = m.accountId;
+      const rawFrom = m.accountId;
+      const sourceCard = mCategory !== 'income' && rawFrom ? allAccountsById.get(rawFrom) : undefined;
+      const isCardFunding = sourceCard?.type === 'Credit Card';
+      const translatedAccountId = isCardFunding && sourceCard.settlementAccountId ? sourceCard.settlementAccountId : undefined;
+      const from = translatedAccountId ?? rawFrom;
+      const effectiveDate = isCardFunding ? (creditCardStatementDueDate(sourceCard, m.date) ?? m.date) : m.date;
+      if (isCardFunding && effectiveDate > endStr) continue;
       const sourceMatch = !from || selected.has(from) || !!(to && selected.has(to));
       if (!sourceMatch) continue;
       const value = round2(convert(m.amount, mCurrency));
@@ -545,25 +551,26 @@ export const projectBalances = (input: ProjectInput): Projection => {
         if (to && to === from && m.kind !== 'milestone') legs.length = 0; // saving inside the same account moves nothing (F-08)
       }
       const sourceValues = { amount: m.sourceAmount, date: m.sourceDate, accountId: g.paymentAccountId };
-      const description = m.milestoneName
+      const baseDescription = m.milestoneName
         ? `${g.name} · ${m.milestoneName}`
         : (m.kind === 'contribution' ? `${g.name} (contribution)` : g.name);
+      const description = translatedAccountId && sourceCard ? `${baseDescription} (via ${sourceCard.name})` : baseDescription;
       const goalOccurrence: Occurrence = {
         key: m.id, source: 'bill', goalId: g.id, sourceId: m.sourceId, originalDate: m.originalDate,
-        date: m.date, amount: m.amount, currency: mCurrency, description, accountId: from, toAccountId: m.kind === 'milestone' ? undefined : to,
+        date: effectiveDate, amount: m.amount, currency: mCurrency, description, accountId: from, toAccountId: m.kind === 'milestone' ? undefined : to,
         flow: m.kind !== 'milestone' && to ? 'move' : mCategory === 'income' ? 'in' : 'out',
         type: m.kind !== 'milestone' && to ? 'transfer' : mCategory === 'income' ? 'deposit' : 'payment',
-        status: m.excluded ? 'skipped' : m.date < todayStr ? 'overdue' : m.date === todayStr ? 'today' : 'upcoming',
+        status: m.excluded ? 'skipped' : effectiveDate < todayStr ? 'overdue' : effectiveDate === todayStr ? 'today' : 'upcoming',
         isReadOnly: true, isOverride: !!m.override, override: m.override, sourceValues,
         conflicts: overrideConflicts(m.override, sourceValues), suppressed: m.override?.suppressed,
         manualResolution: m.override?.manualResolution,
       };
       const event: Omit<ForecastEvent, 'balanceAfter'> = {
-        key: m.id, date: m.date, dueDate: m.sourceDate, kind: 'goal', seriesKey: `goal:${g.id}`,
+        key: m.id, date: effectiveDate, dueDate: m.sourceDate, kind: 'goal', seriesKey: `goal:${g.id}`,
         description, goalOccurrence,
         amount: round2(legs.reduce((s, l) => s + l.amount, 0)), legs,
         native: { amount: mCategory === 'income' ? m.amount : -m.amount, currency: mCurrency },
-        accountId: from, toAccountId: m.kind === 'milestone' ? undefined : to, overdue: m.date < todayStr, goalId: g.id,
+        accountId: from, toAccountId: m.kind === 'milestone' ? undefined : to, overdue: effectiveDate < todayStr, goalId: g.id,
       };
       if (m.excluded || !event.legs.length) excludedGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
       else if (event.overdue) overdueGoals.push({ ...event, ...describeSource(event), balanceAfter: 0 });
