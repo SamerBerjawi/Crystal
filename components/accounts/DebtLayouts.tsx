@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { Account } from '../../types';
 import { convertCurrency, generateAmortizationSchedule, parseLocalDate, safeAdd, safeRound, safeSubtract } from '../../utils';
+import { withExtraPrincipal } from '../../utils/scheduleModel';
 import { assetForLoan } from '../../utils/accountLinks';
 import { isCorrection } from '../../utils/balanceEngine';
 import { interestAlong, isoDay, monthlyBalanceHistory, monthlyFlows, payoffPath } from '../../utils/accountPagesModel';
@@ -208,7 +209,7 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
         {
           id: 'plan',
           label: isLending ? 'Repayment plan' : 'Payment plan',
-          content: <PaymentPlanTable account={account} transactions={props.transactions} onMakePayment={props.onMakePayment} overrides={overrides} onOverridesChange={props.onOverridesChange} showBalanceAdjustments={props.showBalanceAdjustments} />,
+          content: <PaymentPlanTable account={account} transactions={props.transactions} onMakePayment={props.onMakePayment} onRecordEarlyPayments={props.onRecordEarlyPayments} overrides={overrides} onOverridesChange={props.onOverridesChange} showBalanceAdjustments={props.showBalanceAdjustments} />,
         },
         activityTab(props),
         detailsTab([
@@ -231,21 +232,17 @@ export const LoanLayout: React.FC<AccountPanelProps> = props => {
         schedule={plan.schedule}
         defaultPaymentNumber={plan.next?.paymentNumber}
         onClose={() => setEarlyPaymentOpen(false)}
-        onRecordTransferPayment={(pmt, desc) => {
+        onRecordEarlyPayments={(items, paymentDate) => {
           setEarlyPaymentOpen(false);
-          props.onMakePayment(pmt, desc);
+          if (props.onRecordEarlyPayments) {
+            props.onRecordEarlyPayments(items, paymentDate);
+            return;
+          }
+          const first = items[0];
+          if (first) props.onMakePayment(first.payment, first.description);
         }}
         onApplyScheduleOverride={(paymentNumber, extraPrincipal) => {
-          const existing = overrides[paymentNumber] || {};
-          const target = plan.schedule.find(p => p.paymentNumber === paymentNumber);
-          props.onOverridesChange({
-            ...overrides,
-            [paymentNumber]: {
-              ...existing,
-              principal: safeAdd(target?.principal ?? 0, extraPrincipal),
-              totalPayment: safeAdd(target?.totalPayment ?? 0, extraPrincipal),
-            },
-          });
+          props.onOverridesChange(withExtraPrincipal(overrides, paymentNumber, extraPrincipal));
           setEarlyPaymentOpen(false);
         }}
       />

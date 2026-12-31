@@ -2,6 +2,7 @@ import { canArchive } from '../../utils/accountsModel';
 import { toLocalISOString } from '../../utils';
 import React from 'react';
 import type { Account, Category, DisplayTransaction, LoanPaymentOverrides, MileageLog, ScheduledPayment, Transaction } from '../../types';
+import type { EarlyLoanPaymentItem } from '../../utils/scheduleModel';
 import { parseLocalDate } from '../../utils';
 import { DetailList, Panel } from '../AccountFrame';
 import { Amount } from '../ui/Money';
@@ -38,6 +39,7 @@ export interface AccountPanelProps {
   onRevertClosure?: () => void;
   onOverridesChange: (overrides: Record<number, Partial<ScheduledPayment>>) => void;
   onMakePayment: (payment: ScheduledPayment, description: string) => void;
+  onRecordEarlyPayments?: (items: EarlyLoanPaymentItem[], paymentDate: string) => void;
   onAddLog: () => void;
   onEditLog: (log?: MileageLog) => void;
   onDeleteLog: (id: string) => void;

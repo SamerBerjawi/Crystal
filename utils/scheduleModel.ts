@@ -1,5 +1,6 @@
 import invoiceSchedule from '../server/src/invoiceSchedule';
 import businessDays from '../server/src/businessDays';
+import { v4 as uuidv4 } from 'uuid';
 import { collectReversedTransactionIds, collectSplitParentIds, isRestatedForBalance } from './balanceEngine';
 import { invoiceCashAccounts, invoicePaymentIds } from './invoicesModel';
 import Big from 'big.js';
@@ -10,8 +11,9 @@ import type {
 } from '../types';
 import {
   adjustDateForWeekend, advanceRecurrenceDate, collectAllocatedLoanTransactions, convertCurrency, generateSyntheticCreditCardPayments, generateSyntheticCardFees,
-  generateSyntheticLoanPayments, generateSyntheticPropertyTransactions, normalizeCurrency, parseLocalDate, round2, safeAdd, safeSubtract, toLocalISOString,
+  generateSyntheticLoanPayments, generateSyntheticPropertyTransactions, normalizeCurrency, parseLocalDate, round2, safeAdd, safeRound, safeSubtract, toLocalISOString,
 } from '../utils';
+import { currencyDigits } from './currencies';
 import { collectCreditCardAllocations } from './creditCardModel';
 import { ASSET_TYPES } from '../constants';
 import { overrideConflicts, type SourceValues } from './occurrenceOverrides';
@@ -1575,6 +1577,86 @@ export const draftFromBill = (bill: BillPayment): SeriesDraft => ({
 export const withExtraPrincipal = (overrides: Record<number, Partial<ScheduledPayment>>, paymentNumber: number, extraPrincipal: number) => {
   const current = overrides[paymentNumber];
   return { ...overrides, [paymentNumber]: { ...(current?.status === 'Deferred' || current?.extraPrincipal ? {} : current), extraPrincipal } };
+};
+
+export interface EarlyLoanPaymentItem {
+  payment: ScheduledPayment;
+  description: string;
+  extraPrincipal?: number;
+}
+
+/**
+ * Builds one transfer pair (expense + income leg) per selected loan installment, all dated on `paymentDate`.
+ * Each loan leg carries `loanInstallmentNumber`, `principalAmount`, and `interestAmount` so the amortization
+ * schedule settles that exact month even when paid early or out of order.
+ */
+export const buildLoanPaymentTransfers = (params: {
+  account: Account;
+  linkedAccount: Account;
+  items: EarlyLoanPaymentItem[];
+  paymentDate: string;
+  makeTransferId?: () => string;
+}): (Omit<Transaction, 'id'> & { id?: string })[] => {
+  const { account, linkedAccount, items, paymentDate, makeTransferId = () => `xfer-${uuidv4()}` } = params;
+  const isLoan = account.type === 'Loan';
+  const from = isLoan ? linkedAccount : account;
+  const to = isLoan ? account : linkedAccount;
+  const legs: (Omit<Transaction, 'id'> & { id?: string })[] = [];
+
+  for (const { payment, description, extraPrincipal = 0 } of items) {
+    const isPartial = payment.status === 'Partial' && payment.remainingAmount !== undefined;
+    const basePrincipal = isPartial ? (payment.remainingPrincipal ?? payment.principal) : payment.principal;
+    const baseInterest = isPartial ? (payment.remainingInterest ?? payment.interest) : payment.interest;
+    const baseTotal = isPartial ? payment.remainingAmount! : payment.totalPayment;
+
+    const accDigits = currencyDigits(account.currency);
+    const totalAcc = safeRound(Math.max(0, safeAdd(baseTotal, extraPrincipal)), accDigits);
+    if (totalAcc <= 0) continue;
+
+    const interestAcc = safeRound(Math.max(0, baseInterest), accDigits);
+    const principalAcc = safeRound(Math.max(0, safeAdd(basePrincipal, extraPrincipal)), accDigits);
+
+    const fromAmount = from.currency === account.currency
+      ? totalAcc
+      : safeRound(convertCurrency(totalAcc, account.currency, from.currency), currencyDigits(from.currency));
+    const toAmount = to.currency === account.currency
+      ? totalAcc
+      : safeRound(convertCurrency(totalAcc, account.currency, to.currency), currencyDigits(to.currency));
+
+    const transferId = makeTransferId();
+    const shared = {
+      date: paymentDate,
+      merchant: 'Internal Transfer',
+      category: 'Transfer',
+      transferId,
+      description,
+    };
+
+    const loanFields = {
+      principalAmount: principalAcc,
+      interestAmount: interestAcc,
+      loanInstallmentNumber: payment.paymentNumber,
+    };
+
+    legs.push({
+      ...shared,
+      accountId: from.id,
+      amount: -fromAmount,
+      type: 'expense',
+      currency: from.currency,
+      ...(from.id === account.id ? loanFields : {}),
+    });
+    legs.push({
+      ...shared,
+      accountId: to.id,
+      amount: toAmount,
+      type: 'income',
+      currency: to.currency,
+      ...(to.id === account.id ? loanFields : {}),
+    });
+  }
+
+  return legs;
 };
 
 /** Parses "1.250,50" and "1,250.50" alike (the Budget L-B3 rule). */

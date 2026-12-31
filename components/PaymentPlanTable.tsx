@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Account, Transaction, ScheduledPayment } from '../types';
 import { currencySign, generateAmortizationSchedule, parseLocalDate, round2 } from '../utils';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { parseAmountInput, withExtraPrincipal } from '../utils/scheduleModel';
+import { type EarlyLoanPaymentItem, parseAmountInput, withExtraPrincipal } from '../utils/scheduleModel';
 import { DetailList } from './AccountFrame';
 import LoanDeferPaymentModal from './LoanDeferPaymentModal';
 import LoanEarlyPaymentModal from './LoanEarlyPaymentModal';
@@ -68,12 +68,13 @@ interface PaymentPlanTableProps {
   account: Account;
   transactions: Transaction[];
   onMakePayment: (payment: ScheduledPayment, description: string) => void;
+  onRecordEarlyPayments?: (items: EarlyLoanPaymentItem[], paymentDate: string) => void;
   overrides: Record<number, Partial<ScheduledPayment>>;
   onOverridesChange: (overrides: Record<number, Partial<ScheduledPayment>>) => void;
   showBalanceAdjustments?: boolean;
 }
 
-const PaymentPlanTable: React.FC<PaymentPlanTableProps> = ({ account, transactions, onMakePayment, overrides, onOverridesChange, showBalanceAdjustments = true }) => {
+const PaymentPlanTable: React.FC<PaymentPlanTableProps> = ({ account, transactions, onMakePayment, onRecordEarlyPayments, overrides, onOverridesChange, showBalanceAdjustments = true }) => {
   const isNarrow = useIsMobile(TABLE_FROM);
   const [editingPayment, setEditingPayment] = useState<ScheduledPayment | null>(null);
   const [isBulkEditOpen, setIsBulkEditOpen] = useState(false);
@@ -238,7 +239,21 @@ const PaymentPlanTable: React.FC<PaymentPlanTableProps> = ({ account, transactio
           account={account}
           schedule={schedule}
           defaultPaymentNumber={payingEarly.paymentNumber}
-          onRecordTransferPayment={onMakePayment}
+          onRecordEarlyPayments={(items, paymentDate) => {
+            if (onRecordEarlyPayments) {
+              onRecordEarlyPayments(items, paymentDate);
+              return;
+            }
+            const first = items[0];
+            if (!first) return;
+            const extra = first.extraPrincipal ?? 0;
+            onMakePayment(
+              extra > 0
+                ? { ...first.payment, principal: first.payment.principal + extra, totalPayment: first.payment.totalPayment + extra, extraPrincipal: extra }
+                : first.payment,
+              first.description
+            );
+          }}
           onApplyScheduleOverride={handleApplyEarlyPaymentOverride}
         />
       )}
