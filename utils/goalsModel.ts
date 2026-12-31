@@ -312,7 +312,7 @@ export const planGoal = (draft: GoalDraft, existing?: FinancialGoal): GoalPlan =
 };
 
 /** Accounts a goal can pay from or into (open, not debts). */
-export const goalAccounts = (accounts: Account[]) => accounts.filter(a => a.status !== 'closed' && !['Credit Card', 'Loan', 'Other Liabilities'].includes(a.type));
+export const goalAccounts = (accounts: Account[]) => accounts.filter(a => a.status !== 'closed' && !['Loan', 'Other Liabilities'].includes(a.type));
 
 // ---------------------------------------------------------------------------------------------------------------
 // The Goals page
