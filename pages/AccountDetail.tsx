@@ -23,6 +23,7 @@ import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { valueAfterValuationChange } from '../utils/accountDetailModel';
 import { isUnreviewedSync, REVIEW_SEARCH_KEY } from '../utils/syncedReviewModel';
 import { isUncategorised } from '../utils/overviewSummary';
+import { buildLoanPaymentTransfers, type EarlyLoanPaymentItem } from '../utils/scheduleModel';
 
 const AccountPanels = lazyWithRetry(() => import('../components/AccountPanels'));
 
@@ -255,6 +256,23 @@ const AccountDetail: React.FC<{
             }
         });
         setTransactionModalOpen(true);
+    };
+
+    const handleRecordEarlyPayments = (items: EarlyLoanPaymentItem[], paymentDate: string) => {
+        if (items.length === 0) return;
+        const linkedAccount = accounts.find(a => a.id === account.linkedAccountId);
+        if (!linkedAccount) {
+            toast.error('A linked account must be set on the loan to record a payment.');
+            return;
+        }
+        const legs = buildLoanPaymentTransfers({ account, linkedAccount, items, paymentDate });
+        if (legs.length === 0) return;
+        const saved = saveTransaction(legs, undefined, { skipRules: true });
+        if (saved === false) return;
+        const label = items.length === 1
+            ? `Payment #${items[0].payment.paymentNumber}`
+            : `${items.length} payments (${items.map(i => `#${i.payment.paymentNumber}`).join(', ')})`;
+        toast.success(`Recorded ${label}`);
     };
 
     const handleOverridesChange = (newOverrides: Record<number, Partial<ScheduledPayment>>) => {
@@ -520,6 +538,7 @@ const AccountDetail: React.FC<{
                     onRevertClosure={onRevertClosure ? () => onRevertClosure(account.id) : undefined}
                     onOverridesChange={handleOverridesChange}
                     onMakePayment={handleMakePayment}
+                    onRecordEarlyPayments={handleRecordEarlyPayments}
                     onAddLog={() => handleOpenMileageModal()}
                     onEditLog={handleOpenMileageModal}
                     onDeleteLog={handleDeleteMileageLog}

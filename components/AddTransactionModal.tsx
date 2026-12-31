@@ -533,7 +533,7 @@ const AddTransactionModal: React.FC<AddTransactionModalProps> = ({ onClose, onSa
           />
         )}
 
-        <DateInput label="Date" value={form.date} onChange={date => update({ date, loanInstallmentNumber: undefined })} dateFormat={userDateFormat} isRequired />
+        <DateInput label="Date" value={form.date} onChange={date => update({ date })} dateFormat={userDateFormat} isRequired />
 
         <CategoryPicker
           categories={categoryChoices}
